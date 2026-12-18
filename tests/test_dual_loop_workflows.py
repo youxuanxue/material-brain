@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,8 +17,15 @@ from tests.test_schemas_and_sandbox import sample_three_layer
 
 
 def _pg_bin(name: str) -> str | None:
-    for prefix in ("/opt/homebrew/opt/postgresql@16/bin", "/usr/local/opt/postgresql@16/bin"):
-        candidate = Path(prefix) / name
+    prefixes: list[Path] = [
+        Path("/opt/homebrew/opt/postgresql@16/bin"),
+        Path("/usr/local/opt/postgresql@16/bin"),
+    ]
+    pg_linux = Path("/usr/lib/postgresql")
+    if pg_linux.is_dir():
+        prefixes.extend(sorted(pg_linux.glob("*/bin"), reverse=True))
+    for prefix in prefixes:
+        candidate = prefix / name
         if candidate.is_file():
             return str(candidate)
     return shutil.which(name)
@@ -28,13 +36,25 @@ def temp_pg(tmp_path: Path, monkeypatch):
     initdb = _pg_bin("initdb")
     pg_ctl = _pg_bin("pg_ctl")
     if not initdb or not pg_ctl:
-        pytest.skip("PostgreSQL 16 binaries not installed")
+        if os.environ.get("CI"):
+            pytest.fail("CI 环境缺少 PostgreSQL initdb/pg_ctl 二进制")
+        pytest.skip("PostgreSQL binaries not installed")
 
     data_dir = tmp_path / "pgdata"
     with tempfile.TemporaryDirectory(prefix="mb-pg-", dir="/tmp") as sock_root:
         sock_dir = Path(sock_root)
         subprocess.run(
-            [initdb, "-D", str(data_dir), "-A", "trust", "-U", "postgres"],
+            [
+                initdb,
+                "-D",
+                str(data_dir),
+                "-A",
+                "trust",
+                "-U",
+                "postgres",
+                "--encoding=UTF8",
+                "--no-locale",
+            ],
             check=True,
             capture_output=True,
         )
