@@ -2,8 +2,7 @@
   "arbitrary_package_commands": false,
   "generated_preflight": "templates/preflight.sh",
   "generator_contract": "platform-generator-v1",
-  "legacy_gitlink": "2a653460a02c23a3be652c9418db1cd5a3bb0e50",
   "legacy_sync_enabled": false,
   "schema": "platform-governance-v1",
-  "version": "2026-12-17-production.2"
+  "version": "2026-12-18-production.3"
 }
