@@ -64,7 +64,7 @@ def validate_agent_tools(tools: list[str] | tuple[str, ...]) -> list[str]:
 DEFAULT_AGENT_PROFILES: dict[str, dict] = {
     "material_extract": {
         "name": "素材三层抽取 Agent",
-        "group": "素材库闭环",
+        "group": "核心业务 Agent（高频调优）",
         "description": "阅读原素材（metadata / fulltext / pages），抽取 L1 研究单元、L2 定量实测与科学结论、L3 原文定位。",
         "variables": ("{domain_name}", "{domain_description}", "{focus_hints}", "{material_type}"),
         "schema_name": "THREE_LAYER_SCHEMA",
@@ -84,42 +84,9 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "严禁产生孤立 L2 记录或悬空 locator_id。"
         ),
     },
-    "material_closure_repair": {
-        "name": "三层闭合自修复 Agent",
-        "group": "素材库闭环",
-        "description": "当抽取结果未通过确定性引用闭合校验时，对照报错清单与原文自动修复悬空引用。",
-        "variables": ("{closure_errors}",),
-        "schema_name": "THREE_LAYER_SCHEMA",
-        "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
-        "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
-        "default_system_prompt": "",
-        "default_prompt_template": (
-            "你上一轮生成的 `source/invalid_draft.json` 未通过确定性引用闭合校验：\n"
-            "{closure_errors}\n"
-            "请结合 `source/fulltext.md` 修复上述闭合错误，输出完整合法的三层 JSON。"
-        ),
-    },
-    "material_audit": {
-        "name": "素材独立回源核验 Agent",
-        "group": "素材库闭环",
-        "description": "独立会话对照原素材与抽取草稿，逐条核验准确率（Precision）与召回率（Recall）并标出存疑/漏项。",
-        "variables": ("{domain_name}",),
-        "schema_name": "AUDIT_REPORT_SCHEMA",
-        "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
-        "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
-        "default_system_prompt": "",
-        "default_prompt_template": (
-            "你是独立的材料科学审校员（领域：{domain_name}）。请对照原素材 `source/fulltext.md`、`source/pages/page-*.md` 与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
-            "1. 评估 precision_rate（0~1）：抽取出的测量数值、单位、条件、样品归属与判断忠实于原文的比例；指出任何存疑项到 flagged_items。\n"
-            "2. 评估 recall_rate（0~1）：原素材核心实验结果与关键结论被覆盖的比例；指出遗漏的重要实验或结论到 missed_candidates。\n"
-            "3. 用中文给出简明 summary。"
-        ),
-    },
     "rd_plan": {
         "name": "研发方案与标题设计 Agent",
-        "group": "研发空间闭环",
+        "group": "核心业务 Agent（高频调优）",
         "description": "检索同领域已确认三层资产，根据研究目标自动拟定任务标题（generated_title）与对照实验方案。",
         "variables": ("{domain_name}", "{domain_description}", "{focus_hints}"),
         "schema_name": "RD_PLAN_SCHEMA",
@@ -139,7 +106,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
     },
     "rd_feedback": {
         "name": "回流评估与新素材生成 Agent",
-        "group": "研发空间闭环",
+        "group": "核心业务 Agent（高频调优）",
         "description": "对照锁定方案与实测回流记录，评估目标达成度并直接产出新的 experiment_record 三层素材。",
         "variables": ("{domain_name}",),
         "schema_name": "RD_FEEDBACK_EVAL_SCHEMA",
@@ -155,9 +122,26 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "2. 将本次锁定方案与回流实测整理为一篇完整的三层结构化新素材 `new_material`（用于沉淀进素材库），要求严格通过三层引用闭合。"
         ),
     },
+    "material_audit": {
+        "name": "素材独立回源核验 Agent",
+        "group": "质量核验与底层修复（低频改动）",
+        "description": "独立会话对照原素材与抽取草稿，逐条核验准确率（Precision）与召回率（Recall）并标出存疑/漏项。",
+        "variables": ("{domain_name}",),
+        "schema_name": "AUDIT_REPORT_SCHEMA",
+        "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
+        "default_tools": ["Read", "Grep", "Glob"],
+        "default_effort": "",
+        "default_system_prompt": "",
+        "default_prompt_template": (
+            "你是独立的材料科学审校员（领域：{domain_name}）。请对照原素材 `source/fulltext.md`、`source/pages/page-*.md` 与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
+            "1. 评估 precision_rate（0~1）：抽取出的测量数值、单位、条件、样品归属与判断忠实于原文的比例；指出任何存疑项到 flagged_items。\n"
+            "2. 评估 recall_rate（0~1）：原素材核心实验结果与关键结论被覆盖的比例；指出遗漏的重要实验或结论到 missed_candidates。\n"
+            "3. 用中文给出简明 summary。"
+        ),
+    },
     "rd_feedback_audit": {
         "name": "回流新素材独立核验 Agent",
-        "group": "研发空间闭环",
+        "group": "质量核验与底层修复（低频改动）",
         "description": "对照原始实验回流记录与新生成的三层实验素材，独立核算准确率与召回率。",
         "variables": ("{domain_name}",),
         "schema_name": "AUDIT_REPORT_SCHEMA",
@@ -168,6 +152,22 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_prompt_template": (
             "请对照 `source/fulltext.md`（原始实验方案与回流记录，领域：{domain_name}）与 `source/extracted_draft.json`（新生成的实验记录三层草稿），"
             "核验 precision_rate、recall_rate、flagged_items 与 missed_candidates。"
+        ),
+    },
+    "material_closure_repair": {
+        "name": "三层闭合自修复 Agent",
+        "group": "质量核验与底层修复（低频改动）",
+        "description": "当抽取结果未通过确定性引用闭合校验时，对照报错清单与原文自动修复悬空引用。",
+        "variables": ("{closure_errors}",),
+        "schema_name": "THREE_LAYER_SCHEMA",
+        "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
+        "default_tools": ["Read", "Grep", "Glob"],
+        "default_effort": "",
+        "default_system_prompt": "",
+        "default_prompt_template": (
+            "你上一轮生成的 `source/invalid_draft.json` 未通过确定性引用闭合校验：\n"
+            "{closure_errors}\n"
+            "请结合 `source/fulltext.md` 修复上述闭合错误，输出完整合法的三层 JSON。"
         ),
     },
 }

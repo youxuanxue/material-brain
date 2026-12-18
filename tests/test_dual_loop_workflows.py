@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from material_brain import db, seed, web, worker
+from material_brain import agent, db, seed, web, worker
 from tests.test_schemas_and_sandbox import sample_three_layer
 
 
@@ -273,8 +273,20 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
     )
 
     # 3. Hot-reload Agent profile in /settings -> next worker run uses updated prompt & model immediately
+    assert list(agent.DEFAULT_AGENT_PROFILES.keys()) == [
+        "material_extract",
+        "rd_plan",
+        "rd_feedback",
+        "material_audit",
+        "rd_feedback_audit",
+        "material_closure_repair",
+    ]
     ag_html = client.get("/settings?tab=agents&agent=material_extract").get_data(as_text=True)
     assert "素材三层抽取 Agent" in ag_html
+    assert ag_html.index("研发领域字典") < ag_html.index("模型与运行时")
+    assert ag_html.index('name="prompt_template"') < ag_html.index('name="system_prompt"')
+    assert ag_html.index('name="system_prompt"') < ag_html.index('name="allowed_tools"')
+    assert ag_html.index('name="system_prompt"') < ag_html.index('name="model_override"')
     res_ag = client.post(
         "/settings/agents/material_extract",
         data={
