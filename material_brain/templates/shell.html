@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% if auto_refresh %}<meta http-equiv="refresh" content="3">{% endif %}
+  <title>{{ title }} · MB (MaterialBrain)</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/" style="text-decoration:none;">
+        <img src="/static/logo.svg" alt="MB Logo">
+        <span>MB</span>
+        <small>MaterialBrain · 材料研发智脑</small>
+      </a>
+      {% if actor %}
+      <nav class="nav" aria-label="主导航">
+        {% for key, label, endpoint in sections %}
+        <a href="{{ url_for(endpoint) }}" class="{% if area == key %}active{% endif %}">{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <div class="user-bar">
+        <span class="status-dot" title="系统在线"></span>
+        <span><strong>{{ actor }}</strong></span>
+        <form method="post" action="/logout" style="margin:0">
+          <input type="hidden" name="_csrf" value="{{ csrf }}">
+          <button class="btn btn-ghost btn-sm">退出</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+  </header>
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

@@ -1,0 +1,617 @@
+"""Flask web application for MB (MaterialBrain)."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import secrets
+from datetime import timedelta
+from pathlib import Path
+
+from flask import Flask, Response, abort, g, redirect, render_template, request, session
+from psycopg.types.json import Jsonb
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from . import db, parser, schemas
+
+DUMMY_HASH = generate_password_hash(secrets.token_hex(24))
+
+SECTIONS = (
+    ("sources", "素材库", "sources"),
+    ("library", "科学库", "library"),
+    ("tasks", "研发空间", "tasks"),
+    ("settings", "系统配置", "settings"),
+)
+
+STATUS_LABELS = {
+    "draft": "草稿",
+    "running": "Agent 运行中",
+    "waiting_human": "待人工核对/修订",
+    "confirmed": "已确认入库",
+    "locked": "方案已锁定",
+    "failed": "执行失败",
+}
+
+
+def create_app(*, conn_factory=db.connect) -> Flask:
+    app = Flask(__name__)
+    with conn_factory() as conn:
+        row = conn.execute(
+            "SELECT signing_key FROM instance_config WHERE singleton = true"
+        ).fetchone()
+        if not row:
+            db.init_schema(conn)
+            conn.commit()
+            row = conn.execute(
+                "SELECT signing_key FROM instance_config WHERE singleton = true"
+            ).fetchone()
+        app.secret_key = row["signing_key"]
+
+    app.config.update(
+        MAX_CONTENT_LENGTH=32 * 1024 * 1024,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.getenv("MATERIALSPACE_HTTPS") == "1",
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
+    )
+
+    def conn():
+        if "conn" not in g:
+            g.conn = conn_factory()
+        return g.conn
+
+    def current_actor() -> str:
+        return session["actor"]
+
+    def render_page(template: str, *, area: str = "", title: str = "", **ctx):
+        csrf = session.setdefault("csrf", secrets.token_urlsafe(32))
+        return render_template(
+            template,
+            csrf=csrf,
+            sections=SECTIONS,
+            area=area,
+            title=title,
+            actor=session.get("actor"),
+            status_labels=STATUS_LABELS,
+            material_types=schemas.MATERIAL_TYPES,
+            relation_labels=schemas.RELATION_LABELS,
+            assessment_labels=schemas.ASSESSMENT_LABELS,
+            **ctx,
+        )
+
+    @app.before_request
+    def _auth_and_csrf():
+        if request.endpoint not in ("static", "login") and not session.get("actor"):
+            return redirect("/login", code=303)
+        if request.method == "POST":
+            expected = session.get("csrf", "")
+            supplied = request.form.get("_csrf", "")
+            if not expected or not hmac.compare_digest(expected.encode(), supplied.encode()):
+                abort(403, "表单已过期，请刷新页面重试")
+
+    @app.after_request
+    def _finish(response):
+        if "conn" in g:
+            if response.status_code < 400:
+                g.conn.commit()
+            else:
+                g.conn.rollback()
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.teardown_request
+    def _close(_exc):
+        if "conn" in g:
+            g.conn.close()
+
+    @app.errorhandler(ValueError)
+    def _bad_input(exc):
+        return render_page("problem.html", title="请检查输入", message=str(exc), status=400), 400
+
+    @app.errorhandler(LookupError)
+    def _not_found(exc):
+        return render_page("problem.html", title="未找到记录", message=str(exc), status=404), 404
+
+    @app.errorhandler(HTTPException)
+    def _http_err(exc):
+        return render_page(
+            "problem.html",
+            title=f"请求未完成 ({exc.code})",
+            message=exc.description,
+            status=exc.code,
+        ), exc.code
+
+    @app.get("/")
+    def home():
+        return redirect("/sources")
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        message = ""
+        name = ""
+        if request.method == "POST":
+            name = request.form.get("username", "").strip()
+            row = (
+                conn()
+                .execute("SELECT password_hash FROM accounts WHERE username = %s", (name,))
+                .fetchone()
+            )
+            valid = check_password_hash(
+                row["password_hash"] if row else DUMMY_HASH, request.form.get("password", "")
+            )
+            if row and valid:
+                session.clear()
+                session.permanent = True
+                session["actor"] = name
+                return redirect("/sources", code=303)
+            message = "账号或密码错误"
+        return render_page("login.html", title="登录", message=message, username=name), (
+            401 if message else 200
+        )
+
+    @app.post("/logout")
+    def logout():
+        session.clear()
+        return redirect("/login", code=303)
+
+    @app.route("/sources", methods=["GET", "POST"])
+    def sources():
+        c = conn()
+        if request.method == "POST":
+            action = request.form.get("action", "create_material")
+            if action == "create_domain":
+                db.create_domain(
+                    c,
+                    request.form.get("domain_code", ""),
+                    request.form.get("name", ""),
+                    request.form.get("description", ""),
+                    request.form.get("focus_hints", ""),
+                )
+                return redirect("/sources", code=303)
+
+            domain_code = request.form.get("domain_code", "").strip()
+            db.get_domain(c, domain_code)
+            material_type = request.form.get("material_type", "").strip()
+            if material_type not in schemas.MATERIAL_TYPES:
+                raise ValueError("请选择有效的素材类型")
+            title = request.form.get("title", "").strip()
+            source_url = request.form.get("source_url", "").strip()
+            raw_text = request.form.get("raw_text", "").strip()
+            upload = request.files.get("file")
+
+            file_name = ""
+            file_bytes: bytes | None = None
+            file_sha = ""
+            source_uri = ""
+            if upload and upload.filename:
+                file_name = Path(upload.filename).name
+                file_bytes = upload.read()
+                if not file_bytes:
+                    raise ValueError("上传的文件为空")
+                file_sha = parser.sha256_bytes(file_bytes)
+                _, parsed_md = parser.parse_source_bytes(file_name, file_bytes)
+                origin_kind = "upload"
+                title = title or Path(file_name).stem
+            elif source_url:
+                file_name, file_bytes, _, parsed_md = parser.fetch_url_source(source_url)
+                file_sha = parser.sha256_bytes(file_bytes)
+                source_uri = source_url
+                origin_kind = "url"
+                title = title or source_url
+            elif raw_text:
+                file_name = "pasted.md"
+                file_bytes = raw_text.encode("utf-8")
+                file_sha = parser.sha256_bytes(file_bytes)
+                _, parsed_md = parser.parse_source_bytes(file_name, file_bytes)
+                origin_kind = "upload"
+                title = title or raw_text.splitlines()[0][:60]
+            else:
+                raise ValueError("请上传文件、填写公开链接，或粘贴素材正文")
+
+            mat = db.create_material(
+                c,
+                domain_code=domain_code,
+                material_type=material_type,
+                origin_kind=origin_kind,
+                title=title,
+                source_uri=source_uri,
+                file_name=file_name,
+                file_sha256=file_sha,
+                file_bytes=file_bytes,
+                parsed_markdown=parsed_md,
+                created_by=current_actor(),
+                status="running",
+            )
+            db.enqueue_run(
+                c, "material_extract", mat["material_id"], mat["revision"], current_actor()
+            )
+            return redirect(f"/sources/{mat['material_id']}", code=303)
+
+        domain_filter = request.args.get("domain", "").strip()
+        type_filter = request.args.get("type", "").strip()
+        status_filter = request.args.get("status", "").strip()
+        return render_page(
+            "sources.html",
+            area="sources",
+            title="素材库",
+            domains=db.list_domains(c),
+            materials=db.list_materials(
+                c, domain_code=domain_filter, material_type=type_filter, status=status_filter
+            ),
+            domain_filter=domain_filter,
+            type_filter=type_filter,
+            status_filter=status_filter,
+        )
+
+    @app.get("/sources/<material_id>")
+    def source_detail(material_id: str):
+        c = conn()
+        mat = db.get_material(c, material_id)
+        run = db.latest_run(c, "material_extract", material_id)
+        draft_json = (
+            json.dumps(mat["three_layer_draft"], ensure_ascii=False, indent=2)
+            if mat["three_layer_draft"]
+            else ""
+        )
+        is_pdf = bool(mat.get("file_bytes")) and (
+            str(mat.get("file_name", "")).lower().endswith(".pdf")
+            or bytes(mat["file_bytes"])[:5] == b"%PDF-"
+        )
+        sample_names = {}
+        if mat.get("three_layer_draft"):
+            for u in mat["three_layer_draft"].get("study_units", []):
+                for s in u.get("samples", []):
+                    sample_names[s["sample_id"]] = s["name"]
+        return render_page(
+            "source_detail.html",
+            area="sources",
+            title=mat["title"],
+            mat=mat,
+            run=run,
+            draft_json=draft_json,
+            is_pdf=is_pdf,
+            sample_names=sample_names,
+        )
+
+    @app.get("/sources/<material_id>/file")
+    def source_file(material_id: str):
+        mat = db.get_material(conn(), material_id)
+        raw = mat.get("file_bytes")
+        if not raw:
+            abort(404, "该素材未附带原始二进制文件")
+        data = bytes(raw)
+        is_pdf = str(mat.get("file_name", "")).lower().endswith(".pdf") or data[:5] == b"%PDF-"
+        ctype = "application/pdf" if is_pdf else "text/plain; charset=utf-8"
+        return Response(data, mimetype=ctype, headers={"Content-Disposition": "inline"})
+
+    @app.post("/sources/<material_id>/revise")
+    def source_revise(material_id: str):
+        c = conn()
+        mat = db.get_material(c, material_id)
+        if mat["status"] not in ("waiting_human", "failed", "confirmed"):
+            raise ValueError("当前状态不允许发起 Agent 修订")
+        instruction = request.form.get("instruction", "").strip()
+        if not instruction:
+            raise ValueError("请填写修订意见")
+        c.execute(
+            """
+            UPDATE materials
+               SET status = 'running', error_message = '', revision = revision + 1, updated_at = clock_timestamp()
+             WHERE material_id = %s
+            """,
+            (material_id,),
+        )
+        db.enqueue_run(
+            c,
+            "material_extract",
+            material_id,
+            mat["revision"] + 1,
+            current_actor(),
+            instruction=instruction,
+        )
+        return redirect(f"/sources/{material_id}", code=303)
+
+    @app.post("/sources/<material_id>/edit")
+    def source_edit(material_id: str):
+        c = conn()
+        mat = db.get_material(c, material_id)
+        if mat["status"] not in ("waiting_human", "confirmed"):
+            raise ValueError("请等待 Agent 完成后再人工编辑")
+        raw_json = request.form.get("draft_json", "").strip()
+        try:
+            edited = json.loads(raw_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"三层 JSON 格式错误: {exc}") from None
+        errors = schemas.validate_three_layer(edited)
+        if errors:
+            raise ValueError("三层闭合校验失败：" + "；".join(errors[:5]))
+        new_title = request.form.get("title", "").strip() or edited.get("title") or mat["title"]
+        edited["title"] = new_title
+        audit = dict(
+            mat.get("audit_report")
+            or {
+                "precision_rate": 1.0,
+                "recall_rate": 1.0,
+                "summary": "人工直接编辑并通过闭合校验",
+                "flagged_items": [],
+                "missed_candidates": [],
+            }
+        )
+        audit["schema_valid"] = True
+        audit["closure_errors"] = []
+        c.execute(
+            """
+            UPDATE materials
+               SET title = %s, three_layer_draft = %s, audit_report = %s,
+                   status = 'waiting_human', revision = revision + 1, updated_at = clock_timestamp()
+             WHERE material_id = %s
+            """,
+            (new_title, Jsonb(edited), Jsonb(audit), material_id),
+        )
+        return redirect(f"/sources/{material_id}", code=303)
+
+    @app.post("/sources/<material_id>/confirm")
+    def source_confirm(material_id: str):
+        c = conn()
+        mat = db.get_material(c, material_id)
+        if not mat.get("three_layer_draft"):
+            raise ValueError("缺少三层结构化内容，无法确认入库")
+        errors = schemas.validate_three_layer(mat["three_layer_draft"])
+        if errors:
+            raise ValueError("三层结构校验未通过，请先修订：" + "；".join(errors[:3]))
+        c.execute(
+            """
+            UPDATE materials
+               SET status = 'confirmed', confirmed_by = %s, confirmed_at = clock_timestamp(),
+                   revision = revision + 1, updated_at = clock_timestamp()
+             WHERE material_id = %s
+            """,
+            (current_actor(), material_id),
+        )
+        return redirect(f"/sources/{material_id}", code=303)
+
+    @app.post("/sources/<material_id>/retry")
+    def source_retry(material_id: str):
+        c = conn()
+        mat = db.get_material(c, material_id)
+        c.execute(
+            """
+            UPDATE materials
+               SET status = 'running', error_message = '', revision = revision + 1, updated_at = clock_timestamp()
+             WHERE material_id = %s
+            """,
+            (material_id,),
+        )
+        db.enqueue_run(c, "material_extract", material_id, mat["revision"] + 1, current_actor())
+        return redirect(f"/sources/{material_id}", code=303)
+
+    @app.get("/library")
+    def library():
+        c = conn()
+        view = request.args.get("view", "measurements").strip()
+        if view not in ("measurements", "findings"):
+            view = "measurements"
+        domain_filter = request.args.get("domain", "").strip()
+        type_filter = request.args.get("type", "").strip()
+        metric_filter = request.args.get("metric", "").strip()
+        assessment_filter = request.args.get("assessment", "").strip()
+        q = request.args.get("q", "").strip()
+        proj = db.project_library_views(
+            c,
+            domain_code=domain_filter,
+            material_type=type_filter,
+            metric=metric_filter,
+            assessment=assessment_filter,
+            query=q,
+        )
+        return render_page(
+            "library.html",
+            area="library",
+            title="科学库",
+            view=view,
+            domains=db.list_domains(c),
+            proj=proj,
+            domain_filter=domain_filter,
+            type_filter=type_filter,
+            metric_filter=metric_filter,
+            assessment_filter=assessment_filter,
+            q=q,
+        )
+
+    @app.route("/tasks", methods=["GET", "POST"])
+    def tasks():
+        c = conn()
+        if request.method == "POST":
+            domain_code = request.form.get("domain_code", "").strip()
+            db.get_domain(c, domain_code)
+            goal_input = request.form.get("goal_input", "").strip()
+            if not goal_input:
+                raise ValueError("研究问题或产品目标必填")
+            task = db.create_rd_task(
+                c,
+                domain_code=domain_code,
+                goal_input=goal_input,
+                created_by=current_actor(),
+            )
+            db.enqueue_run(c, "rd_plan", task["task_id"], task["revision"], current_actor())
+            return redirect(f"/tasks/{task['task_id']}", code=303)
+
+        domain_filter = request.args.get("domain", "").strip()
+        return render_page(
+            "tasks.html",
+            area="tasks",
+            title="研发空间",
+            domains=db.list_domains(c),
+            tasks=db.list_rd_tasks(c, domain_code=domain_filter),
+            domain_filter=domain_filter,
+            preset_domain=request.args.get("preset_domain", "").strip(),
+            preset_goal=request.args.get("preset_goal", "").strip(),
+        )
+
+    @app.get("/tasks/<task_id>")
+    def task_detail(task_id: str):
+        c = conn()
+        task = db.get_rd_task(c, task_id)
+        plan_run = db.latest_run(c, "rd_plan", task_id)
+        fb_run = db.latest_run(c, "rd_feedback", task_id)
+        run = (
+            fb_run
+            if (fb_run and fb_run["state"] in ("queued", "running"))
+            else (plan_run or fb_run)
+        )
+        if fb_run and task["plan_status"] == "locked" and task.get("produced_material_id"):
+            run = fb_run
+        plan_json = (
+            json.dumps(task["plan_draft"], ensure_ascii=False, indent=2)
+            if task["plan_draft"]
+            else ""
+        )
+        return render_page(
+            "task_detail.html",
+            area="tasks",
+            title=f"{task['task_id']} · {task['title']}",
+            task=task,
+            run=run,
+            plan_json=plan_json,
+        )
+
+    @app.post("/tasks/<task_id>/title")
+    def task_title(task_id: str):
+        db.update_rd_task_title(conn(), task_id, request.form.get("title", ""))
+        return redirect(f"/tasks/{task_id}", code=303)
+
+    @app.post("/tasks/<task_id>/revise")
+    def task_revise(task_id: str):
+        c = conn()
+        task = db.get_rd_task(c, task_id)
+        instruction = request.form.get("instruction", "").strip()
+        if not instruction:
+            raise ValueError("请填写方案修订意见")
+        c.execute(
+            """
+            UPDATE rd_tasks
+               SET plan_status = 'running', error_message = '', revision = revision + 1, updated_at = clock_timestamp()
+             WHERE task_id = %s
+            """,
+            (task_id,),
+        )
+        db.enqueue_run(
+            c, "rd_plan", task_id, task["revision"] + 1, current_actor(), instruction=instruction
+        )
+        return redirect(f"/tasks/{task_id}", code=303)
+
+    @app.post("/tasks/<task_id>/edit")
+    def task_edit(task_id: str):
+        c = conn()
+        task = db.get_rd_task(c, task_id)
+        raw_json = request.form.get("plan_json", "").strip()
+        try:
+            edited = json.loads(raw_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"方案 JSON 格式错误: {exc}") from None
+        errors = schemas.validate_rd_plan(edited)
+        if errors:
+            raise ValueError("方案结构校验失败：" + "；".join(errors[:3]))
+        new_title = edited["generated_title"].strip()
+        c.execute(
+            """
+            UPDATE rd_tasks
+               SET title = CASE WHEN title_customized THEN title ELSE %s END,
+                   plan_draft = %s, plan_status = 'waiting_human',
+                   revision = revision + 1, updated_at = clock_timestamp()
+             WHERE task_id = %s
+            """,
+            (new_title or task["title"], Jsonb(edited), task_id),
+        )
+        return redirect(f"/tasks/{task_id}", code=303)
+
+    @app.post("/tasks/<task_id>/lock")
+    def task_lock(task_id: str):
+        c = conn()
+        task = db.get_rd_task(c, task_id)
+        if not task.get("plan_draft"):
+            raise ValueError("缺少实验方案，无法锁定")
+        c.execute(
+            """
+            UPDATE rd_tasks
+               SET plan_status = 'locked', revision = revision + 1, updated_at = clock_timestamp()
+             WHERE task_id = %s
+            """,
+            (task_id,),
+        )
+        return redirect(f"/tasks/{task_id}", code=303)
+
+    @app.post("/tasks/<task_id>/feedback")
+    def task_feedback(task_id: str):
+        c = conn()
+        task = db.get_rd_task(c, task_id)
+        if task["plan_status"] != "locked":
+            raise ValueError("请先确认并锁定实验方案，再登记回流实测")
+        notes = request.form.get("notes", "").strip()
+        upload = request.files.get("attachment")
+        attachment_md = ""
+        attachment_name = ""
+        if upload and upload.filename:
+            attachment_name = Path(upload.filename).name
+            raw = upload.read()
+            if raw:
+                _, attachment_md = parser.parse_source_bytes(attachment_name, raw)
+        if not notes and not attachment_md:
+            raise ValueError("请填写实测数据记录或上传实验附件")
+        fb_payload = {
+            "notes": notes,
+            "attachment_name": attachment_name,
+            "attachment_markdown": attachment_md,
+        }
+        c.execute(
+            """
+            UPDATE rd_tasks
+               SET feedback_input = %s, error_message = '', revision = revision + 1, updated_at = clock_timestamp()
+             WHERE task_id = %s
+            """,
+            (Jsonb(fb_payload), task_id),
+        )
+        db.enqueue_run(c, "rd_feedback", task_id, task["revision"] + 1, current_actor())
+        return redirect(f"/tasks/{task_id}", code=303)
+
+    @app.post("/tasks/<task_id>/retry")
+    def task_retry(task_id: str):
+        c = conn()
+        task = db.get_rd_task(c, task_id)
+        c.execute(
+            """
+            UPDATE rd_tasks
+               SET plan_status = 'running', error_message = '', revision = revision + 1, updated_at = clock_timestamp()
+             WHERE task_id = %s
+            """,
+            (task_id,),
+        )
+        db.enqueue_run(c, "rd_plan", task_id, task["revision"] + 1, current_actor())
+        return redirect(f"/tasks/{task_id}", code=303)
+
+    @app.route("/settings", methods=["GET", "POST"])
+    def settings():
+        c = conn()
+        saved_msg = ""
+        if request.method == "POST":
+            db.save_model_settings(
+                c,
+                provider_base_url=request.form.get("provider_base_url", ""),
+                api_key=request.form.get("api_key", ""),
+                model=request.form.get("model", ""),
+                timeout_seconds=int(request.form.get("timeout_seconds", "600")),
+                max_budget_usd=float(request.form.get("max_budget_usd", "2.0")),
+                expected_version=int(request.form.get("version", "1")),
+                actor=current_actor(),
+            )
+            saved_msg = "模型配置已保存（API Key 已加密存储，不在页面回显）"
+        cfg = db.load_model_settings(c, include_secret=False)
+        return render_page(
+            "settings.html", area="settings", title="系统配置", cfg=cfg, saved_msg=saved_msg
+        )
+
+    return app

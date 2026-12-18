@@ -1,0 +1,27 @@
+{% extends "shell.html" %}
+{% block content %}
+<div class="grid-2" style="max-width:860px;margin:36px auto;">
+  <form class="panel" method="post" action="/login">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <div class="row-actions" style="margin-bottom:8px;">
+      <img src="/static/logo.svg" alt="MB Logo" style="width:36px;height:36px;">
+      <div>
+        <h1 style="margin:0;">登录 MB (MaterialBrain)</h1>
+        <p class="meta" style="margin:0;">Agent + HITL 材料研发双闭环智脑系统</p>
+      </div>
+    </div>
+    {% if message %}<div class="alert alert-err" role="alert">{{ message }}</div>{% endif %}
+    <label>账号<input type="text" name="username" value="{{ username }}" autocomplete="username" required></label>
+    <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="btn">进入工作台</button>
+  </form>
+  <div class="panel" style="background:linear-gradient(180deg, #ffffff 0%, #f5f8ff 100%);">
+    <h2>核心双闭环架构</h2>
+    <ol class="meta" style="padding-left:18px;font-size:14px;">
+      <li><strong>素材库（Agent 理解抽取 + 独立核验 + HITL）</strong>：任意领域与素材类型（论文、专利、实验记录、书籍、链接）→ 只读沙箱抽取三层结构 → 独立核算 Precision/Recall → 人工直编或提意见重生成 → 确认入库。</li>
+      <li><strong>科学库（定量实测 & 科学结论双视角）</strong>：零独立状态机，按高频物化指标与科学结论实时投影全部已确认资产。</li>
+      <li><strong>研发空间（目标驱动闭环）</strong>：仅输入研发目标，自动分配唯一 <span class="mono">MB-RD-XXXX</span> 编号并由 Agent 拟定标题与方案 → HITL 锁定 → 实测回流直出新实验素材入库。</li>
+    </ol>
+  </div>
+</div>
+{% endblock %}

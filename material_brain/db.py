@@ -1,0 +1,713 @@
+"""PostgreSQL schema, Fernet model settings, MB-RD ID sequence, and dual-view projections."""
+
+from __future__ import annotations
+
+import os
+import secrets
+from collections import Counter
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import psycopg
+from cryptography.fernet import Fernet, InvalidToken
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from werkzeug.security import generate_password_hash
+
+from .agent import (
+    DEFAULT_BASE_URL,
+    DEFAULT_MAX_BUDGET_USD,
+    DEFAULT_MODEL,
+    DEFAULT_TIMEOUT_SECONDS,
+)
+
+
+def connect():
+    return psycopg.connect(os.environ["MATERIALSPACE_DSN"], row_factory=dict_row)
+
+
+def init_schema(conn) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS instance_config (
+            singleton boolean PRIMARY KEY CHECK (singleton),
+            signing_key text NOT NULL,
+            fernet_key text NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS accounts (
+            username text PRIMARY KEY,
+            password_hash text NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS model_settings (
+            singleton boolean PRIMARY KEY CHECK (singleton),
+            provider_base_url text,
+            api_key_ciphertext bytea,
+            model text,
+            timeout_seconds integer,
+            max_budget_usd numeric(8,2),
+            version integer NOT NULL DEFAULT 1,
+            updated_by text NOT NULL DEFAULT 'system',
+            updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS domains (
+            domain_code text PRIMARY KEY,
+            name text NOT NULL,
+            description text NOT NULL DEFAULT '',
+            focus_hints text NOT NULL DEFAULT '',
+            created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS materials (
+            material_id text PRIMARY KEY,
+            domain_code text NOT NULL REFERENCES domains(domain_code),
+            material_type text NOT NULL,
+            origin_kind text NOT NULL,
+            origin_task_id text,
+            title text NOT NULL,
+            source_uri text NOT NULL DEFAULT '',
+            file_name text NOT NULL DEFAULT '',
+            file_sha256 text NOT NULL DEFAULT '',
+            file_bytes bytea,
+            parsed_markdown text NOT NULL DEFAULT '',
+            three_layer_draft jsonb,
+            audit_report jsonb,
+            status text NOT NULL DEFAULT 'draft',
+            error_message text NOT NULL DEFAULT '',
+            revision integer NOT NULL DEFAULT 1,
+            confirmed_by text,
+            confirmed_at timestamptz,
+            created_by text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
+        CREATE INDEX IF NOT EXISTS idx_materials_domain_status ON materials(domain_code, status);
+
+        CREATE SEQUENCE IF NOT EXISTS rd_task_seq START 1;
+
+        CREATE TABLE IF NOT EXISTS rd_tasks (
+            task_id text PRIMARY KEY,
+            domain_code text NOT NULL REFERENCES domains(domain_code),
+            title text NOT NULL,
+            title_customized boolean NOT NULL DEFAULT false,
+            goal_input text NOT NULL,
+            plan_draft jsonb,
+            plan_status text NOT NULL DEFAULT 'draft',
+            feedback_input jsonb,
+            iteration_summary jsonb,
+            produced_material_id text REFERENCES materials(material_id),
+            error_message text NOT NULL DEFAULT '',
+            revision integer NOT NULL DEFAULT 1,
+            created_by text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_runs (
+            run_id text PRIMARY KEY,
+            target_kind text NOT NULL,
+            target_id text NOT NULL,
+            expected_revision integer NOT NULL,
+            instruction text NOT NULL DEFAULT '',
+            state text NOT NULL DEFAULT 'queued',
+            stage_detail text NOT NULL DEFAULT '排队等待 Agent 执行',
+            provenance jsonb,
+            error_code text NOT NULL DEFAULT '',
+            error_message text NOT NULL DEFAULT '',
+            created_by text NOT NULL,
+            started_at timestamptz,
+            completed_at timestamptz
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_state ON agent_runs(state, target_kind, target_id);
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO instance_config (singleton, signing_key, fernet_key)
+        VALUES (true, %s, %s)
+        ON CONFLICT (singleton) DO NOTHING
+        """,
+        (secrets.token_hex(48), Fernet.generate_key().decode("ascii")),
+    )
+    conn.execute(
+        "INSERT INTO model_settings (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING"
+    )
+
+    defaults = [
+        (
+            "separator-coating",
+            "隔膜涂层",
+            "锂电池隔膜陶瓷/聚合物耐热涂层体系",
+            "关注热收缩率（130–180°C）、离子电导率、涂覆配方、粘结剂与表面形貌",
+        ),
+        (
+            "medical-rubber",
+            "医药橡胶",
+            "药用卤化丁基/硅橡胶/EPDM瓶塞与密封件体系",
+            "关注穿刺落屑发生率、平均颗粒宽度、压缩永久变形、溶胀与硫化工艺",
+        ),
+    ]
+    for code, name, desc, hints in defaults:
+        conn.execute(
+            """
+            INSERT INTO domains (domain_code, name, description, focus_hints)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (domain_code) DO NOTHING
+            """,
+            (code, name, desc, hints),
+        )
+
+
+def upsert_account(conn, username: str, password: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO accounts (username, password_hash) VALUES (%s, %s)
+        ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash
+        """,
+        (username.strip(), generate_password_hash(password)),
+    )
+
+
+def _fernet(conn) -> Fernet:
+    row = conn.execute("SELECT fernet_key FROM instance_config WHERE singleton = true").fetchone()
+    return Fernet(row["fernet_key"].encode("ascii"))
+
+
+def load_model_settings(conn, *, include_secret: bool = False) -> dict:
+    row = conn.execute("SELECT * FROM model_settings WHERE singleton = true").fetchone() or {}
+    env_key = (
+        os.environ.get("MB_API_KEY")
+        or os.environ.get("MATERIALSPACE_API_KEY")
+        or os.environ.get("TOKENKEY_API_KEY")
+        or os.environ.get("ANTHROPIC_API_KEY")
+        or ""
+    ).strip()
+    env_url = (
+        os.environ.get("MB_BASE_URL")
+        or os.environ.get("MATERIALSPACE_BASE_URL")
+        or os.environ.get("TOKENKEY_BASE_URL")
+        or os.environ.get("ANTHROPIC_BASE_URL")
+        or ""
+    ).strip()
+    env_model = (os.environ.get("MB_MODEL") or os.environ.get("MATERIALSPACE_MODEL") or "").strip()
+
+    db_cipher = row.get("api_key_ciphertext")
+    db_key = ""
+    if db_cipher:
+        try:
+            db_key = _fernet(conn).decrypt(bytes(db_cipher)).decode("utf-8").strip()
+        except (InvalidToken, ValueError, UnicodeDecodeError):
+            db_key = ""
+
+    effective_key = db_key or env_key
+    key_source = "db" if db_key else ("env" if env_key else "unset")
+    effective_url = (row.get("provider_base_url") or "").strip() or env_url or DEFAULT_BASE_URL
+    url_source = "db" if row.get("provider_base_url") else ("env" if env_url else "default")
+    effective_model = (row.get("model") or "").strip() or env_model or DEFAULT_MODEL
+    model_source = "db" if row.get("model") else ("env" if env_model else "default")
+
+    result = {
+        "provider_base_url": effective_url,
+        "provider_base_url_source": url_source,
+        "api_key_configured": bool(effective_key),
+        "api_key_source": key_source,
+        "model": effective_model,
+        "model_source": model_source,
+        "timeout_seconds": int(row.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS),
+        "max_budget_usd": float(row.get("max_budget_usd") or DEFAULT_MAX_BUDGET_USD),
+        "version": int(row.get("version") or 1),
+        "updated_by": row.get("updated_by") or "system",
+        "updated_at": row.get("updated_at"),
+    }
+    if include_secret:
+        result["api_key"] = effective_key
+    return result
+
+
+def save_model_settings(
+    conn,
+    *,
+    provider_base_url: str,
+    api_key: str,
+    model: str,
+    timeout_seconds: int,
+    max_budget_usd: float,
+    expected_version: int,
+    actor: str,
+) -> dict:
+    url = provider_base_url.strip().rstrip("/")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("模型地址必须是合法的 HTTPS URL（不含查询参数或凭据）")
+    model_name = model.strip()
+    if not model_name or model_name.startswith("-"):
+        raise ValueError("模型名称必填且不能以 '-' 开头")
+    if not 10 <= timeout_seconds <= 1800:
+        raise ValueError("超时时间须在 10 到 1800 秒之间")
+    if not 0.05 <= max_budget_usd <= 20:
+        raise ValueError("单次预算须在 0.05 到 20 USD 之间")
+
+    cipher_param = (
+        _fernet(conn).encrypt(api_key.strip().encode("utf-8")) if api_key.strip() else None
+    )
+    if cipher_param is not None:
+        cur = conn.execute(
+            """
+            UPDATE model_settings
+               SET provider_base_url = %s,
+                   api_key_ciphertext = %s,
+                   model = %s,
+                   timeout_seconds = %s,
+                   max_budget_usd = %s,
+                   version = version + 1,
+                   updated_by = %s,
+                   updated_at = clock_timestamp()
+             WHERE singleton = true AND version = %s
+            """,
+            (
+                url,
+                cipher_param,
+                model_name,
+                timeout_seconds,
+                max_budget_usd,
+                actor,
+                expected_version,
+            ),
+        )
+    else:
+        cur = conn.execute(
+            """
+            UPDATE model_settings
+               SET provider_base_url = %s,
+                   model = %s,
+                   timeout_seconds = %s,
+                   max_budget_usd = %s,
+                   version = version + 1,
+                   updated_by = %s,
+                   updated_at = clock_timestamp()
+             WHERE singleton = true AND version = %s
+            """,
+            (url, model_name, timeout_seconds, max_budget_usd, actor, expected_version),
+        )
+    if cur.rowcount != 1:
+        raise ValueError("配置版本冲突，请刷新页面后重试")
+    return load_model_settings(conn, include_secret=False)
+
+
+def list_domains(conn) -> list[dict]:
+    return conn.execute("SELECT * FROM domains ORDER BY created_at ASC, domain_code ASC").fetchall()
+
+
+def get_domain(conn, domain_code: str) -> dict:
+    row = conn.execute("SELECT * FROM domains WHERE domain_code = %s", (domain_code,)).fetchone()
+    if not row:
+        raise LookupError(f"未找到领域: {domain_code}")
+    return row
+
+
+def create_domain(
+    conn, domain_code: str, name: str, description: str = "", focus_hints: str = ""
+) -> dict:
+    code = domain_code.strip().lower()
+    if not code or not all(c.isalnum() or c in ("-", "_") for c in code):
+        raise ValueError("领域编码仅允许字母、数字、中划线或下划线")
+    if not name.strip():
+        raise ValueError("领域名称必填")
+    conn.execute(
+        """
+        INSERT INTO domains (domain_code, name, description, focus_hints)
+        VALUES (%s, %s, %s, %s)
+        """,
+        (code, name.strip(), description.strip(), focus_hints.strip()),
+    )
+    return get_domain(conn, code)
+
+
+def enqueue_run(
+    conn,
+    target_kind: str,
+    target_id: str,
+    expected_revision: int,
+    actor: str,
+    instruction: str = "",
+) -> str:
+    run_id = f"run-{uuid4().hex[:12]}"
+    conn.execute(
+        """
+        INSERT INTO agent_runs (run_id, target_kind, target_id, expected_revision, instruction, state, created_by)
+        VALUES (%s, %s, %s, %s, %s, 'queued', %s)
+        """,
+        (run_id, target_kind, target_id, expected_revision, instruction, actor),
+    )
+    return run_id
+
+
+def create_material(
+    conn,
+    *,
+    domain_code: str,
+    material_type: str,
+    origin_kind: str,
+    title: str,
+    source_uri: str,
+    file_name: str,
+    file_sha256: str,
+    file_bytes: bytes | None,
+    parsed_markdown: str,
+    created_by: str,
+    origin_task_id: str | None = None,
+    material_id: str | None = None,
+    status: str = "running",
+) -> dict:
+    mid = material_id or f"mat-{uuid4().hex[:10]}"
+    conn.execute(
+        """
+        INSERT INTO materials (
+            material_id, domain_code, material_type, origin_kind, origin_task_id,
+            title, source_uri, file_name, file_sha256, file_bytes,
+            parsed_markdown, status, created_by
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            mid,
+            domain_code,
+            material_type,
+            origin_kind,
+            origin_task_id,
+            title.strip(),
+            source_uri,
+            file_name,
+            file_sha256,
+            file_bytes,
+            parsed_markdown,
+            status,
+            created_by,
+        ),
+    )
+    return get_material(conn, mid)
+
+
+def get_material(conn, material_id: str) -> dict:
+    row = conn.execute(
+        """
+        SELECT m.*, d.name AS domain_name
+          FROM materials m
+          JOIN domains d ON d.domain_code = m.domain_code
+         WHERE m.material_id = %s
+        """,
+        (material_id,),
+    ).fetchone()
+    if not row:
+        raise LookupError(f"未找到素材: {material_id}")
+    return row
+
+
+def list_materials(
+    conn, *, domain_code: str = "", material_type: str = "", status: str = ""
+) -> list[dict]:
+    clauses = ["1=1"]
+    params: list[object] = []
+    if domain_code:
+        clauses.append("m.domain_code = %s")
+        params.append(domain_code)
+    if material_type:
+        clauses.append("m.material_type = %s")
+        params.append(material_type)
+    if status:
+        clauses.append("m.status = %s")
+        params.append(status)
+    sql = f"""
+        SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
+               m.origin_kind, m.origin_task_id, m.title, m.file_name, m.source_uri,
+               (m.file_bytes IS NOT NULL AND length(m.file_bytes) > 0) AS has_file,
+               m.status, m.revision, m.audit_report, m.three_layer_draft,
+               m.confirmed_by, m.confirmed_at, m.created_by, m.created_at, m.updated_at
+          FROM materials m
+          JOIN domains d ON d.domain_code = m.domain_code
+         WHERE {" AND ".join(clauses)}
+         ORDER BY m.updated_at DESC, m.created_at DESC
+    """
+    return conn.execute(sql, params).fetchall()
+
+
+def latest_run(conn, target_kind: str, target_id: str) -> dict | None:
+    return conn.execute(
+        """
+        SELECT * FROM agent_runs
+         WHERE target_kind = %s AND target_id = %s
+         ORDER BY started_at DESC NULLS LAST, run_id DESC
+         LIMIT 1
+        """,
+        (target_kind, target_id),
+    ).fetchone()
+
+
+def list_confirmed_domain_materials(conn, domain_code: str) -> list[dict]:
+    return conn.execute(
+        """
+        SELECT material_id, domain_code, material_type, title, three_layer_draft
+          FROM materials
+         WHERE domain_code = %s AND status = 'confirmed' AND three_layer_draft IS NOT NULL
+         ORDER BY confirmed_at DESC NULLS LAST, updated_at DESC
+        """,
+        (domain_code,),
+    ).fetchall()
+
+
+def _confirmed_materials(conn, *, domain_code: str = "", material_type: str = "") -> list[dict]:
+    clauses = ["m.status = 'confirmed'", "m.three_layer_draft IS NOT NULL"]
+    params: list[object] = []
+    if domain_code:
+        clauses.append("m.domain_code = %s")
+        params.append(domain_code)
+    if material_type:
+        clauses.append("m.material_type = %s")
+        params.append(material_type)
+    return conn.execute(
+        f"""
+        SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
+               m.title, m.confirmed_by, m.confirmed_at, m.three_layer_draft
+          FROM materials m
+          JOIN domains d ON d.domain_code = m.domain_code
+         WHERE {" AND ".join(clauses)}
+         ORDER BY m.confirmed_at DESC NULLS LAST, m.updated_at DESC
+        """,
+        params,
+    ).fetchall()
+
+
+def project_library_views(
+    conn,
+    *,
+    domain_code: str = "",
+    material_type: str = "",
+    metric: str = "",
+    assessment: str = "",
+    query: str = "",
+) -> dict:
+    """Project confirmed materials into two orthogonal Science Library views: measurements & findings."""
+    rows = _confirmed_materials(conn, domain_code=domain_code, material_type=material_type)
+    q = query.strip().lower()
+    metric_counts: Counter[str] = Counter()
+    measurement_rows: list[dict] = []
+    finding_rows: list[dict] = []
+    total_measurements = 0
+    total_findings = 0
+
+    for row in rows:
+        draft = row["three_layer_draft"] or {}
+        units: dict[str, dict] = {}
+        samples: dict[str, dict] = {}
+        for u in draft.get("study_units", []):
+            if isinstance(u, dict) and u.get("unit_id"):
+                units[u["unit_id"]] = u
+                for s in u.get("samples", []):
+                    if isinstance(s, dict) and s.get("sample_id"):
+                        samples[s["sample_id"]] = s
+        locators = {
+            loc["locator_id"]: loc
+            for loc in draft.get("locators", [])
+            if isinstance(loc, dict) and loc.get("locator_id")
+        }
+
+        for m in draft.get("measurements", []):
+            if not isinstance(m, dict):
+                continue
+            total_measurements += 1
+            metric_name = str(m.get("metric", "")).strip()
+            if metric_name:
+                metric_counts[metric_name] += 1
+            if metric and metric_name != metric:
+                continue
+            unit = units.get(m.get("unit_id"), {})
+            sample = samples.get(m.get("sample_id"), {})
+            if q:
+                haystack = " ".join(
+                    [
+                        row["title"],
+                        metric_name,
+                        str(m.get("value_text", "")),
+                        str(m.get("unit", "")),
+                        str(m.get("conditions", "")),
+                        str(m.get("baseline_delta", "")),
+                        str(sample.get("name", "")),
+                        str(sample.get("composition", "")),
+                        str(unit.get("question", "")),
+                    ]
+                ).lower()
+                if q not in haystack:
+                    continue
+            pages = sorted(
+                {locators[lid]["page"] for lid in m.get("locator_ids", []) if lid in locators}
+            )
+            measurement_rows.append(
+                {
+                    "material_id": row["material_id"],
+                    "material_title": row["title"],
+                    "material_type": row["material_type"],
+                    "domain_code": row["domain_code"],
+                    "domain_name": row["domain_name"],
+                    "unit_question": unit.get("question", ""),
+                    "sample_name": sample.get("name", m.get("sample_id", "")),
+                    "sample_role": sample.get("role", ""),
+                    "sample_composition": sample.get("composition", ""),
+                    "measurement_id": m.get("measurement_id", ""),
+                    "metric": metric_name,
+                    "value_text": m.get("value_text", ""),
+                    "unit": m.get("unit", ""),
+                    "baseline_delta": m.get("baseline_delta", ""),
+                    "conditions": m.get("conditions", ""),
+                    "pages": pages,
+                }
+            )
+
+        for f in draft.get("findings", []):
+            if not isinstance(f, dict):
+                continue
+            total_findings += 1
+            if assessment and f.get("assessment") != assessment:
+                continue
+            unit = units.get(f.get("unit_id"), {})
+            if q:
+                haystack = " ".join(
+                    [
+                        row["title"],
+                        str(f.get("statement", "")),
+                        str(f.get("conditions", "")),
+                        str(f.get("assessment_rationale", "")),
+                        str(unit.get("question", "")),
+                    ]
+                ).lower()
+                if q not in haystack:
+                    continue
+            pages = sorted(
+                {locators[lid]["page"] for lid in f.get("locator_ids", []) if lid in locators}
+            )
+            finding_rows.append(
+                {
+                    "material_id": row["material_id"],
+                    "material_title": row["title"],
+                    "material_type": row["material_type"],
+                    "domain_code": row["domain_code"],
+                    "domain_name": row["domain_name"],
+                    "unit_question": unit.get("question", ""),
+                    "finding_id": f.get("finding_id", ""),
+                    "relation_to_l1": f.get("relation_to_l1", "supports"),
+                    "statement": f.get("statement", ""),
+                    "conditions": f.get("conditions", ""),
+                    "assessment": f.get("assessment", "unassessed"),
+                    "assessment_rationale": f.get("assessment_rationale", ""),
+                    "measurement_count": len(f.get("measurement_ids", [])),
+                    "pages": pages,
+                }
+            )
+
+    return {
+        "measurements": measurement_rows,
+        "findings": finding_rows,
+        "top_metrics": metric_counts.most_common(12),
+        "total_measurements": total_measurements,
+        "total_findings": total_findings,
+    }
+
+
+def _placeholder_title(goal_input: str) -> str:
+    first_line = next(
+        (line.strip() for line in goal_input.splitlines() if line.strip()), "研发任务"
+    )
+    return first_line[:32] + ("…" if len(first_line) > 32 else "")
+
+
+def create_rd_task(conn, *, domain_code: str, goal_input: str, created_by: str) -> dict:
+    """Create a new R&D task with unique MB-RD-XXXX ID and Agent-generated title pending."""
+    seq = conn.execute("SELECT nextval('rd_task_seq') AS n").fetchone()["n"]
+    tid = f"MB-RD-{seq:04d}"
+    placeholder = _placeholder_title(goal_input)
+    conn.execute(
+        """
+        INSERT INTO rd_tasks (task_id, domain_code, title, title_customized, goal_input, plan_status, created_by)
+        VALUES (%s, %s, %s, false, %s, 'running', %s)
+        """,
+        (tid, domain_code, placeholder, goal_input.strip(), created_by),
+    )
+    return get_rd_task(conn, tid)
+
+
+def update_rd_task_title(conn, task_id: str, new_title: str) -> dict:
+    cleaned = new_title.strip()
+    if not cleaned:
+        raise ValueError("任务标题不能为空")
+    task = get_rd_task(conn, task_id)
+    plan_draft = task.get("plan_draft")
+    if isinstance(plan_draft, dict):
+        plan_draft = {**plan_draft, "generated_title": cleaned}
+        conn.execute(
+            """
+            UPDATE rd_tasks
+               SET title = %s, title_customized = true, plan_draft = %s,
+                   revision = revision + 1, updated_at = clock_timestamp()
+             WHERE task_id = %s
+            """,
+            (cleaned, Jsonb(plan_draft), task_id),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE rd_tasks
+               SET title = %s, title_customized = true,
+                   revision = revision + 1, updated_at = clock_timestamp()
+             WHERE task_id = %s
+            """,
+            (cleaned, task_id),
+        )
+    return get_rd_task(conn, task_id)
+
+
+def get_rd_task(conn, task_id: str) -> dict:
+    row = conn.execute(
+        """
+        SELECT t.*, d.name AS domain_name, m.title AS produced_material_title, m.status AS produced_material_status
+          FROM rd_tasks t
+          JOIN domains d ON d.domain_code = t.domain_code
+          LEFT JOIN materials m ON m.material_id = t.produced_material_id
+         WHERE t.task_id = %s
+        """,
+        (task_id,),
+    ).fetchone()
+    if not row:
+        raise LookupError(f"未找到研发任务: {task_id}")
+    return row
+
+
+def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
+    if domain_code:
+        return conn.execute(
+            """
+            SELECT t.*, d.name AS domain_name, m.status AS produced_material_status
+              FROM rd_tasks t
+              JOIN domains d ON d.domain_code = t.domain_code
+              LEFT JOIN materials m ON m.material_id = t.produced_material_id
+             WHERE t.domain_code = %s
+             ORDER BY t.updated_at DESC, t.created_at DESC
+            """,
+            (domain_code,),
+        ).fetchall()
+    return conn.execute(
+        """
+        SELECT t.*, d.name AS domain_name, m.status AS produced_material_status
+          FROM rd_tasks t
+          JOIN domains d ON d.domain_code = t.domain_code
+          LEFT JOIN materials m ON m.material_id = t.produced_material_id
+         ORDER BY t.updated_at DESC, t.created_at DESC
+        """
+    ).fetchall()

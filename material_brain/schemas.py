@@ -1,0 +1,482 @@
+"""Orthogonal 3-layer schemas and deterministic closure validators for MB (MaterialBrain)."""
+
+from __future__ import annotations
+
+ASSESSMENT_VALUES = (
+    "supported",
+    "supported_limited",
+    "mixed_evidence",
+    "refuted",
+    "insufficient_evidence",
+    "unassessed",
+)
+
+ASSESSMENT_LABELS = {
+    "supported": "证据充分支持",
+    "supported_limited": "有条件/有限支持",
+    "mixed_evidence": "正反证据并存",
+    "refuted": "与证据相悖",
+    "insufficient_evidence": "证据不足",
+    "unassessed": "未评价",
+}
+
+MATERIAL_TYPES = {
+    "paper": "论文",
+    "patent": "专利",
+    "experiment_record": "实验记录",
+    "book": "书籍/专著",
+    "link": "在线资料/链接",
+}
+
+RELATION_LABELS = {
+    "supports": "支撑",
+    "qualifies": "限定条件",
+    "refutes": "反驳",
+}
+
+EVIDENCE_ROLES = ("supports", "refutes", "contextualizes")
+
+THREE_LAYER_SCHEMA: dict = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["title", "abstract_zh", "study_units", "measurements", "findings", "locators"],
+    "properties": {
+        "title": {"type": "string", "minLength": 1},
+        "abstract_zh": {"type": "string", "minLength": 1},
+        "study_units": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "unit_id",
+                    "ordinal",
+                    "question",
+                    "design",
+                    "summary",
+                    "limit_text",
+                    "samples",
+                ],
+                "properties": {
+                    "unit_id": {"type": "string", "minLength": 1},
+                    "ordinal": {"type": "integer", "minimum": 1},
+                    "question": {"type": "string", "minLength": 1},
+                    "design": {"type": "string", "minLength": 1},
+                    "summary": {"type": "string", "minLength": 1},
+                    "limit_text": {"type": "string"},
+                    "samples": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["sample_id", "name", "role", "composition"],
+                            "properties": {
+                                "sample_id": {"type": "string", "minLength": 1},
+                                "name": {"type": "string", "minLength": 1},
+                                "role": {"type": "string"},
+                                "composition": {"type": "string"},
+                            },
+                        },
+                    },
+                    "figure": {
+                        "type": ["object", "null"],
+                        "additionalProperties": False,
+                        "required": ["caption", "locator_id"],
+                        "properties": {
+                            "caption": {"type": "string"},
+                            "locator_id": {"type": "string", "minLength": 1},
+                        },
+                    },
+                },
+            },
+        },
+        "measurements": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "measurement_id",
+                    "unit_id",
+                    "sample_id",
+                    "metric",
+                    "value_text",
+                    "unit",
+                    "conditions",
+                    "baseline_delta",
+                    "locator_ids",
+                ],
+                "properties": {
+                    "measurement_id": {"type": "string", "minLength": 1},
+                    "unit_id": {"type": "string", "minLength": 1},
+                    "sample_id": {"type": "string", "minLength": 1},
+                    "metric": {"type": "string", "minLength": 1},
+                    "value_text": {"type": "string", "minLength": 1},
+                    "unit": {"type": "string"},
+                    "conditions": {"type": "string"},
+                    "baseline_delta": {"type": "string"},
+                    "locator_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                },
+            },
+        },
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "finding_id",
+                    "unit_id",
+                    "relation_to_l1",
+                    "statement",
+                    "conditions",
+                    "assessment",
+                    "assessment_rationale",
+                    "measurement_ids",
+                    "locator_ids",
+                ],
+                "properties": {
+                    "finding_id": {"type": "string", "minLength": 1},
+                    "unit_id": {"type": "string", "minLength": 1},
+                    "relation_to_l1": {
+                        "type": "string",
+                        "enum": ["supports", "qualifies", "refutes"],
+                    },
+                    "statement": {"type": "string", "minLength": 1},
+                    "conditions": {"type": "string"},
+                    "assessment": {"type": "string", "enum": list(ASSESSMENT_VALUES)},
+                    "assessment_rationale": {"type": "string"},
+                    "measurement_ids": {"type": "array", "items": {"type": "string"}},
+                    "locator_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                },
+            },
+        },
+        "locators": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["locator_id", "page", "section", "quote", "evidence_role"],
+                "properties": {
+                    "locator_id": {"type": "string", "minLength": 1},
+                    "page": {"type": "integer", "minimum": 1},
+                    "section": {"type": "string"},
+                    "quote": {"type": "string", "minLength": 1},
+                    "evidence_role": {"type": "string", "enum": list(EVIDENCE_ROLES)},
+                },
+            },
+        },
+    },
+}
+
+AUDIT_REPORT_SCHEMA: dict = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["precision_rate", "recall_rate", "summary", "flagged_items", "missed_candidates"],
+    "properties": {
+        "precision_rate": {"type": "number", "minimum": 0, "maximum": 1},
+        "recall_rate": {"type": "number", "minimum": 0, "maximum": 1},
+        "summary": {"type": "string", "minLength": 1},
+        "flagged_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["target_id", "issue", "page", "suggested_fix"],
+                "properties": {
+                    "target_id": {"type": "string"},
+                    "issue": {"type": "string"},
+                    "page": {"type": "integer", "minimum": 1},
+                    "suggested_fix": {"type": "string"},
+                },
+            },
+        },
+        "missed_candidates": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["description", "page", "quote"],
+                "properties": {
+                    "description": {"type": "string"},
+                    "page": {"type": "integer", "minimum": 1},
+                    "quote": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+RD_PLAN_SCHEMA: dict = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "generated_title",
+        "hypothesis",
+        "evidence_citations",
+        "experimental_matrix",
+        "test_protocol",
+        "success_criteria",
+        "risk_boundaries",
+    ],
+    "properties": {
+        "generated_title": {"type": "string", "minLength": 2},
+        "hypothesis": {"type": "string", "minLength": 1},
+        "evidence_citations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["material_id", "item_id", "relevance"],
+                "properties": {
+                    "material_id": {"type": "string"},
+                    "item_id": {"type": "string"},
+                    "relevance": {"type": "string"},
+                },
+            },
+        },
+        "experimental_matrix": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["sample_name", "role", "formulation_or_process", "expected_effect"],
+                "properties": {
+                    "sample_name": {"type": "string", "minLength": 1},
+                    "role": {"type": "string"},
+                    "formulation_or_process": {"type": "string", "minLength": 1},
+                    "expected_effect": {"type": "string"},
+                },
+            },
+        },
+        "test_protocol": {"type": "string", "minLength": 1},
+        "success_criteria": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["metric", "target", "unit", "method"],
+                "properties": {
+                    "metric": {"type": "string", "minLength": 1},
+                    "target": {"type": "string", "minLength": 1},
+                    "unit": {"type": "string"},
+                    "method": {"type": "string"},
+                },
+            },
+        },
+        "risk_boundaries": {"type": "string"},
+    },
+}
+
+RD_FEEDBACK_EVAL_SCHEMA: dict = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["goal_achieved", "evaluation_summary", "next_iteration_advice", "new_material"],
+    "properties": {
+        "goal_achieved": {"type": "string", "enum": ["achieved", "partial", "not_achieved"]},
+        "evaluation_summary": {"type": "string", "minLength": 1},
+        "next_iteration_advice": {"type": "string", "minLength": 1},
+        "new_material": THREE_LAYER_SCHEMA,
+    },
+}
+
+
+def validate_three_layer(doc: object) -> list[str]:
+    """Validate structure and L1-L2(measurements+findings)-L3 referential closure."""
+    errors: list[str] = []
+    if not isinstance(doc, dict):
+        return ["三层结构必须是 JSON 对象"]
+    if not isinstance(doc.get("title"), str) or not doc["title"].strip():
+        errors.append("缺少有效的 title")
+    if not isinstance(doc.get("abstract_zh"), str) or not doc["abstract_zh"].strip():
+        errors.append("缺少有效的 abstract_zh")
+
+    locators = doc.get("locators")
+    if not isinstance(locators, list) or not locators:
+        errors.append("locators 至少需要包含 1 条原文定位")
+        locators = []
+    locator_ids: set[str] = set()
+    for idx, loc in enumerate(locators):
+        if not isinstance(loc, dict):
+            errors.append(f"locators[{idx}] 必须是对象")
+            continue
+        lid = loc.get("locator_id")
+        if not isinstance(lid, str) or not lid.strip():
+            errors.append(f"locators[{idx}] 缺少 locator_id")
+        elif lid in locator_ids:
+            errors.append(f"locator_id 重复: {lid}")
+        else:
+            locator_ids.add(lid)
+        page = loc.get("page")
+        if type(page) is not int or page < 1:
+            errors.append(f"locators[{idx}] page 须为正整数")
+        if not isinstance(loc.get("quote"), str) or not loc["quote"].strip():
+            errors.append(f"locators[{idx}] 缺少 quote 原文引句")
+        if loc.get("evidence_role") not in EVIDENCE_ROLES:
+            errors.append(f"locators[{idx}] evidence_role 无效")
+
+    units = doc.get("study_units")
+    if not isinstance(units, list) or not units:
+        errors.append("study_units 至少需要包含 1 个研究单元")
+        units = []
+    unit_samples: dict[str, set[str]] = {}
+    for idx, unit in enumerate(units):
+        if not isinstance(unit, dict):
+            errors.append(f"study_units[{idx}] 必须是对象")
+            continue
+        uid = unit.get("unit_id")
+        if not isinstance(uid, str) or not uid.strip():
+            errors.append(f"study_units[{idx}] 缺少 unit_id")
+            continue
+        if uid in unit_samples:
+            errors.append(f"unit_id 重复: {uid}")
+            continue
+        for req in ("question", "design", "summary"):
+            if not isinstance(unit.get(req), str) or not unit[req].strip():
+                errors.append(f"study_units[{idx}] 缺少 {req}")
+        if type(unit.get("ordinal")) is not int or unit["ordinal"] < 1:
+            errors.append(f"study_units[{idx}] ordinal 须为正整数")
+        sample_ids: set[str] = set()
+        samples = unit.get("samples")
+        if not isinstance(samples, list):
+            errors.append(f"study_units[{idx}].samples 必须是数组")
+            samples = []
+        for s_idx, sample in enumerate(samples):
+            if not isinstance(sample, dict):
+                errors.append(f"study_units[{idx}].samples[{s_idx}] 必须是对象")
+                continue
+            sid = sample.get("sample_id")
+            if not isinstance(sid, str) or not sid.strip():
+                errors.append(f"study_units[{idx}].samples[{s_idx}] 缺少 sample_id")
+            elif sid in sample_ids:
+                errors.append(f"study_units[{idx}] sample_id 重复: {sid}")
+            else:
+                sample_ids.add(sid)
+            if not isinstance(sample.get("name"), str) or not sample["name"].strip():
+                errors.append(f"study_units[{idx}].samples[{s_idx}] 缺少 name")
+        unit_samples[uid] = sample_ids
+        fig = unit.get("figure")
+        if fig is not None and (
+            not isinstance(fig, dict) or fig.get("locator_id") not in locator_ids
+        ):
+            errors.append(f"study_units[{idx}].figure.locator_id 未指向有效的 L3 locator")
+
+    measurements = doc.get("measurements")
+    if not isinstance(measurements, list):
+        errors.append("measurements 必须是数组")
+        measurements = []
+    measurement_ids: set[str] = set()
+    for idx, meas in enumerate(measurements):
+        if not isinstance(meas, dict):
+            errors.append(f"measurements[{idx}] 必须是对象")
+            continue
+        mid = meas.get("measurement_id")
+        if not isinstance(mid, str) or not mid.strip():
+            errors.append(f"measurements[{idx}] 缺少 measurement_id")
+        elif mid in measurement_ids:
+            errors.append(f"measurement_id 重复: {mid}")
+        else:
+            measurement_ids.add(mid)
+        uid = meas.get("unit_id")
+        if uid not in unit_samples:
+            errors.append(f"measurements[{idx}] unit_id {uid!r} 未指向有效的 L1 study_unit")
+        elif meas.get("sample_id") not in unit_samples[uid]:
+            errors.append(f"measurements[{idx}] sample_id {meas.get('sample_id')!r} 不属于 {uid}")
+        for req in ("metric", "value_text"):
+            if not isinstance(meas.get(req), str) or not meas[req].strip():
+                errors.append(f"measurements[{idx}] 缺少 {req}")
+        lids = meas.get("locator_ids")
+        if not isinstance(lids, list) or not lids:
+            errors.append(f"measurements[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
+        else:
+            for lid in lids:
+                if lid not in locator_ids:
+                    errors.append(f"measurements[{idx}] locator_id {lid!r} 未指向有效的 L3 locator")
+
+    findings = doc.get("findings")
+    if not isinstance(findings, list):
+        errors.append("findings 必须是数组")
+        findings = []
+    finding_ids: set[str] = set()
+    for idx, fnd in enumerate(findings):
+        if not isinstance(fnd, dict):
+            errors.append(f"findings[{idx}] 必须是对象")
+            continue
+        fid = fnd.get("finding_id")
+        if not isinstance(fid, str) or not fid.strip():
+            errors.append(f"findings[{idx}] 缺少 finding_id")
+        elif fid in finding_ids:
+            errors.append(f"finding_id 重复: {fid}")
+        else:
+            finding_ids.add(fid)
+        uid = fnd.get("unit_id")
+        if uid not in unit_samples:
+            errors.append(f"findings[{idx}] unit_id {uid!r} 未指向有效的 L1 study_unit")
+        if fnd.get("relation_to_l1") not in RELATION_LABELS:
+            errors.append(f"findings[{idx}] relation_to_l1 无效")
+        if fnd.get("assessment") not in ASSESSMENT_VALUES:
+            errors.append(f"findings[{idx}] assessment {fnd.get('assessment')!r} 不在允许词表中")
+        if not isinstance(fnd.get("statement"), str) or not fnd["statement"].strip():
+            errors.append(f"findings[{idx}] 缺少 statement")
+        mids = fnd.get("measurement_ids")
+        if not isinstance(mids, list):
+            errors.append(f"findings[{idx}].measurement_ids 必须是数组")
+        else:
+            for mid in mids:
+                if mid not in measurement_ids:
+                    errors.append(f"findings[{idx}] measurement_id {mid!r} 不存在")
+        lids = fnd.get("locator_ids")
+        if not isinstance(lids, list) or not lids:
+            errors.append(f"findings[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
+        else:
+            for lid in lids:
+                if lid not in locator_ids:
+                    errors.append(f"findings[{idx}] locator_id {lid!r} 未指向有效的 L3 locator")
+    return errors
+
+
+def validate_audit_report(doc: object) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(doc, dict):
+        return ["核验报告必须是 JSON 对象"]
+    for key in ("precision_rate", "recall_rate"):
+        val = doc.get(key)
+        if not isinstance(val, (int, float)) or isinstance(val, bool) or not 0 <= float(val) <= 1:
+            errors.append(f"{key} 必须是 0 到 1 之间的数值")
+    if not isinstance(doc.get("summary"), str) or not doc["summary"].strip():
+        errors.append("缺少 summary")
+    for key in ("flagged_items", "missed_candidates"):
+        if not isinstance(doc.get(key), list):
+            errors.append(f"{key} 必须是数组")
+    return errors
+
+
+def validate_rd_plan(doc: object) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(doc, dict):
+        return ["研发方案必须是 JSON 对象"]
+    for key in ("generated_title", "hypothesis", "test_protocol"):
+        if not isinstance(doc.get(key), str) or not doc[key].strip():
+            errors.append(f"缺少 {key}")
+    for key in ("experimental_matrix", "success_criteria"):
+        val = doc.get(key)
+        if not isinstance(val, list) or not val:
+            errors.append(f"{key} 至少需要 1 项")
+    return errors
+
+
+def validate_rd_feedback_eval(doc: object) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(doc, dict):
+        return ["回流评估必须是 JSON 对象"]
+    if doc.get("goal_achieved") not in ("achieved", "partial", "not_achieved"):
+        errors.append("goal_achieved 无效")
+    for key in ("evaluation_summary", "next_iteration_advice"):
+        if not isinstance(doc.get(key), str) or not doc[key].strip():
+            errors.append(f"缺少 {key}")
+    errors.extend(validate_three_layer(doc.get("new_material")))
+    return errors

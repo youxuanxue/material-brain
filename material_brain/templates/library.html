@@ -1,0 +1,132 @@
+{% extends "shell.html" %}
+{% block content %}
+<div class="panel">
+  <div class="row-actions" style="justify-content:space-between;">
+    <div>
+      <h1>科学库（跨素材正交投影）</h1>
+      <p class="meta" style="margin:0;">实时聚合素材库全部「已确认入库」资产，按「定量实测」与「科学结论」双视角组织，不混杂异构列。</p>
+    </div>
+    <div class="seg-tabs" role="tablist" aria-label="科学库视角切换">
+      <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}"
+         class="{% if view == 'measurements' %}active{% endif %}">定量实测（<span class="mono">{{ proj.total_measurements }}</span>）</a>
+      <a href="/library?view=findings&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}"
+         class="{% if view == 'findings' %}active{% endif %}">科学结论（<span class="mono">{{ proj.total_findings }}</span>）</a>
+    </div>
+  </div>
+
+  <form method="get" action="/library" class="row-actions" style="margin-top:12px;">
+    <input type="hidden" name="view" value="{{ view }}">
+    <select name="domain" style="width:auto;" aria-label="领域筛选">
+      <option value="">全部领域</option>
+      {% for d in domains %}
+      <option value="{{ d.domain_code }}" {% if domain_filter == d.domain_code %}selected{% endif %}>{{ d.name }}</option>
+      {% endfor %}
+    </select>
+    <select name="type" style="width:auto;" aria-label="素材类型筛选">
+      <option value="">全部素材类型</option>
+      {% for k, label in material_types.items() %}
+      <option value="{{ k }}" {% if type_filter == k %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    {% if view == 'findings' %}
+    <select name="assessment" style="width:auto;" aria-label="证据评价筛选">
+      <option value="">全部评价</option>
+      {% for k, label in assessment_labels.items() %}
+      <option value="{{ k }}" {% if assessment_filter == k %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    {% else %}
+    <input type="hidden" name="metric" value="{{ metric_filter }}">
+    {% endif %}
+    <input type="text" name="q" value="{{ q }}" placeholder="检索指标、样品、数值、条件或结论…" style="width:260px;margin-top:0;">
+    <button class="btn btn-sm">筛选</button>
+    <a href="/library?view={{ view }}" class="meta">重置</a>
+  </form>
+
+  {% if view == 'measurements' and proj.top_metrics %}
+  <div class="pills" aria-label="高频物化指标快捷筛选">
+    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}"
+       class="pill {% if not metric_filter %}active{% endif %}">全部指标</a>
+    {% for metric_name, cnt in proj.top_metrics %}
+    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_name|urlencode }}&q={{ q|urlencode }}"
+       class="pill {% if metric_filter == metric_name %}active{% endif %}">{{ metric_name }} <span class="mono">({{ cnt }})</span></a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+<div class="panel table-wrap">
+  {% if view == 'measurements' %}
+  <table>
+    <thead>
+      <tr>
+        <th>指标</th>
+        <th>实测值 & 对照差值</th>
+        <th>样品与配方</th>
+        <th>测试条件</th>
+        <th>所属研究问题 & 来源素材</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in proj.measurements %}
+      <tr>
+        <td><strong>{{ row.metric }}</strong></td>
+        <td>
+          <span class="val-num">{{ row.value_text }} {{ row.unit }}</span>
+          {% if row.baseline_delta %}<br><span class="delta-tag">{{ row.baseline_delta }}</span>{% endif %}
+        </td>
+        <td>
+          <strong>{{ row.sample_name }}</strong>
+          {% if row.sample_role %}<span class="badge">{{ row.sample_role }}</span>{% endif %}
+          {% if row.sample_composition %}<br><span class="meta">{{ row.sample_composition }}</span>{% endif %}
+        </td>
+        <td>{{ row.conditions or '-' }}</td>
+        <td>
+          <span class="badge">{{ row.domain_name }} · {{ material_types.get(row.material_type, row.material_type) }}</span>
+          {% if row.pages %}<span class="badge mono">p.{{ row.pages|join(', p.') }}</span>{% endif %}<br>
+          <a href="/sources/{{ row.material_id }}">{{ row.material_title }}</a>
+          {% if row.unit_question %}<br><span class="meta">{{ row.unit_question }}</span>{% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="meta">暂无匹配的定量实测记录。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>论证关系</th>
+        <th>科学结论与适用条件</th>
+        <th>证据评价</th>
+        <th>支撑实测 & 来源素材</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in proj.findings %}
+      <tr>
+        <td><span class="badge">{{ relation_labels.get(row.relation_to_l1, row.relation_to_l1) }}</span></td>
+        <td>
+          {{ row.statement }}
+          {% if row.conditions %}<br><span class="meta">条件：{{ row.conditions }}</span>{% endif %}
+        </td>
+        <td>
+          <span class="badge">{{ assessment_labels.get(row.assessment, row.assessment) }}</span>
+          {% if row.assessment_rationale %}<br><span class="meta">{{ row.assessment_rationale }}</span>{% endif %}
+        </td>
+        <td>
+          <span class="badge">{{ row.domain_name }} · 关联 {{ row.measurement_count }} 条实测</span>
+          {% if row.pages %}<span class="badge mono">p.{{ row.pages|join(', p.') }}</span>{% endif %}<br>
+          <a href="/sources/{{ row.material_id }}">{{ row.material_title }}</a>
+          {% if row.unit_question %}<br><span class="meta">{{ row.unit_question }}</span>{% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="meta">暂无匹配的科学结论记录。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

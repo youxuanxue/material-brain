@@ -1,0 +1,203 @@
+{% set auto_refresh = (mat.status == 'running') %}
+{% extends "shell.html" %}
+{% block content %}
+<div class="panel">
+  <div class="row-actions" style="justify-content:space-between;">
+    <div class="row-actions">
+      <span class="badge badge-id">{{ mat.material_id }}</span>
+      <span class="badge">{{ mat.domain_name }} · {{ material_types.get(mat.material_type, mat.material_type) }}</span>
+      <span class="badge badge-{{ mat.status }}">{{ status_labels.get(mat.status, mat.status) }}</span>
+      <span class="meta mono">v{{ mat.revision }}</span>
+    </div>
+    <div class="row-actions">
+      <a class="btn btn-secondary btn-sm" href="/sources">返回素材库</a>
+      {% if is_pdf %}
+      <a class="btn btn-secondary btn-sm" href="/sources/{{ mat.material_id }}/file" target="_blank">新窗口打开 PDF</a>
+      {% endif %}
+      {% if mat.status == 'waiting_human' and mat.three_layer_draft %}
+      <form method="post" action="/sources/{{ mat.material_id }}/confirm" style="margin:0;">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <button class="btn btn-ok">确认入库（同步至科学库）</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  <h1 style="margin-top:10px;">{{ mat.title }}</h1>
+  {% if mat.origin_task_id %}
+  <p class="meta">由研发任务 <a class="mono" href="/tasks/{{ mat.origin_task_id }}">{{ mat.origin_task_id }}</a> 实验回流自动生成。</p>
+  {% endif %}
+  {% if mat.confirmed_by %}
+  <p class="meta">已由 <strong>{{ mat.confirmed_by }}</strong> 确认入库。</p>
+  {% endif %}
+</div>
+
+{% if mat.status == 'running' %}
+<div class="alert alert-warn">
+  <strong>Agent 正在只读沙箱中处理…</strong>
+  {% if run %}当前阶段：{{ run.stage_detail }}{% endif %}（页面每 3 秒自动刷新）
+</div>
+{% elif mat.status == 'failed' %}
+<div class="alert alert-err">
+  <strong>执行失败：</strong>{{ mat.error_message }}
+  <form method="post" action="/sources/{{ mat.material_id }}/retry" style="margin-top:8px;">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button class="btn btn-sm">重试 Agent 抽取与核验</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="split-view">
+  <div>
+    {% if mat.audit_report %}
+    <div class="panel">
+      <h2>Agent 独立回源核验报告</h2>
+      <div class="row-actions" style="margin-bottom:8px;">
+        <span class="badge {% if mat.audit_report.schema_valid %}badge-confirmed{% else %}badge-failed{% endif %}">
+          Schema 与三层闭合：{{ "通过" if mat.audit_report.schema_valid else "未通过" }}
+        </span>
+        <span class="badge mono">准确率 Precision {{ "%.0f"|format((mat.audit_report.precision_rate or 0) * 100) }}%</span>
+        <span class="badge mono">召回率 Recall {{ "%.0f"|format((mat.audit_report.recall_rate or 0) * 100) }}%</span>
+      </div>
+      <p>{{ mat.audit_report.summary }}</p>
+      {% if mat.audit_report.flagged_items %}
+      <h3>存疑待核对项（{{ mat.audit_report.flagged_items|length }}）</h3>
+      <ul>
+        {% for item in mat.audit_report.flagged_items %}
+        <li><strong>{{ item.target_id }}</strong>（p.{{ item.page }}）：{{ item.issue }} — <span class="meta">建议：{{ item.suggested_fix }}</span></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if mat.audit_report.missed_candidates %}
+      <h3>疑似遗漏项（{{ mat.audit_report.missed_candidates|length }}）</h3>
+      <ul>
+        {% for item in mat.audit_report.missed_candidates %}
+        <li>p.{{ item.page }}：{{ item.description }} <span class="meta">（「{{ item.quote }}」）</span></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    {% if mat.three_layer_draft %}
+    <div class="panel">
+      <h2>正交三层结构化呈现</h2>
+      <p class="meta">{{ mat.three_layer_draft.abstract_zh }}</p>
+
+      {% for unit in mat.three_layer_draft.study_units %}
+      <div class="panel" style="background:var(--surface-sub);">
+        <h3>L1 研究单元 {{ unit.ordinal }}（<span class="mono">{{ unit.unit_id }}</span>）：{{ unit.question }}</h3>
+        <p><strong>实验设计：</strong>{{ unit.design }}</p>
+        <p><strong>结论归纳：</strong>{{ unit.summary }}</p>
+        {% if unit.limit_text %}<p class="meta"><strong>适用边界：</strong>{{ unit.limit_text }}</p>{% endif %}
+        {% if unit.samples %}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>样品 ID</th><th>名称</th><th>角色</th><th>配方/工艺</th></tr></thead>
+            <tbody>
+              {% for s in unit.samples %}
+              <tr><td class="mono">{{ s.sample_id }}</td><td>{{ s.name }}</td><td>{{ s.role }}</td><td>{{ s.composition }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
+
+      <h3>L2 定量实测（{{ mat.three_layer_draft.measurements|length }} 条）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>指标</th><th>实测值 & 对照差值</th><th>样品</th><th>条件</th><th>L3</th></tr></thead>
+          <tbody>
+            {% for m in mat.three_layer_draft.measurements %}
+            <tr>
+              <td><strong>{{ m.metric }}</strong><br><span class="meta mono">{{ m.measurement_id }}</span></td>
+              <td>
+                <span class="val-num">{{ m.value_text }} {{ m.unit }}</span>
+                {% if m.baseline_delta %}<br><span class="delta-tag">{{ m.baseline_delta }}</span>{% endif %}
+              </td>
+              <td>{{ sample_names.get(m.sample_id, m.sample_id) }}</td>
+              <td>{{ m.conditions }}</td>
+              <td class="mono">{{ m.locator_ids|join(', ') }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <h3 style="margin-top:14px;">L2 科学结论与判断（{{ mat.three_layer_draft.findings|length }} 条）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>关系</th><th>结论陈述与条件</th><th>证据评价</th><th>支撑实测 / L3</th></tr></thead>
+          <tbody>
+            {% for f in mat.three_layer_draft.findings %}
+            <tr>
+              <td><span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span><br><span class="meta mono">{{ f.finding_id }}</span></td>
+              <td>{{ f.statement }}{% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}</td>
+              <td><span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>{% if f.assessment_rationale %}<br><span class="meta">{{ f.assessment_rationale }}</span>{% endif %}</td>
+              <td class="mono">{{ f.measurement_ids|join(', ') or '-' }}<br><span class="meta">{{ f.locator_ids|join(', ') }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <h3 style="margin-top:14px;">L3 原文定位锚点（{{ mat.three_layer_draft.locators|length }} 条）</h3>
+      <ul>
+        {% for loc in mat.three_layer_draft.locators %}
+        <li id="loc-{{ loc.locator_id }}">
+          <strong class="mono">{{ loc.locator_id }}</strong>
+          {% if is_pdf %}
+          <button type="button" class="btn btn-secondary btn-sm" onclick="jumpPdf({{ loc.page }})">跳至 p.{{ loc.page }}</button>
+          {% else %}
+          <span class="badge">p.{{ loc.page }}</span>
+          {% endif %}
+          <span class="meta">{{ loc.section }} · {{ loc.evidence_role }}</span>：「{{ loc.quote }}」
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    <div class="grid-2">
+      {% if mat.status in ('waiting_human', 'confirmed', 'failed') %}
+      <form class="panel" method="post" action="/sources/{{ mat.material_id }}/revise">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <h2>HITL 模式 A · 输入修订意见让 Agent 重生成</h2>
+        <label>修订指令
+          <textarea name="instruction" placeholder="例如：补充遗漏的平均颗粒宽度 38 um 定量实测，并将结论 f1 评价升级为 supported_limited。"></textarea>
+        </label>
+        <button class="btn">提交意见并由 Agent 修订</button>
+      </form>
+      {% endif %}
+
+      {% if mat.status in ('waiting_human', 'confirmed') and mat.three_layer_draft %}
+      <form class="panel" method="post" action="/sources/{{ mat.material_id }}/edit">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <h2>HITL 模式 B · 人工直接编辑结构化内容</h2>
+        <label>标题<input type="text" name="title" value="{{ mat.title }}"></label>
+        <label>三层结构 JSON<textarea class="code" name="draft_json">{{ draft_json }}</textarea></label>
+        <button class="btn btn-secondary">校验并保存人工修改</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  <aside class="panel" style="position:sticky;top:16px;">
+    <h2>原素材核验视图</h2>
+    {% if is_pdf %}
+    <p class="meta">点击左侧 L3 定位的「跳至 p.N」按钮可快速翻页核对原文。</p>
+    <iframe id="pdf-viewer" class="pdf-frame" src="/sources/{{ mat.material_id }}/file#page=1" title="原版 PDF 阅读器"></iframe>
+    <script>
+      function jumpPdf(page) {
+        const frame = document.getElementById('pdf-viewer');
+        if (frame) frame.src = '/sources/{{ mat.material_id }}/file#page=' + page;
+      }
+    </script>
+    {% else %}
+    <p class="meta">解析后的分页全文（{{ mat.file_name or '文本素材' }}）：</p>
+    <pre class="source-text">{{ mat.parsed_markdown }}</pre>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

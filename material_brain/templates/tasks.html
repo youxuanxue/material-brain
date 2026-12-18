@@ -1,0 +1,52 @@
+{% extends "shell.html" %}
+{% block content %}
+<div class="grid-2">
+  <form class="panel" method="post" action="/tasks">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <h2>发起新研发任务（Agent 自动拟定标题与实验方案）</h2>
+    <p class="meta">仅需选择领域并描述研究问题或产品目标；系统自动分配唯一编号（如 <span class="mono">MB-RD-0001</span>），并由 Agent 自动生成任务标题与实验方案，后续可随时人工编辑。</p>
+    <label>目标领域
+      <select name="domain_code" required>
+        {% for d in domains %}
+        <option value="{{ d.domain_code }}" {% if preset_domain == d.domain_code %}selected{% endif %}>{{ d.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>研究问题或产品目标（必填）
+      <textarea name="goal_input" placeholder="描述期望达成的性能指标、工艺约束或需要验证的机理假设…" required>{{ preset_goal }}</textarea>
+    </label>
+    <button class="btn">提交目标并启动 Agent 设计</button>
+  </form>
+
+  <div class="panel">
+    <h2>研发任务列表（{{ tasks|length }} 项）</h2>
+    <form method="get" action="/tasks" class="row-actions" style="margin-bottom:12px;">
+      <select name="domain" style="width:auto;">
+        <option value="">全部领域</option>
+        {% for d in domains %}
+        <option value="{{ d.domain_code }}" {% if domain_filter == d.domain_code %}selected{% endif %}>{{ d.name }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn-secondary btn-sm">筛选</button>
+    </form>
+    {% for t in tasks %}
+    <div class="card" style="margin-bottom:10px;">
+      <div class="row-actions" style="justify-content:space-between;">
+        <div class="row-actions">
+          <span class="badge badge-id">{{ t.task_id }}</span>
+          <span class="badge">{{ t.domain_name }}</span>
+        </div>
+        <span class="badge badge-{{ t.plan_status }}">{{ status_labels.get(t.plan_status, t.plan_status) }}</span>
+      </div>
+      <h3><a href="/tasks/{{ t.task_id }}">{{ t.title }}</a></h3>
+      <p class="meta" style="margin:0;">{{ t.goal_input }}</p>
+      {% if t.produced_material_id %}
+      <div class="meta">已回流生成素材：<a class="mono" href="/sources/{{ t.produced_material_id }}">{{ t.produced_material_id }}</a>（{{ status_labels.get(t.produced_material_status, t.produced_material_status) }}）</div>
+      {% endif %}
+    </div>
+    {% else %}
+    <p class="meta">暂无研发任务。</p>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

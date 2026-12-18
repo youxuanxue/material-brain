@@ -1,0 +1,136 @@
+{% set auto_refresh = (task.plan_status == 'running' or (run and run.state in ('queued', 'running'))) %}
+{% extends "shell.html" %}
+{% block content %}
+<div class="panel">
+  <div class="row-actions" style="justify-content:space-between;">
+    <div class="row-actions">
+      <span class="badge badge-id">{{ task.task_id }}</span>
+      <span class="badge">{{ task.domain_name }}</span>
+      <span class="badge badge-{{ task.plan_status }}">{{ status_labels.get(task.plan_status, task.plan_status) }}</span>
+      <span class="meta mono">v{{ task.revision }}</span>
+    </div>
+    <div class="row-actions">
+      <a class="btn btn-secondary btn-sm" href="/tasks">返回研发空间</a>
+      {% if task.plan_status == 'waiting_human' and task.plan_draft %}
+      <form method="post" action="/tasks/{{ task.task_id }}/lock" style="margin:0;">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <button class="btn btn-ok">确认并锁定实验方案</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  <h1 style="margin-top:10px;">{{ task.title }}</h1>
+  <form method="post" action="/tasks/{{ task.task_id }}/title" class="row-actions" style="margin:8px 0 12px;">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <input type="text" name="title" value="{{ task.title }}" aria-label="编辑任务标题" style="max-width:460px;margin-top:0;">
+    <button class="btn btn-secondary btn-sm">保存标题</button>
+    <span class="meta">{{ "人工已修改" if task.title_customized else "由 Agent 根据目标自动生成" }}</span>
+  </form>
+  <p style="margin:0;"><strong>研发目标：</strong>{{ task.goal_input }}</p>
+</div>
+
+{% if auto_refresh %}
+<div class="alert alert-warn">
+  <strong>Agent 正在执行中…</strong>
+  {% if run %}当前阶段：{{ run.stage_detail }}{% endif %}（页面每 3 秒自动刷新）
+</div>
+{% elif task.plan_status == 'failed' or task.error_message %}
+<div class="alert alert-err">
+  <strong>运行提示：</strong>{{ task.error_message }}
+  <form method="post" action="/tasks/{{ task.task_id }}/retry" style="margin-top:8px;">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button class="btn btn-sm">重试 Agent 方案设计</button>
+  </form>
+</div>
+{% endif %}
+
+{% if task.plan_draft %}
+<div class="panel">
+  <h2>1. Agent 设计的实验方案</h2>
+  <p><strong>核心假设：</strong>{{ task.plan_draft.hypothesis }}</p>
+  {% if task.plan_draft.evidence_citations %}
+  <h3>引用素材库依据</h3>
+  <ul>
+    {% for cite in task.plan_draft.evidence_citations %}
+    <li><a href="/sources/{{ cite.material_id }}">{{ cite.material_id }}</a>（<span class="mono">{{ cite.item_id }}</span>）：{{ cite.relevance }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <h3>实验配方与对照矩阵</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>样品名称</th><th>角色</th><th>配方 / 工艺</th><th>预期效果</th></tr></thead>
+      <tbody>
+        {% for row in task.plan_draft.experimental_matrix %}
+        <tr><td><strong>{{ row.sample_name }}</strong></td><td>{{ row.role }}</td><td>{{ row.formulation_or_process }}</td><td>{{ row.expected_effect }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p style="margin-top:10px;"><strong>测试规程：</strong>{{ task.plan_draft.test_protocol }}</p>
+  <h3>验收判据</h3>
+  <ul>
+    {% for c in task.plan_draft.success_criteria %}
+    <li><strong>{{ c.metric }}</strong>：<span class="mono">{{ c.target }} {{ c.unit }}</span>（{{ c.method }}）</li>
+    {% endfor %}
+  </ul>
+  {% if task.plan_draft.risk_boundaries %}
+  <p class="meta"><strong>风险边界：</strong>{{ task.plan_draft.risk_boundaries }}</p>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if task.plan_status in ('waiting_human', 'failed') %}
+<div class="grid-2">
+  <form class="panel" method="post" action="/tasks/{{ task.task_id }}/revise">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <h2>HITL 模式 A · 输入意见让 Agent 修订方案</h2>
+    <label>修订意见<textarea name="instruction" placeholder="例如：增加一组 5 wt% 交联 PI 的中间梯度对照样。"></textarea></label>
+    <button class="btn">提交并重生成方案</button>
+  </form>
+  {% if task.plan_draft %}
+  <form class="panel" method="post" action="/tasks/{{ task.task_id }}/edit">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <h2>HITL 模式 B · 人工直接编辑方案 JSON</h2>
+    <label>方案 JSON<textarea class="code" name="plan_json">{{ plan_json }}</textarea></label>
+    <button class="btn btn-secondary">校验并保存修改</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if task.plan_status == 'locked' %}
+<div class="panel">
+  <h2>2. 登记实验回流（由 Agent 评估并产出新实验素材）</h2>
+  <form method="post" action="/tasks/{{ task.task_id }}/feedback" enctype="multipart/form-data">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <label>实测数据与异常观察记录
+      <textarea name="notes" placeholder="例如：PI-Mod-10 实测 150°C/30min 热收缩率 2.4%，25°C 离子电导率 0.89 mS/cm；Ctrl-PVDF 热收缩率 9.1%。">{{ (task.feedback_input or {}).get('notes', '') }}</textarea>
+    </label>
+    <label>可选 · 上传原始实验记录附件（PDF / TXT / MD / CSV）<input type="file" name="attachment"></label>
+    <button class="btn">提交回流并由 Agent 生成新实验素材</button>
+  </form>
+</div>
+{% endif %}
+
+{% if task.iteration_summary %}
+<div class="panel">
+  <h2>3. 回流评估与闭环新素材产出</h2>
+  <div class="row-actions" style="margin-bottom:8px;">
+    <span class="badge {% if task.iteration_summary.goal_achieved == 'achieved' %}badge-confirmed{% else %}badge-waiting_human{% endif %}">
+      目标达成度：{{ task.iteration_summary.goal_achieved }}
+    </span>
+  </div>
+  <p><strong>评估结论：</strong>{{ task.iteration_summary.evaluation_summary }}</p>
+  <p><strong>下一轮建议：</strong>{{ task.iteration_summary.next_iteration_advice }}</p>
+  {% if task.produced_material_id %}
+  <div class="alert alert-ok">
+    已自动生成新实验记录素材：
+    <a href="/sources/{{ task.produced_material_id }}"><strong>{{ task.produced_material_title or task.produced_material_id }}</strong></a>
+    （当前状态：{{ status_labels.get(task.produced_material_status, task.produced_material_status) }}，请前往素材库核对确认后正式入库）。
+  </div>
+  <a class="btn btn-secondary btn-sm" href="/tasks?preset_domain={{ task.domain_code }}&preset_goal={{ task.iteration_summary.next_iteration_advice|urlencode }}">基于本轮建议开启下一轮研发任务</a>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}
