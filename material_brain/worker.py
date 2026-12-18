@@ -20,6 +20,7 @@ def process_next_run(
 ) -> bool:
     """Claim one queued agent_run, execute it outside the lock, and commit with revision fencing."""
     with conn_factory() as conn:
+        db.recover_stale_runs(conn, stale_seconds=2100)
         run = conn.execute(
             """
             UPDATE agent_runs
@@ -267,6 +268,9 @@ class AgentWorker:
     def start(self) -> AgentWorker:
         if self._thread and self._thread.is_alive():
             return self
+        with self.conn_factory() as conn:
+            db.recover_stale_runs(conn, stale_seconds=None)
+            conn.commit()
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="mb-worker", daemon=True)
         self._thread.start()

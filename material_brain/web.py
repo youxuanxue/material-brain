@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hmac
 import json
 import os
@@ -312,11 +313,76 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         mat = db.get_material(c, material_id)
         if mat["status"] not in ("waiting_human", "confirmed"):
             raise ValueError("请等待 Agent 完成后再人工编辑")
-        raw_json = request.form.get("draft_json", "").strip()
-        try:
-            edited = json.loads(raw_json)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"三层 JSON 格式错误: {exc}") from None
+        edit_mode = request.form.get("edit_mode", "").strip()
+        if edit_mode == "structured":
+            if not isinstance(mat.get("three_layer_draft"), dict):
+                raise ValueError("缺少三层结构化草稿，无法执行结构化直编")
+            edited = copy.deepcopy(mat["three_layer_draft"])
+            edited["abstract_zh"] = request.form.get(
+                "abstract_zh", edited.get("abstract_zh", "")
+            ).strip()
+            for i, unit in enumerate(edited.get("study_units", [])):
+                unit["question"] = request.form.get(
+                    f"unit_{i}_question", unit.get("question", "")
+                ).strip()
+                unit["design"] = request.form.get(
+                    f"unit_{i}_design", unit.get("design", "")
+                ).strip()
+                unit["summary"] = request.form.get(
+                    f"unit_{i}_summary", unit.get("summary", "")
+                ).strip()
+                unit["limit_text"] = request.form.get(
+                    f"unit_{i}_limit_text", unit.get("limit_text", "")
+                ).strip()
+            for i, meas in enumerate(edited.get("measurements", [])):
+                meas["metric"] = request.form.get(
+                    f"meas_{i}_metric", meas.get("metric", "")
+                ).strip()
+                meas["value_text"] = request.form.get(
+                    f"meas_{i}_value_text", meas.get("value_text", "")
+                ).strip()
+                meas["unit"] = request.form.get(f"meas_{i}_unit", meas.get("unit", "")).strip()
+                meas["baseline_delta"] = request.form.get(
+                    f"meas_{i}_baseline_delta", meas.get("baseline_delta", "")
+                ).strip()
+                meas["conditions"] = request.form.get(
+                    f"meas_{i}_conditions", meas.get("conditions", "")
+                ).strip()
+            for i, finding in enumerate(edited.get("findings", [])):
+                finding["relation_to_l1"] = request.form.get(
+                    f"find_{i}_relation_to_l1", finding.get("relation_to_l1", "supports")
+                ).strip()
+                finding["statement"] = request.form.get(
+                    f"find_{i}_statement", finding.get("statement", "")
+                ).strip()
+                finding["conditions"] = request.form.get(
+                    f"find_{i}_conditions", finding.get("conditions", "")
+                ).strip()
+                finding["assessment"] = request.form.get(
+                    f"find_{i}_assessment", finding.get("assessment", "unassessed")
+                ).strip()
+                finding["assessment_rationale"] = request.form.get(
+                    f"find_{i}_assessment_rationale", finding.get("assessment_rationale", "")
+                ).strip()
+            for i, loc in enumerate(edited.get("locators", [])):
+                raw_page = request.form.get(f"loc_{i}_page", str(loc.get("page", 1))).strip()
+                try:
+                    page_num = int(raw_page)
+                except ValueError as exc:
+                    raise ValueError("L3 原文定位页码必须为正整数") from exc
+                if page_num <= 0:
+                    raise ValueError("L3 原文定位页码必须为正整数")
+                loc["page"] = page_num
+                loc["section"] = request.form.get(
+                    f"loc_{i}_section", loc.get("section", "")
+                ).strip()
+                loc["quote"] = request.form.get(f"loc_{i}_quote", loc.get("quote", "")).strip()
+        else:
+            raw_json = request.form.get("draft_json", "").strip()
+            try:
+                edited = json.loads(raw_json)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"三层 JSON 格式错误: {exc}") from None
         errors = schemas.validate_three_layer(edited)
         if errors:
             raise ValueError("三层闭合校验失败：" + "；".join(errors[:5]))
@@ -499,11 +565,48 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def task_edit(task_id: str):
         c = conn()
         task = db.get_rd_task(c, task_id)
-        raw_json = request.form.get("plan_json", "").strip()
-        try:
-            edited = json.loads(raw_json)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"方案 JSON 格式错误: {exc}") from None
+        edit_mode = request.form.get("edit_mode", "").strip()
+        if edit_mode == "structured":
+            if not isinstance(task.get("plan_draft"), dict):
+                raise ValueError("缺少实验方案草稿，无法执行结构化直编")
+            edited = copy.deepcopy(task["plan_draft"])
+            edited["hypothesis"] = request.form.get(
+                "hypothesis", edited.get("hypothesis", "")
+            ).strip()
+            edited["test_protocol"] = request.form.get(
+                "test_protocol", edited.get("test_protocol", "")
+            ).strip()
+            edited["risk_boundaries"] = request.form.get(
+                "risk_boundaries", edited.get("risk_boundaries", "")
+            ).strip()
+            for i, row in enumerate(edited.get("experimental_matrix", [])):
+                row["sample_name"] = request.form.get(
+                    f"matrix_{i}_sample_name", row.get("sample_name", "")
+                ).strip()
+                row["role"] = request.form.get(f"matrix_{i}_role", row.get("role", "")).strip()
+                row["formulation_or_process"] = request.form.get(
+                    f"matrix_{i}_formulation_or_process", row.get("formulation_or_process", "")
+                ).strip()
+                row["expected_effect"] = request.form.get(
+                    f"matrix_{i}_expected_effect", row.get("expected_effect", "")
+                ).strip()
+            for i, crit in enumerate(edited.get("success_criteria", [])):
+                crit["metric"] = request.form.get(
+                    f"crit_{i}_metric", crit.get("metric", "")
+                ).strip()
+                crit["target"] = request.form.get(
+                    f"crit_{i}_target", crit.get("target", "")
+                ).strip()
+                crit["unit"] = request.form.get(f"crit_{i}_unit", crit.get("unit", "")).strip()
+                crit["method"] = request.form.get(
+                    f"crit_{i}_method", crit.get("method", "")
+                ).strip()
+        else:
+            raw_json = request.form.get("plan_json", "").strip()
+            try:
+                edited = json.loads(raw_json)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"方案 JSON 格式错误: {exc}") from None
         errors = schemas.validate_rd_plan(edited)
         if errors:
             raise ValueError("方案结构校验失败：" + "；".join(errors[:3]))

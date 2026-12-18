@@ -894,3 +894,70 @@ def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
          ORDER BY t.updated_at DESC, t.created_at DESC
         """
     ).fetchall()
+
+
+def recover_stale_runs(conn, *, stale_seconds: int | None = None) -> int:
+    """Recover orphaned or timed-out running agent_runs so users can retry cleanly."""
+    msg = "后台任务中断或超时，已自动回收，请点击重试"
+    if stale_seconds is None:
+        rows = conn.execute(
+            """
+            UPDATE agent_runs
+               SET state = 'failed',
+                   stage_detail = '任务中断已自动回收',
+                   error_code = 'WORKER_RECOVERED',
+                   error_message = %s,
+                   completed_at = clock_timestamp()
+             WHERE state = 'running'
+            RETURNING run_id, target_kind, target_id, expected_revision
+            """,
+            (msg,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            UPDATE agent_runs
+               SET state = 'failed',
+                   stage_detail = '任务超时已自动回收',
+                   error_code = 'WORKER_RECOVERED',
+                   error_message = %s,
+                   completed_at = clock_timestamp()
+             WHERE state = 'running'
+               AND started_at < clock_timestamp() - make_interval(secs => %s)
+            RETURNING run_id, target_kind, target_id, expected_revision
+            """,
+            (msg, int(stale_seconds)),
+        ).fetchall()
+
+    for row in rows:
+        kind = row["target_kind"]
+        tid = row["target_id"]
+        rev = row["expected_revision"]
+        if kind == "material_extract":
+            conn.execute(
+                """
+                UPDATE materials
+                   SET status = 'failed', error_message = %s, updated_at = clock_timestamp()
+                 WHERE material_id = %s AND revision = %s AND status = 'running'
+                """,
+                (msg, tid, rev),
+            )
+        elif kind == "rd_plan":
+            conn.execute(
+                """
+                UPDATE rd_tasks
+                   SET plan_status = 'failed', error_message = %s, updated_at = clock_timestamp()
+                 WHERE task_id = %s AND revision = %s AND plan_status = 'running'
+                """,
+                (msg, tid, rev),
+            )
+        elif kind == "rd_feedback":
+            conn.execute(
+                """
+                UPDATE rd_tasks
+                   SET error_message = %s, updated_at = clock_timestamp()
+                 WHERE task_id = %s AND revision = %s AND plan_status = 'locked'
+                """,
+                (msg, tid, rev),
+            )
+    return len(rows)
