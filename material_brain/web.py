@@ -47,7 +47,7 @@ EFFORT_LABELS = {
     "": "自动",
     "low": "快速",
     "medium": "均衡",
-    "high": "深度思考",
+    "high": "深度",
 }
 
 GOAL_ACHIEVED_LABELS = {
@@ -59,7 +59,7 @@ GOAL_ACHIEVED_LABELS = {
 VAR_LABELS = {
     "{domain_name}": "领域名称",
     "{domain_description}": "领域简介",
-    "{focus_hints}": "重点关注方向",
+    "{focus_hints}": "关注重点",
     "{material_type}": "素材类型",
     "{closure_errors}": "待修正项清单",
 }
@@ -801,15 +801,13 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         saved_msg = ""
         if request.args.get("saved") == "1":
             masked = cfg["api_key_masked"] or "未配置"
-            saved_msg = f"模型与接口设置已保存并生效（当前密钥：{masked}）"
+            saved_msg = f"模型服务已保存（当前密钥：{masked}）"
         elif request.args.get("agent_saved") == "1":
-            saved_msg = (
-                f"「{profiles[selected_agent]['name']}」配置已保存，后续新任务将立即使用新设置"
-            )
+            saved_msg = f"「{profiles[selected_agent]['name']}」已保存，新任务将立即使用新指令"
         elif request.args.get("agent_reset") == "1":
-            saved_msg = f"「{profiles[selected_agent]['name']}」已恢复默认设置"
+            saved_msg = f"「{profiles[selected_agent]['name']}」已恢复默认"
         elif request.args.get("domain_saved") == "1":
-            saved_msg = "材料领域配置已更新"
+            saved_msg = "材料领域已更新"
 
         return render_page(
             "settings.html",

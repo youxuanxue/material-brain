@@ -323,10 +323,13 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         "material_closure_repair",
     ]
     ag_html = client.get("/settings?tab=agents&agent=material_extract").get_data(as_text=True)
-    assert "素材解析与抽取 Agent" in ag_html
-    assert "研发领域字典" not in ag_html
+    assert "素材解析专家" in ag_html
+    assert "Agent 专家" in ag_html
+    assert "Agent 指令配置" not in ag_html
+    assert "材料领域配置" not in ag_html
+    assert "模型与接口设置" not in ag_html
     assert "--bare" not in runtime_html
-    assert ag_html.index("材料领域配置") < ag_html.index("模型与接口设置")
+    assert ag_html.index("材料领域") < ag_html.index("模型服务")
     assert ag_html.index('name="prompt_template"') < ag_html.index('name="system_prompt"')
     assert ag_html.index('name="system_prompt"') < ag_html.index('name="allowed_tools"')
     assert ag_html.index('name="system_prompt"') < ag_html.index('name="model_override"')
@@ -344,7 +347,7 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         },
         follow_redirects=True,
     )
-    assert "配置已保存" in res_ag.get_data(as_text=True)
+    assert "已保存" in res_ag.get_data(as_text=True)
 
     seen_calls: list[tuple[str, str, list[str]]] = []
 
@@ -378,7 +381,7 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         data={"_csrf": _csrf(ag_html)},
         follow_redirects=True,
     )
-    assert "已恢复默认设置" in res_reset.get_data(as_text=True)
+    assert "已恢复默认" in res_reset.get_data(as_text=True)
 
 
 def test_recover_stale_runs_and_revision_fencing(temp_pg):
