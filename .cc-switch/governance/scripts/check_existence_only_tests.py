@@ -43,7 +43,6 @@ IGNORED_PARTS = {
     ".venv",
     "__pycache__",
     "build",
-    "dev-rules",
     "dist",
     "node_modules",
     "site-packages",
