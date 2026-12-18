@@ -336,3 +336,178 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         follow_redirects=True,
     )
     assert "已恢复出厂默认配置" in res_reset.get_data(as_text=True)
+
+
+def test_recover_stale_runs_and_revision_fencing(temp_pg):
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="僵尸恢复测试素材",
+            source_uri="",
+            file_name="orphan.md",
+            file_sha256="deadbeef",
+            file_bytes=b"data",
+            parsed_markdown="## Page 1\n\ndata",
+            created_by="researcher",
+            status="running",
+        )
+        run_id = db.enqueue_run(
+            conn, "material_extract", mat["material_id"], mat["revision"], "researcher"
+        )
+        conn.execute(
+            "UPDATE agent_runs SET state = 'running', started_at = clock_timestamp() - interval '3600 seconds' WHERE run_id = %s",
+            (run_id,),
+        )
+        conn.commit()
+
+        # Timeout check with 2100s recovers old run
+        recovered = db.recover_stale_runs(conn, stale_seconds=2100)
+        conn.commit()
+        assert recovered == 1
+        updated_mat = db.get_material(conn, mat["material_id"])
+        assert updated_mat["status"] == "failed"
+        assert "自动回收" in updated_mat["error_message"]
+
+        # Startup check (stale_seconds=None) recovers any active running task
+        conn.execute(
+            "UPDATE materials SET status = 'waiting_human', three_layer_draft = %s, revision = revision + 1 WHERE material_id = %s",
+            (json.dumps(sample_three_layer("并发栅栏素材")), mat["material_id"]),
+        )
+        mat2 = db.get_material(conn, mat["material_id"])
+        stale_run_id = db.enqueue_run(
+            conn, "material_extract", mat2["material_id"], mat2["revision"], "researcher"
+        )
+        # Simulate human advancing revision before worker commits
+        conn.execute(
+            "UPDATE materials SET revision = revision + 1 WHERE material_id = %s",
+            (mat2["material_id"],),
+        )
+        conn.commit()
+
+    assert worker.process_next_run(runner=_fake_runner)
+    with db.connect() as conn:
+        run_row = conn.execute(
+            "SELECT state, error_code FROM agent_runs WHERE run_id = %s", (stale_run_id,)
+        ).fetchone()
+        assert run_row["state"] == "failed"
+        assert run_row["error_code"] == "STALE_REVISION"
+
+
+def test_structured_hitl_editing_positive_and_negative(temp_pg):
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="可视化直编测试",
+            source_uri="",
+            file_name="edit.md",
+            file_sha256="abcd",
+            file_bytes=b"data",
+            parsed_markdown="## Page 1\n\n5%",
+            created_by="researcher",
+            status="waiting_human",
+        )
+        conn.execute(
+            "UPDATE materials SET three_layer_draft = %s WHERE material_id = %s",
+            (json.dumps(sample_three_layer("可视化直编测试")), mat["material_id"]),
+        )
+        task = db.create_rd_task(
+            conn,
+            domain_code="separator-coating",
+            goal_input="降低热收缩率至 3% 以下",
+            created_by="researcher",
+        )
+        plan = {
+            "generated_title": "耐热隔膜配方优化",
+            "hypothesis": "初始假设",
+            "evidence_citations": [],
+            "experimental_matrix": [
+                {
+                    "sample_name": "S1",
+                    "role": "实验组",
+                    "formulation_or_process": "Al2O3 10%",
+                    "expected_effect": "收缩<3%",
+                }
+            ],
+            "test_protocol": "150°C / 30min",
+            "success_criteria": [
+                {"metric": "热收缩率", "target": "<3", "unit": "%", "method": "烘箱法"}
+            ],
+            "risk_boundaries": "湿度<30%",
+        }
+        conn.execute(
+            "UPDATE rd_tasks SET plan_draft = %s, plan_status = 'waiting_human' WHERE task_id = %s",
+            (json.dumps(plan), task["task_id"]),
+        )
+        conn.commit()
+
+    detail_html = client.get(f"/sources/{mat['material_id']}").get_data(as_text=True)
+    # Positive structured edit on material
+    res_ok = client.post(
+        f"/sources/{mat['material_id']}/edit",
+        data={
+            "_csrf": _csrf(detail_html),
+            "edit_mode": "structured",
+            "title": "可视化直编测试（已人工修订）",
+            "abstract_zh": "人工修订后的核心摘要",
+            "meas_0_value_text": "4.2",
+            "loc_0_page": "3",
+        },
+        follow_redirects=True,
+    )
+    assert res_ok.status_code == 200
+    body = res_ok.get_data(as_text=True)
+    assert "4.2 %" in body
+    assert "跳至 p." not in body  # non-PDF source shows badge p.3
+    assert "p.3" in body
+
+    # Negative structured edit: invalid L3 page = 0 -> 400
+    res_bad_page = client.post(
+        f"/sources/{mat['material_id']}/edit",
+        data={
+            "_csrf": _csrf(body),
+            "edit_mode": "structured",
+            "title": "可视化直编测试（已人工修订）",
+            "loc_0_page": "0",
+        },
+    )
+    assert res_bad_page.status_code == 400
+
+    # Positive & negative structured edit on R&D plan
+    t_html = client.get(f"/tasks/{task['task_id']}").get_data(as_text=True)
+    res_tok = client.post(
+        f"/tasks/{task['task_id']}/edit",
+        data={
+            "_csrf": _csrf(t_html),
+            "edit_mode": "structured",
+            "hypothesis": "人工优化后的新假设",
+            "crit_0_target": "<2.5",
+        },
+        follow_redirects=True,
+    )
+    assert res_tok.status_code == 200
+    t_body = res_tok.get_data(as_text=True)
+    assert "人工优化后的新假设" in t_body
+    assert "&lt;2.5 %" in t_body or "<2.5 %" in t_body
+
+    res_tbad = client.post(
+        f"/tasks/{task['task_id']}/edit",
+        data={
+            "_csrf": _csrf(t_body),
+            "edit_mode": "structured",
+            "hypothesis": "",
+        },
+    )
+    assert res_tbad.status_code == 400

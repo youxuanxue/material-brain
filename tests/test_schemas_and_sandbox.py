@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
+import io
+import socket
+import urllib.request
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -155,3 +160,107 @@ def test_claude_cli_restricted_sandbox_and_env(tmp_path: Path, monkeypatch):
     assert "HOST_SECRET_XYZ" not in env
     assert env["ANTHROPIC_API_KEY"] == "sk-key-1"
     assert env["ANTHROPIC_BASE_URL"] == "https://api.tokenkey.dev"
+
+
+def _make_docx(doc_xml: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("word/document.xml", doc_xml)
+    return buf.getvalue()
+
+
+def _make_xlsx(shared_xml: str, sheet_xml: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", shared_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    return buf.getvalue()
+
+
+def test_docx_xlsx_and_zip_security_guards():
+    docx_bytes = _make_docx(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>隔膜热收缩实验记录</w:t></w:r></w:p>"
+        "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>样品</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>收缩率</w:t></w:r></w:p></w:tc></w:tr>"
+        "<w:tr><w:tc><w:p><w:r><w:t>PI-10</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>2.4%</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+        "</w:body></w:document>"
+    )
+    pages, full = parser.parse_source_bytes("lab.docx", docx_bytes)
+    assert len(pages) == 1
+    assert "隔膜热收缩实验记录" in full
+    assert "| PI-10 | 2.4% |" in full
+
+    xlsx_bytes = _make_xlsx(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<si><t>配方</t></si><si><t>热收缩率(%)</t></si><si><t>Al2O3-PVDF</t></si>"
+        "</sst>",
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<sheetData>"
+        '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+        '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>3.1</v></c></row>'
+        "</sheetData></worksheet>",
+    )
+    x_pages, x_full = parser.parse_source_bytes("data.xlsx", xlsx_bytes)
+    assert len(x_pages) == 1
+    assert "| 配方 | 热收缩率(%) |" in x_full
+    assert "| Al2O3-PVDF | 3.1 |" in x_full
+
+    # Negative: corrupted archive, XXE/entity declaration, and zip bomb size limit
+    with pytest.raises(parser.SourceParseError):
+        parser.parse_source_bytes("bad.docx", b"not-a-zip")
+
+    xxe_docx = _make_docx(
+        '<!DOCTYPE foo [<!ENTITY xxe "boom">]>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>'
+    )
+    with pytest.raises(parser.SourceParseError, match="XML 实体"):
+        parser.parse_source_bytes("xxe.docx", xxe_docx)
+
+    big_buf = io.BytesIO()
+    with zipfile.ZipFile(big_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", "<w:document/>")
+        zf.writestr("blob.txt", b"A" * (21 * 1024 * 1024))
+    with pytest.raises(parser.SourceParseError, match="上限"):
+        parser.parse_source_bytes("bomb.docx", big_buf.getvalue())
+
+
+def test_fetch_url_blocks_redirect_to_private_ip(monkeypatch):
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == "public.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
+    class _RedirectResp:
+        def __init__(self, url: str, target: str):
+            self.url = url
+            self.code = 302
+            self.msg = "Found"
+            self.headers = http.client.HTTPMessage()
+            self.headers["Location"] = target
+
+        def geturl(self):
+            return self.url
+
+        def info(self):
+            return self.headers
+
+        def read(self, _n=-1):
+            return b""
+
+        def close(self):
+            pass
+
+    def fake_https_open(self, req):
+        return _RedirectResp(req.full_url, "http://127.0.0.1:8768/settings")
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", fake_https_open)
+
+    with pytest.raises(parser.SourceParseError, match="内网或保留地址"):
+        parser.fetch_url_source("https://public.example/paper.html")
