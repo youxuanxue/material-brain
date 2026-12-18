@@ -1,30 +1,74 @@
 {% extends "shell.html" %}
 {% block content %}
-<div class="panel" style="max-width:740px;">
-  <h1>系统配置 · 大模型与只读沙箱 Agent</h1>
-  <p class="meta">API Key 经 Fernet 加密存储并仅在受限子进程环境中注入，永不回显；CLI 固定使用只读沙箱 <code>claude</code>。</p>
-  {% if saved_msg %}<div class="alert alert-ok">{{ saved_msg }}</div>{% endif %}
+<div class="grid-2">
+  <div class="panel">
+    <h1>大模型与只读沙箱 Agent 配置</h1>
+    <p class="meta">API Key 经 Fernet 加密存储并仅在受限子进程环境中注入，永不回显；CLI 固定使用只读沙箱 <code>claude</code>。</p>
+    {% if saved_msg %}<div class="alert alert-ok">{{ saved_msg }}</div>{% endif %}
 
-  <form method="post" action="/settings">
-    <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <input type="hidden" name="version" value="{{ cfg.version }}">
+    <form method="post" action="/settings">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <input type="hidden" name="version" value="{{ cfg.version }}">
 
-    <label>模型服务地址（HTTPS，当前来源：{{ cfg.provider_base_url_source }}）
-      <input type="url" name="provider_base_url" value="{{ cfg.provider_base_url }}" required>
-    </label>
-    <label>API Key（当前状态：{{ "已配置（来源：" + cfg.api_key_source + "）" if cfg.api_key_configured else "未配置" }}；留空表示保持现状）
-      <input type="password" name="api_key" placeholder="输入新的 API Key 以覆盖保存，留空则不修改">
-    </label>
-    <label>模型名称（当前来源：{{ cfg.model_source }}）
-      <input type="text" name="model" value="{{ cfg.model }}" required>
-    </label>
-    <label>单次超时（秒，10–1800）
-      <input type="number" name="timeout_seconds" value="{{ cfg.timeout_seconds }}" min="10" max="1800" required>
-    </label>
-    <label>单次预算上限（USD，0.05–20）
-      <input type="number" step="0.05" name="max_budget_usd" value="{{ cfg.max_budget_usd }}" min="0.05" max="20" required>
-    </label>
-    <button class="btn">保存配置</button>
-  </form>
+      <label>模型服务地址（HTTPS，当前来源：{{ cfg.provider_base_url_source }}）
+        <input type="url" name="provider_base_url" value="{{ cfg.provider_base_url }}" required>
+      </label>
+      <label>API Key（当前状态：{{ "已配置（来源：" + cfg.api_key_source + "）" if cfg.api_key_configured else "未配置" }}；留空表示保持现状）
+        <input type="password" name="api_key" placeholder="输入新的 API Key 以覆盖保存，留空则不修改">
+      </label>
+      <label>模型名称（当前来源：{{ cfg.model_source }}）
+        <input type="text" name="model" value="{{ cfg.model }}" required>
+      </label>
+      <label>单次超时（秒，10–1800）
+        <input type="number" name="timeout_seconds" value="{{ cfg.timeout_seconds }}" min="10" max="1800" required>
+      </label>
+      <label>单次预算上限（USD，0.05–20）
+        <input type="number" step="0.05" name="max_budget_usd" value="{{ cfg.max_budget_usd }}" min="0.05" max="20" required>
+      </label>
+      <button class="btn">保存模型配置</button>
+    </form>
+  </div>
+
+  <div class="panel" id="domains">
+    <h2>研发领域管理（无需改代码）</h2>
+    <p class="meta">领域配置统一服务于素材库、科学库与研发空间，并作为 Agent 抽取与方案设计的领域关注上下文。</p>
+    {% if domain_msg %}<div class="alert alert-ok">{{ domain_msg }}</div>{% endif %}
+
+    <form method="post" action="/settings/domains" style="margin-bottom:16px;">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <input type="hidden" name="mode" value="create">
+      <div class="grid-2">
+        <label>领域编码<input type="text" name="domain_code" placeholder="solid-electrolyte" required></label>
+        <label>领域名称<input type="text" name="name" placeholder="固态电解质" required></label>
+      </div>
+      <label>领域说明<input type="text" name="description" placeholder="硫化物/氧化物固态电解质界面稳定性"></label>
+      <label>Agent 抽取关注提示<input type="text" name="focus_hints" placeholder="关注离子电导率、界面阻抗、临界电流密度"></label>
+      <button class="btn btn-sm">+ 新增研发领域</button>
+    </form>
+
+    <h3>已配置领域（<span class="mono">{{ domains|length }}</span>）</h3>
+    {% for d in domains %}
+    <div class="card" style="margin-bottom:10px;">
+      <div class="row-actions" style="justify-content:space-between;">
+        <strong>{{ d.name }}</strong>
+        <span class="badge mono">{{ d.domain_code }}</span>
+      </div>
+      {% if d.description %}<div class="meta">{{ d.description }}</div>{% endif %}
+      {% if d.focus_hints %}<div class="meta">Agent 关注：{{ d.focus_hints }}</div>{% endif %}
+      <details>
+        <summary>编辑说明与提示</summary>
+        <form method="post" action="/settings/domains" style="margin-top:8px;">
+          <input type="hidden" name="_csrf" value="{{ csrf }}">
+          <input type="hidden" name="mode" value="update">
+          <input type="hidden" name="domain_code" value="{{ d.domain_code }}">
+          <label>领域名称<input type="text" name="name" value="{{ d.name }}" required></label>
+          <label>领域说明<input type="text" name="description" value="{{ d.description }}"></label>
+          <label>Agent 抽取关注提示<input type="text" name="focus_hints" value="{{ d.focus_hints }}"></label>
+          <button class="btn btn-secondary btn-sm">保存领域修改</button>
+        </form>
+      </details>
+    </div>
+    {% endfor %}
+  </div>
 </div>
 {% endblock %}

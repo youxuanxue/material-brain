@@ -153,11 +153,33 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
 
     # 1. Material upload -> Agent extract & audit -> HITL revise & edit -> confirm -> Science Library dual views
     src_html = client.get("/sources").get_data(as_text=True)
+    assert 'id="btn-toggle-new-source"' in src_html
+    assert 'id="new-source-drawer" class="panel" hidden' in src_html
+    assert "create_domain" not in src_html
+
+    # Domain management in /settings -> visible across /settings, /sources, /library, /tasks
+    set_html = client.get("/settings").get_data(as_text=True)
+    res_dom = client.post(
+        "/settings/domains",
+        data={
+            "_csrf": _csrf(set_html),
+            "mode": "create",
+            "domain_code": "solid-electrolyte",
+            "name": "固态电解质",
+            "description": "硫化物与氧化物固态电解质",
+            "focus_hints": "离子电导率、界面阻抗",
+        },
+        follow_redirects=True,
+    )
+    assert res_dom.status_code == 200
+    assert "固态电解质" in res_dom.get_data(as_text=True)
+    for route in ("/sources", "/library", "/tasks"):
+        assert "固态电解质" in client.get(route).get_data(as_text=True)
+
     res = client.post(
         "/sources",
         data={
             "_csrf": _csrf(src_html),
-            "action": "create_material",
             "domain_code": "separator-coating",
             "material_type": "patent",
             "raw_text": "实施例1：PE-Al2O3 在 140°C 热收缩率为 4.2%。",

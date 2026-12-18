@@ -332,6 +332,25 @@ def create_domain(
     return get_domain(conn, code)
 
 
+def update_domain(
+    conn, domain_code: str, name: str, description: str = "", focus_hints: str = ""
+) -> dict:
+    code = domain_code.strip().lower()
+    if not name.strip():
+        raise ValueError("领域名称必填")
+    cur = conn.execute(
+        """
+        UPDATE domains
+           SET name = %s, description = %s, focus_hints = %s
+         WHERE domain_code = %s
+        """,
+        (name.strip(), description.strip(), focus_hints.strip(), code),
+    )
+    if cur.rowcount != 1:
+        raise LookupError(f"未找到领域: {code}")
+    return get_domain(conn, code)
+
+
 def enqueue_run(
     conn,
     target_kind: str,

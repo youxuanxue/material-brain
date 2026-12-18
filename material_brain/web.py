@@ -162,17 +162,6 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def sources():
         c = conn()
         if request.method == "POST":
-            action = request.form.get("action", "create_material")
-            if action == "create_domain":
-                db.create_domain(
-                    c,
-                    request.form.get("domain_code", ""),
-                    request.form.get("name", ""),
-                    request.form.get("description", ""),
-                    request.form.get("focus_hints", ""),
-                )
-                return redirect("/sources", code=303)
-
             domain_code = request.form.get("domain_code", "").strip()
             db.get_domain(c, domain_code)
             material_type = request.form.get("material_type", "").strip()
@@ -234,6 +223,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         domain_filter = request.args.get("domain", "").strip()
         type_filter = request.args.get("type", "").strip()
         status_filter = request.args.get("status", "").strip()
+        open_new = request.args.get("new", "").strip() == "1"
         return render_page(
             "sources.html",
             area="sources",
@@ -245,6 +235,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             domain_filter=domain_filter,
             type_filter=type_filter,
             status_filter=status_filter,
+            open_new=open_new,
         )
 
     @app.get("/sources/<material_id>")
@@ -609,9 +600,38 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 actor=current_actor(),
             )
             saved_msg = "模型配置已保存（API Key 已加密存储，不在页面回显）"
+        domain_msg = "研发领域已保存" if request.args.get("domain_saved") == "1" else ""
         cfg = db.load_model_settings(c, include_secret=False)
         return render_page(
-            "settings.html", area="settings", title="系统配置", cfg=cfg, saved_msg=saved_msg
+            "settings.html",
+            area="settings",
+            title="系统配置",
+            cfg=cfg,
+            domains=db.list_domains(c),
+            saved_msg=saved_msg,
+            domain_msg=domain_msg,
         )
+
+    @app.post("/settings/domains")
+    def settings_domains():
+        c = conn()
+        mode = request.form.get("mode", "create").strip()
+        if mode == "update":
+            db.update_domain(
+                c,
+                request.form.get("domain_code", ""),
+                request.form.get("name", ""),
+                request.form.get("description", ""),
+                request.form.get("focus_hints", ""),
+            )
+        else:
+            db.create_domain(
+                c,
+                request.form.get("domain_code", ""),
+                request.form.get("name", ""),
+                request.form.get("description", ""),
+                request.form.get("focus_hints", ""),
+            )
+        return redirect("/settings?domain_saved=1#domains", code=303)
 
     return app

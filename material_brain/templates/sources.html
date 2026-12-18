@@ -1,82 +1,96 @@
 {% extends "shell.html" %}
 {% block content %}
-<div class="grid-2">
-  <form class="panel" method="post" action="/sources" enctype="multipart/form-data">
+<div class="panel">
+  <div class="row-actions" style="justify-content:space-between;">
+    <div>
+      <h1 style="margin:0;">素材库（<span class="mono">{{ materials|length }}</span> 份）</h1>
+      <p class="meta" style="margin:2px 0 0;">统一承载论文、专利、实验记录、书籍与链接的三层结构化资产。</p>
+    </div>
+    <button
+      type="button"
+      id="btn-toggle-new-source"
+      class="btn"
+      aria-expanded="{{ 'true' if open_new else 'false' }}"
+      aria-controls="new-source-drawer"
+    >+ 新增素材</button>
+  </div>
+
+  <form method="get" action="/sources" class="row-actions" style="margin-top:12px;">
+    <select name="domain" style="width:auto;" aria-label="按领域筛选">
+      <option value="">全部领域</option>
+      {% for d in domains %}
+      <option value="{{ d.domain_code }}" {% if domain_filter == d.domain_code %}selected{% endif %}>{{ d.name }}</option>
+      {% endfor %}
+    </select>
+    <select name="type" style="width:auto;" aria-label="按类型筛选">
+      <option value="">全部类型</option>
+      {% for k, label in material_types.items() %}
+      <option value="{{ k }}" {% if type_filter == k %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <select name="status" style="width:auto;" aria-label="按状态筛选">
+      <option value="">全部状态</option>
+      <option value="waiting_human" {% if status_filter == 'waiting_human' %}selected{% endif %}>待人工核对</option>
+      <option value="confirmed" {% if status_filter == 'confirmed' %}selected{% endif %}>已确认入库</option>
+      <option value="running" {% if status_filter == 'running' %}selected{% endif %}>Agent 运行中</option>
+      <option value="failed" {% if status_filter == 'failed' %}selected{% endif %}>执行失败</option>
+    </select>
+    <button class="btn btn-secondary btn-sm">筛选</button>
+    <a href="/sources" class="meta">重置</a>
+  </form>
+</div>
+
+<section id="new-source-drawer" class="panel" {% if not open_new %}hidden{% endif %}>
+  <div class="row-actions" style="justify-content:space-between;margin-bottom:8px;">
+    <div>
+      <h2 style="margin:0;">提交新素材（Agent 抽取 + 独立核验）</h2>
+      <p class="meta" style="margin:2px 0 0;">支持上传文件（PDF/MD/TXT/HTML）、输入公开链接或粘贴文本，由受限只读沙箱 Agent 抽取正交三层资产并核验准确率与召回率。</p>
+    </div>
+    <button type="button" id="btn-close-new-source" class="btn btn-secondary btn-sm">收起</button>
+  </div>
+  <form method="post" action="/sources" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <input type="hidden" name="action" value="create_material">
-    <h2>提交新素材（Agent 抽取 + 独立核验）</h2>
-    <p class="meta">支持上传文件（PDF/MD/TXT/HTML）、输入公开链接或粘贴文本，由受限只读沙箱 Agent 抽取正交三层资产并核验准确率与召回率。</p>
-    <label>领域
-      <select name="domain_code" required>
-        {% for d in domains %}
-        <option value="{{ d.domain_code }}">{{ d.name }}（{{ d.domain_code }}）</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>素材类型
-      <select name="material_type" required>
-        {% for k, label in material_types.items() %}
-        <option value="{{ k }}">{{ label }}</option>
-        {% endfor %}
-      </select>
-    </label>
+    <div class="grid-2">
+      <label>领域（<a href="/settings#domains">在系统配置中管理领域 →</a>）
+        <select name="domain_code" required>
+          {% for d in domains %}
+          <option value="{{ d.domain_code }}">{{ d.name }}（{{ d.domain_code }}）</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>素材类型
+        <select name="material_type" required>
+          {% for k, label in material_types.items() %}
+          <option value="{{ k }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
     <label>标题（留空则自动识别或由 Agent 提取）<input type="text" name="title" placeholder="例如：高耐热陶瓷涂覆隔膜试验报告"></label>
-    <label>方式 A · 上传文件<input type="file" name="file"></label>
-    <label>方式 B · 公开链接（URL）<input type="url" name="source_url" placeholder="https://example.com/paper-or-patent.html"></label>
+    <div class="grid-2">
+      <label>方式 A · 上传文件<input type="file" name="file"></label>
+      <label>方式 B · 公开链接（URL）<input type="url" name="source_url" placeholder="https://example.com/paper-or-patent.html"></label>
+    </div>
     <label>方式 C · 直接粘贴正文<textarea name="raw_text" placeholder="可在此直接粘贴论文摘要、专利权利要求或实验记录…"></textarea></label>
     <button class="btn">提交并启动 Agent 抽取与核验</button>
   </form>
+</section>
 
-  <div class="panel">
-    <h2>领域管理与素材筛选</h2>
-    <form method="get" action="/sources" style="margin-bottom:14px;">
-      <label>按领域筛选
-        <select name="domain">
-          <option value="">全部领域</option>
-          {% for d in domains %}
-          <option value="{{ d.domain_code }}" {% if domain_filter == d.domain_code %}selected{% endif %}>{{ d.name }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>按类型筛选
-        <select name="type">
-          <option value="">全部类型</option>
-          {% for k, label in material_types.items() %}
-          <option value="{{ k }}" {% if type_filter == k %}selected{% endif %}>{{ label }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>按状态筛选
-        <select name="status">
-          <option value="">全部状态</option>
-          <option value="waiting_human" {% if status_filter == 'waiting_human' %}selected{% endif %}>待人工核对</option>
-          <option value="confirmed" {% if status_filter == 'confirmed' %}selected{% endif %}>已确认入库</option>
-          <option value="running" {% if status_filter == 'running' %}selected{% endif %}>Agent 运行中</option>
-          <option value="failed" {% if status_filter == 'failed' %}selected{% endif %}>执行失败</option>
-        </select>
-      </label>
-      <div class="row-actions">
-        <button class="btn btn-secondary btn-sm">应用筛选</button>
-        <a href="/sources" class="meta">重置</a>
-      </div>
-    </form>
+<script>
+  (function () {
+    const toggleBtn = document.getElementById("btn-toggle-new-source");
+    const closeBtn = document.getElementById("btn-close-new-source");
+    const drawer = document.getElementById("new-source-drawer");
+    if (!toggleBtn || !drawer) return;
+    function setOpen(open) {
+      drawer.hidden = !open;
+      toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    toggleBtn.addEventListener("click", () => setOpen(drawer.hidden));
+    if (closeBtn) closeBtn.addEventListener("click", () => setOpen(false));
+  })();
+</script>
 
-    <details>
-      <summary>+ 新增研发领域（无需改代码）</summary>
-      <form method="post" action="/sources" style="margin-top:10px;">
-        <input type="hidden" name="_csrf" value="{{ csrf }}">
-        <input type="hidden" name="action" value="create_domain">
-        <label>领域编码<input type="text" name="domain_code" placeholder="solid-electrolyte" required></label>
-        <label>领域名称<input type="text" name="name" placeholder="固态电解质" required></label>
-        <label>领域说明<input type="text" name="description" placeholder="硫化物/氧化物固态电解质界面稳定性"></label>
-        <label>Agent 抽取关注提示<input type="text" name="focus_hints" placeholder="关注离子电导率、界面阻抗、临界电流密度"></label>
-        <button class="btn btn-sm">保存新领域</button>
-      </form>
-    </details>
-  </div>
-</div>
-
-<h2>素材库资产列表（{{ materials|length }} 份）</h2>
 <div class="card-grid">
   {% for m in materials %}
   <article class="card">
