@@ -15,6 +15,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "playwright>=1.50,<2",
     "pytest>=8,<9",
     "ruff>=0.12,<1",
 ]
@@ -29,7 +30,7 @@ pythonpath = ["."]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-extend-exclude = ["dev-rules"]
+extend-exclude = [".cc-switch"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

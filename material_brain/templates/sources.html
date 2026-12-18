@@ -44,7 +44,7 @@
   <div class="row-actions" style="justify-content:space-between;margin-bottom:8px;">
     <div>
       <h2 style="margin:0;">提交新素材（Agent 抽取 + 独立核验）</h2>
-      <p class="meta" style="margin:2px 0 0;">支持上传文件（PDF/MD/TXT/HTML）、输入公开链接或粘贴文本，由受限只读沙箱 Agent 抽取正交三层资产并核验准确率与召回率。</p>
+      <p class="meta" style="margin:2px 0 0;">支持上传文件（PDF/DOCX/XLSX/MD/TXT/HTML）、输入公开链接或粘贴文本，由受限只读沙箱 Agent 抽取正交三层资产并核验准确率与召回率。</p>
     </div>
     <button type="button" id="btn-close-new-source" class="btn btn-secondary btn-sm">收起</button>
   </div>
@@ -68,7 +68,7 @@
     </div>
     <label>标题（留空则自动识别或由 Agent 提取）<input type="text" name="title" placeholder="例如：高耐热陶瓷涂覆隔膜试验报告"></label>
     <div class="grid-2">
-      <label>方式 A · 上传文件<input type="file" name="file"></label>
+      <label>方式 A · 上传文件<input type="file" name="file" accept=".pdf,.docx,.xlsx,.md,.markdown,.txt,.html,.htm,.csv"></label>
       <label>方式 B · 公开链接（URL）<input type="url" name="source_url" placeholder="https://example.com/paper-or-patent.html"></label>
     </div>
     <label>方式 C · 直接粘贴正文<textarea name="raw_text" placeholder="可在此直接粘贴论文摘要、专利权利要求或实验记录…"></textarea></label>

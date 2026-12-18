@@ -1,0 +1,155 @@
+"""Real Playwright Chromium E2E tests for MB (MaterialBrain) UI journeys."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import sync_playwright
+from werkzeug.serving import make_server
+
+from material_brain import web, worker
+from tests.test_dual_loop_workflows import _fake_runner, temp_pg  # noqa: F401
+
+
+def _find_chromium_executable(default_path: str) -> str | None:
+    if default_path and Path(default_path).is_file():
+        return default_path
+    cache_root = Path.home() / "Library" / "Caches" / "ms-playwright"
+    if cache_root.is_dir():
+        candidates = sorted(
+            cache_root.glob(
+                "chromium-*/chrome-mac-*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+            ),
+            reverse=True,
+        )
+        if candidates:
+            return str(candidates[0])
+        shells = sorted(
+            cache_root.glob(
+                "chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell"
+            ),
+            reverse=True,
+        )
+        if shells:
+            return str(shells[0])
+    return None
+
+
+@pytest.fixture()
+def live_server(temp_pg):  # noqa: F811
+    app = web.create_app()
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    server_thread = threading.Thread(target=server.serve_forever, name="mb-e2e-http", daemon=True)
+    server_thread.start()
+
+    stop_worker = threading.Event()
+
+    def _worker_loop() -> None:
+        while not stop_worker.is_set():
+            if not worker.process_next_run(runner=_fake_runner):
+                stop_worker.wait(0.05)
+
+    worker_thread = threading.Thread(target=_worker_loop, name="mb-e2e-worker", daemon=True)
+    worker_thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        stop_worker.set()
+        worker_thread.join(timeout=3)
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=3)
+
+
+def test_full_dual_loop_browser_ui_e2e(live_server: str):
+    errors: list[str] = []
+    with sync_playwright() as p:
+        exe = _find_chromium_executable(p.chromium.executable_path)
+        launch_kwargs = {"headless": True}
+        if exe:
+            launch_kwargs["executable_path"] = exe
+        browser = p.chromium.launch(**launch_kwargs)
+        try:
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"console: {msg.text}") if msg.type == "error" else None,
+            )
+            page.on(
+                "response",
+                lambda res: (
+                    errors.append(f"5xx: {res.status} {res.url}") if res.status >= 500 else None
+                ),
+            )
+
+            # 1. Login via real UI
+            page.goto(f"{live_server}/login", wait_until="networkidle")
+            page.fill('input[name="username"]', "researcher")
+            page.fill('input[name="password"]', "pw-test")
+            page.get_by_role("button", name="进入工作台").click()
+            page.wait_for_url(f"{live_server}/sources")
+
+            # 2. Sources: drawer collapsed by default -> expand -> submit -> wait for HITL -> structured edit -> confirm
+            drawer = page.locator("#new-source-drawer")
+            assert drawer.is_hidden()
+            page.click("#btn-toggle-new-source")
+            assert drawer.is_visible()
+            page.fill('input[name="title"]', "E2E 陶瓷涂覆隔膜试验")
+            page.fill('textarea[name="raw_text"]', "140°C 热收缩率实测 5.0%")
+            page.get_by_role("button", name="提交并启动 Agent 抽取与核验").click()
+            page.wait_for_selector("text=待人工核对/修订", timeout=15000)
+
+            page.fill('input[name="meas_0_value_text"]', "4.6")
+            page.get_by_role("button", name="校验并保存人工修改").click()
+            page.wait_for_selector("text=4.6 %", timeout=10000)
+            page.get_by_role("button", name="确认入库（同步至科学库）").click()
+            page.wait_for_selector("text=已确认入库", timeout=10000)
+
+            # 3. Library dual-view projection & no record_type select
+            page.goto(f"{live_server}/library?view=measurements", wait_until="networkidle")
+            assert page.locator('select[name="record_type"]').count() == 0
+            assert "4.6 %" in page.content()
+            page.goto(f"{live_server}/library?view=findings", wait_until="networkidle")
+            assert "Al2O3 涂层显著抑制 PE 隔膜高温热收缩" in page.content()
+
+            # 4. R&D Space loop: create MB-RD-0001 -> title edit -> structured plan edit -> lock -> feedback -> new material
+            page.goto(f"{live_server}/tasks", wait_until="networkidle")
+            page.fill('textarea[name="goal_input"]', "降低 150°C 隔膜热收缩率至 3% 以下")
+            page.get_by_role("button", name="提交目标并启动 Agent 设计").click()
+            page.wait_for_selector("text=MB-RD-0002", timeout=15000)
+            page.wait_for_selector("text=待人工核对/修订", timeout=15000)
+
+            page.fill('input[aria-label="编辑任务标题"]', "人工确认后的隔膜耐热优化任务")
+            page.get_by_role("button", name="保存标题").click()
+            page.wait_for_load_state("networkidle")
+            assert "人工已修改" in page.content()
+
+            page.fill('input[name="hypothesis"]', "Browser E2E 人工修正假设")
+            page.get_by_role("button", name="校验并保存方案修改").click()
+            page.wait_for_selector("text=Browser E2E 人工修正假设", timeout=10000)
+
+            page.get_by_role("button", name="确认并锁定实验方案").click()
+            page.wait_for_selector("text=方案已锁定", timeout=10000)
+
+            page.fill('textarea[name="notes"]', "Exp-5 实测 150°C 热收缩率 2.4%")
+            page.get_by_role("button", name="提交回流并由 Agent 生成新实验素材").click()
+            page.wait_for_selector("text=回流评估与闭环新素材产出", timeout=15000)
+            assert "Exp-5 160°C 耐热涂覆实验记录" in page.content()
+
+            # 5. Settings: verify priority layout & mobile 390px no horizontal overflow
+            page.set_viewport_size({"width": 390, "height": 844})
+            for tab in ("agents", "domains", "runtime"):
+                page.goto(f"{live_server}/settings?tab={tab}", wait_until="networkidle")
+                overflow_ok = page.evaluate(
+                    "document.documentElement.scrollWidth <= window.innerWidth"
+                )
+                assert overflow_ok, f"Horizontal overflow on /settings?tab={tab}"
+        finally:
+            browser.close()
+
+    assert errors == [], f"Unexpected browser/server errors: {errors}"

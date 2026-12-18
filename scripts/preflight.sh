@@ -5,13 +5,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_DIR"
 
-if git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
-  bash dev-rules/templates/preflight.sh "$@"
-elif git rev-parse --verify HEAD >/dev/null 2>&1; then
-  PREFLIGHT_BASE=HEAD bash dev-rules/templates/preflight.sh "$@"
-else
-  echo "preflight: initial repo before first commit; skipping git-diff gates"
-fi
+PREFLIGHT_BASE="${PREFLIGHT_BASE:-origin/main}" bash .cc-switch/governance/templates/preflight.sh
 
 git diff --check
 git diff --cached --check

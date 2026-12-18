@@ -12,8 +12,10 @@ import re
 import socket
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 MAX_FETCH_BYTES = 10 * 1024 * 1024
 FETCH_TIMEOUT_SECONDS = 15
@@ -142,11 +144,169 @@ def _split_text_pages(text: str, chars_per_page: int = 4000) -> list[str]:
     return pages or ["## Page 1\n\n(空内容)"]
 
 
+def _read_safe_zip(
+    raw: bytes,
+    *,
+    max_entries: int = 500,
+    max_uncompressed_bytes: int = 20 * 1024 * 1024,
+) -> dict[str, bytes]:
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as exc:
+        raise SourceParseError("压缩文档损坏或格式无效") from exc
+
+    entries: dict[str, bytes] = {}
+    total_size = 0
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > max_entries:
+            raise SourceParseError("压缩文档条目数超过安全上限")
+        for info in infos:
+            if info.is_dir():
+                continue
+            if (
+                info.file_size > max_uncompressed_bytes
+                or total_size + info.file_size > max_uncompressed_bytes
+            ):
+                raise SourceParseError("压缩文档解压体积超过安全上限")
+            data = zf.read(info.filename)
+            total_size += len(data)
+            if total_size > max_uncompressed_bytes:
+                raise SourceParseError("压缩文档解压体积超过安全上限")
+            entries[info.filename] = data
+    return entries
+
+
+def _parse_safe_xml(raw: bytes) -> ET.Element:
+    if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", raw, re.IGNORECASE):
+        raise SourceParseError("文档包含不安全的 XML 实体声明")
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise SourceParseError("文档 XML 结构解析失败") from exc
+
+
+def _xml_text(elem: ET.Element) -> str:
+    return "".join(elem.itertext()).strip()
+
+
+def parse_docx_bytes(raw: bytes) -> list[str]:
+    entries = _read_safe_zip(raw)
+    doc_bytes = entries.get("word/document.xml")
+    if not doc_bytes:
+        raise SourceParseError("DOCX 缺少 word/document.xml")
+    root = _parse_safe_xml(doc_bytes)
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    body = root.find(f"{ns}body")
+    if body is None:
+        return ["## Page 1\n\n(空文档)"]
+
+    blocks: list[str] = []
+    for child in body:
+        if child.tag == f"{ns}p":
+            txt = "".join(t.text or "" for t in child.iter(f"{ns}t")).strip()
+            if txt:
+                blocks.append(txt)
+        elif child.tag == f"{ns}tbl":
+            rows: list[list[str]] = []
+            for tr in child.findall(f"{ns}tr"):
+                row_cells: list[str] = []
+                for tc in tr.findall(f"{ns}tc"):
+                    cell_text = " ".join(
+                        "".join(t.text or "" for t in p.iter(f"{ns}t")).strip()
+                        for p in tc.findall(f"{ns}p")
+                    ).strip()
+                    row_cells.append(cell_text)
+                if any(row_cells):
+                    rows.append(row_cells)
+            md = _format_table(rows)
+            if md:
+                blocks.append(md)
+    text = "\n\n".join(blocks).strip()
+    return _split_text_pages(text) if text else ["## Page 1\n\n(空文档)"]
+
+
+def _col_index_from_ref(ref: str) -> int:
+    letters = "".join(ch for ch in ref if ch.isalpha()).upper()
+    idx = 0
+    for ch in letters:
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return max(0, idx - 1)
+
+
+def parse_xlsx_bytes(raw: bytes) -> list[str]:
+    entries = _read_safe_zip(raw)
+    shared_strings: list[str] = []
+    if "xl/sharedStrings.xml" in entries:
+        sst = _parse_safe_xml(entries["xl/sharedStrings.xml"])
+        for si in sst:
+            shared_strings.append(_xml_text(si))
+
+    def _sheet_sort_key(path_str: str) -> tuple[int, str]:
+        m = re.search(r"(\d+)", Path(path_str).stem)
+        return (int(m.group(1)) if m else 0, path_str)
+
+    sheet_names = sorted(
+        (
+            name
+            for name in entries
+            if name.startswith("xl/worksheets/sheet") and name.endswith(".xml")
+        ),
+        key=_sheet_sort_key,
+    )
+    if not sheet_names:
+        raise SourceParseError("XLSX 未包含任何工作表")
+
+    pages: list[str] = []
+    for idx, sname in enumerate(sheet_names, start=1):
+        root = _parse_safe_xml(entries[sname])
+        rows: list[list[str]] = []
+        for row_el in root.iter():
+            if not row_el.tag.endswith("}row") and row_el.tag != "row":
+                continue
+            row_map: dict[int, str] = {}
+            max_col = -1
+            for cell in row_el:
+                if not (cell.tag.endswith("}c") or cell.tag == "c"):
+                    continue
+                ref = cell.attrib.get("r", "")
+                col = _col_index_from_ref(ref) if ref else max_col + 1
+                max_col = max(max_col, col)
+                ctype = cell.attrib.get("t", "")
+                val = ""
+                if ctype == "inlineStr":
+                    val = _xml_text(cell)
+                else:
+                    v_el = next((ch for ch in cell if ch.tag.endswith("}v") or ch.tag == "v"), None)
+                    raw_val = (v_el.text or "").strip() if v_el is not None else ""
+                    if ctype == "s" and raw_val.isdigit():
+                        s_idx = int(raw_val)
+                        val = shared_strings[s_idx] if 0 <= s_idx < len(shared_strings) else raw_val
+                    else:
+                        val = raw_val
+                row_map[col] = val
+            if max_col >= 0:
+                row_list = [row_map.get(c, "") for c in range(max_col + 1)]
+                if any(row_list):
+                    rows.append(row_list)
+        if rows:
+            md = _format_table(rows)
+            if md:
+                pages.append(f"## Page {idx} ({Path(sname).stem})\n\n{md}")
+    return pages or ["## Page 1\n\n(空工作簿)"]
+
+
 def parse_source_bytes(filename: str, raw: bytes, content_type: str = "") -> tuple[list[str], str]:
     suffix = Path(filename or "").suffix.lower()
     is_pdf = suffix == ".pdf" or "pdf" in content_type.lower() or raw[:5] == b"%PDF-"
     if is_pdf:
         pages = parse_pdf_bytes(raw)
+        return pages, "\n\n---\n\n".join(pages)
+    if suffix == ".docx" or "wordprocessingml" in content_type.lower():
+        pages = parse_docx_bytes(raw)
+        return pages, "\n\n---\n\n".join(pages)
+    if suffix == ".xlsx" or "spreadsheetml" in content_type.lower():
+        pages = parse_xlsx_bytes(raw)
         return pages, "\n\n---\n\n".join(pages)
     decoded = raw.decode("utf-8", errors="replace")
     if suffix in (".html", ".htm") or "html" in content_type.lower():
@@ -155,11 +315,23 @@ def parse_source_bytes(filename: str, raw: bytes, content_type: str = "") -> tup
     return pages, "\n\n---\n\n".join(pages)
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every HTTP redirect hop against SSRF rules before following."""
+
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urljoin(req.full_url, newurl)
+        validate_public_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 def fetch_url_source(url: str) -> tuple[str, bytes, list[str], str]:
     safe_url = validate_public_url(url)
     req = urllib.request.Request(safe_url, headers={"User-Agent": "MaterialBrain/0.1"})
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_SECONDS) as resp:
+        with opener.open(req, timeout=FETCH_TIMEOUT_SECONDS) as resp:
             final_url = resp.geturl()
             validate_public_url(final_url)
             ctype = resp.headers.get("Content-Type", "")

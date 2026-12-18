@@ -486,3 +486,10 @@ textarea.sub-prompt-editor {
   .field-grid-2, .form-grid-3 { grid-template-columns: 1fr; }
   .settings-panel { padding: 16px; }
 }
+
+.inline-table-input {
+  margin-top: 0;
+  padding: 6px 8px;
+  font-size: 13px;
+  min-width: 90px;
+}

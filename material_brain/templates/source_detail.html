@@ -26,8 +26,10 @@
   {% if mat.origin_task_id %}
   <p class="meta">由研发任务 <a class="mono" href="/tasks/{{ mat.origin_task_id }}">{{ mat.origin_task_id }}</a> 实验回流自动生成。</p>
   {% endif %}
-  {% if mat.confirmed_by %}
+  {% if mat.status == 'confirmed' and mat.confirmed_by %}
   <p class="meta">已由 <strong>{{ mat.confirmed_by }}</strong> 确认入库。</p>
+  {% elif mat.confirmed_by and mat.status == 'waiting_human' %}
+  <p class="meta">人工修订后待重新确认入库（上次确认人：<strong>{{ mat.confirmed_by }}</strong>）。</p>
   {% endif %}
 </div>
 
@@ -159,28 +161,146 @@
     </div>
     {% endif %}
 
-    <div class="grid-2">
-      {% if mat.status in ('waiting_human', 'confirmed', 'failed') %}
-      <form class="panel" method="post" action="/sources/{{ mat.material_id }}/revise">
-        <input type="hidden" name="_csrf" value="{{ csrf }}">
-        <h2>HITL 模式 A · 输入修订意见让 Agent 重生成</h2>
-        <label>修订指令
-          <textarea name="instruction" placeholder="例如：补充遗漏的平均颗粒宽度 38 um 定量实测，并将结论 f1 评价升级为 supported_limited。"></textarea>
-        </label>
-        <button class="btn">提交意见并由 Agent 修订</button>
-      </form>
-      {% endif %}
+    {% if mat.status in ('waiting_human', 'confirmed', 'failed') %}
+    <form class="panel" method="post" action="/sources/{{ mat.material_id }}/revise">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <h2>HITL 模式 A · 输入修订意见让 Agent 重生成</h2>
+      <label>修订指令
+        <textarea name="instruction" placeholder="例如：补充遗漏的平均颗粒宽度 38 um 定量实测，并将结论 f1 评价升级为 supported_limited。"></textarea>
+      </label>
+      <button class="btn">提交意见并由 Agent 修订</button>
+    </form>
+    {% endif %}
 
-      {% if mat.status in ('waiting_human', 'confirmed') and mat.three_layer_draft %}
-      <form class="panel" method="post" action="/sources/{{ mat.material_id }}/edit">
+    {% if mat.status in ('waiting_human', 'confirmed') and mat.three_layer_draft %}
+    <div class="panel">
+      <h2>HITL 模式 B · 人工直接编辑结构化内容</h2>
+      <p class="meta">直接在下方修改三层结构字段，保存时自动执行确定性引用闭合校验。</p>
+      <form method="post" action="/sources/{{ mat.material_id }}/edit">
         <input type="hidden" name="_csrf" value="{{ csrf }}">
-        <h2>HITL 模式 B · 人工直接编辑结构化内容</h2>
-        <label>标题<input type="text" name="title" value="{{ mat.title }}"></label>
-        <label>三层结构 JSON<textarea class="code" name="draft_json">{{ draft_json }}</textarea></label>
+        <input type="hidden" name="edit_mode" value="structured">
+        <div class="field-grid-2" style="margin-bottom:14px;">
+          <label>素材标题
+            <input type="text" name="title" value="{{ mat.title }}" required>
+          </label>
+          <label>中文核心摘要
+            <input type="text" name="abstract_zh" value="{{ mat.three_layer_draft.abstract_zh or '' }}">
+          </label>
+        </div>
+
+        {% for unit in mat.three_layer_draft.study_units %}
+        <div class="panel" style="background:var(--surface-sub);margin-bottom:12px;padding:14px 16px;">
+          <h3 style="margin-top:0;">L1 研究单元 {{ unit.ordinal }}（<span class="mono">{{ unit.unit_id }}</span>）</h3>
+          <div class="field-grid-2">
+            <label>研究问题
+              <input type="text" name="unit_{{ loop.index0 }}_question" value="{{ unit.question }}" required>
+            </label>
+            <label>实验设计
+              <input type="text" name="unit_{{ loop.index0 }}_design" value="{{ unit.design }}" required>
+            </label>
+            <label>结论归纳
+              <input type="text" name="unit_{{ loop.index0 }}_summary" value="{{ unit.summary }}" required>
+            </label>
+            <label>适用边界
+              <input type="text" name="unit_{{ loop.index0 }}_limit_text" value="{{ unit.limit_text or '' }}">
+            </label>
+          </div>
+        </div>
+        {% endfor %}
+
+        {% if mat.three_layer_draft.measurements %}
+        <h3>L2 定量实测直编</h3>
+        <div class="table-wrap" style="margin-bottom:14px;">
+          <table>
+            <thead><tr><th>ID</th><th>指标</th><th>实测值</th><th>单位</th><th>对照差值</th><th>测试条件</th></tr></thead>
+            <tbody>
+              {% for m in mat.three_layer_draft.measurements %}
+              <tr>
+                <td class="mono meta">{{ m.measurement_id }}</td>
+                <td><input class="inline-table-input" type="text" name="meas_{{ loop.index0 }}_metric" value="{{ m.metric }}" required></td>
+                <td><input class="inline-table-input" type="text" name="meas_{{ loop.index0 }}_value_text" value="{{ m.value_text }}" required></td>
+                <td><input class="inline-table-input" type="text" name="meas_{{ loop.index0 }}_unit" value="{{ m.unit }}"></td>
+                <td><input class="inline-table-input" type="text" name="meas_{{ loop.index0 }}_baseline_delta" value="{{ m.baseline_delta or '' }}"></td>
+                <td><input class="inline-table-input" type="text" name="meas_{{ loop.index0 }}_conditions" value="{{ m.conditions or '' }}"></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+
+        {% if mat.three_layer_draft.findings %}
+        <h3>L2 科学结论直编</h3>
+        <div class="table-wrap" style="margin-bottom:14px;">
+          <table>
+            <thead><tr><th>ID</th><th>关系</th><th>结论陈述</th><th>适用条件</th><th>证据评价</th><th>评价依据</th></tr></thead>
+            <tbody>
+              {% for f in mat.three_layer_draft.findings %}
+              <tr>
+                <td class="mono meta">{{ f.finding_id }}</td>
+                <td>
+                  <select class="inline-table-input" name="find_{{ loop.index0 }}_relation_to_l1">
+                    {% for rk, rlabel in relation_labels.items() %}
+                    <option value="{{ rk }}" {% if f.relation_to_l1 == rk %}selected{% endif %}>{{ rlabel }}</option>
+                    {% endfor %}
+                  </select>
+                </td>
+                <td><input class="inline-table-input" type="text" name="find_{{ loop.index0 }}_statement" value="{{ f.statement }}" required></td>
+                <td><input class="inline-table-input" type="text" name="find_{{ loop.index0 }}_conditions" value="{{ f.conditions or '' }}"></td>
+                <td>
+                  <select class="inline-table-input" name="find_{{ loop.index0 }}_assessment">
+                    {% for ak, alabel in assessment_labels.items() %}
+                    <option value="{{ ak }}" {% if f.assessment == ak %}selected{% endif %}>{{ alabel }}</option>
+                    {% endfor %}
+                  </select>
+                </td>
+                <td><input class="inline-table-input" type="text" name="find_{{ loop.index0 }}_assessment_rationale" value="{{ f.assessment_rationale or '' }}"></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+
+        {% if mat.three_layer_draft.locators %}
+        <h3>L3 原文定位直编</h3>
+        <div class="table-wrap" style="margin-bottom:14px;">
+          <table>
+            <thead><tr><th>ID</th><th>页码</th><th>章节</th><th>原文引文</th></tr></thead>
+            <tbody>
+              {% for loc in mat.three_layer_draft.locators %}
+              <tr>
+                <td class="mono meta">{{ loc.locator_id }}</td>
+                <td style="width:80px;"><input class="inline-table-input" type="number" min="1" name="loc_{{ loop.index0 }}_page" value="{{ loc.page }}" required></td>
+                <td style="width:140px;"><input class="inline-table-input" type="text" name="loc_{{ loop.index0 }}_section" value="{{ loc.section or '' }}"></td>
+                <td><input class="inline-table-input" type="text" name="loc_{{ loop.index0 }}_quote" value="{{ loc.quote }}" required></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+
         <button class="btn btn-secondary">校验并保存人工修改</button>
       </form>
-      {% endif %}
+
+      <details class="settings-fold" style="margin-top:14px;">
+        <summary class="settings-fold-summary">
+          <span>高级模式：直接编辑原始三层 JSON</span>
+          <span class="meta mono">JSON Schema</span>
+        </summary>
+        <div class="settings-fold-body">
+          <form method="post" action="/sources/{{ mat.material_id }}/edit">
+            <input type="hidden" name="_csrf" value="{{ csrf }}">
+            <input type="hidden" name="edit_mode" value="json">
+            <label>标题<input type="text" name="title" value="{{ mat.title }}"></label>
+            <label>三层结构 JSON<textarea class="code" name="draft_json">{{ draft_json }}</textarea></label>
+            <button class="btn btn-secondary btn-sm">校验并保存 JSON 修改</button>
+          </form>
+        </div>
+      </details>
     </div>
+    {% endif %}
   </div>
 
   <aside class="panel" style="position:sticky;top:16px;">

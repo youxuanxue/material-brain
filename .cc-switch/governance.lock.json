@@ -1,0 +1,13 @@
+{
+  "version": "2026-12-17-production.2",
+  "digest": "a7a7a081f02008770195d51bbb3fb9f375858a0984b855dd611f16426acab69c",
+  "generator_contract": {
+    "id": "platform-generator",
+    "version": "1",
+    "contract_digest": "b66d675f7a976fd1e88e0f61ac57f7c15e9c8d716ee6bdc5ce5cfc917648fde0"
+  },
+  "legacy_gitlink": {
+    "path": "dev-rules",
+    "revision": "2a653460a02c23a3be652c9418db1cd5a3bb0e50"
+  }
+}
