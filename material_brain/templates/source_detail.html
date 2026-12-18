@@ -2,17 +2,17 @@
 {% extends "shell.html" %}
 
 {% macro render_source_hitl_tabs(panel_prefix) %}
-<div class="hitl-tabs" role="tablist" aria-label="HITL 素材修订方式">
+<div class="hitl-tabs" role="tablist" aria-label="素材修订方式">
   <button type="button" class="hitl-tab-btn active" role="tab" aria-selected="true" aria-controls="{{ panel_prefix }}-direct" data-tab-target="{{ panel_prefix }}-direct">
-    HITL 模式 · 人工直接编辑结构化内容
+    <span>✎ 直接修改内容</span>
   </button>
   <button type="button" class="hitl-tab-btn" role="tab" aria-selected="false" aria-controls="{{ panel_prefix }}-revise" data-tab-target="{{ panel_prefix }}-revise">
-    HITL 模式 · 输入意见让 Agent 重生成
+    <span>✦ 让 Agent 按意见重抽</span>
   </button>
 </div>
 
 <div id="{{ panel_prefix }}-direct" class="hitl-tab-panel" role="tabpanel">
-  <form method="post" action="/sources/{{ mat.material_id }}/edit">
+  <form id="{{ panel_prefix }}-direct-form" method="post" action="/sources/{{ mat.material_id }}/confirm">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
     <input type="hidden" name="edit_mode" value="structured">
     <div class="field-grid-2" style="margin-bottom:14px;">
@@ -155,8 +155,8 @@
     {% endif %}
 
     <div class="agent-save-bar">
-      <span class="meta">保存时自动执行三层引用闭合校验，核对无误后请点击右上角「确认入库」</span>
-      <button class="btn">校验并保存人工修改</button>
+      <span class="meta">可直接修改上方任意内容；点击右侧或右上角按钮均会校验并保存修改且同步至科学库</span>
+      <button type="submit" class="btn btn-ok">{{ "保存修改并更新入库" if mat.status == 'confirmed' else "确认入库（同步至科学库）" }}</button>
     </div>
   </form>
 </div>
@@ -190,10 +190,7 @@
       <a class="btn btn-secondary btn-sm" href="/sources/{{ mat.material_id }}/file" target="_blank">新窗口打开 PDF</a>
       {% endif %}
       {% if mat.status == 'waiting_human' and mat.three_layer_draft %}
-      <form method="post" action="/sources/{{ mat.material_id }}/confirm" style="margin:0;">
-        <input type="hidden" name="_csrf" value="{{ csrf }}">
-        <button class="btn btn-ok">确认入库（同步至科学库）</button>
-      </form>
+      <button type="submit" form="src-hitl-direct-form" class="btn btn-ok">确认入库（同步至科学库）</button>
       {% endif %}
       {% if mat.status == 'deleted' %}
       <form method="post" action="/sources/{{ mat.material_id }}/restore" style="margin:0;">
@@ -218,6 +215,10 @@
   <p class="meta">人工修订后待重新确认入库（上次确认人：<strong>{{ mat.confirmed_by }}</strong>）。</p>
   {% endif %}
 </div>
+
+{% if msg == 'confirmed' %}
+<div class="alert alert-ok">素材修改已保存并确认入库（已同步至科学库）。</div>
+{% endif %}
 
 {% if mat.status == 'running' %}
 <div class="alert alert-warn">
@@ -274,7 +275,7 @@
     <div class="panel">
       <div class="row-actions" style="justify-content:space-between;margin-bottom:10px;">
         <h2 style="margin:0;">正交三层结构审阅与修订</h2>
-        <span class="meta">可直接修改结构化字段并校验保存，或切换为 Agent 修订意见</span>
+        <span class="meta">可直接修改下方内容后确认入库，或切换让 Agent 按意见重抽</span>
       </div>
       {{ render_source_hitl_tabs('src-hitl') }}
     </div>
@@ -360,8 +361,8 @@
       {% if mat.status == 'confirmed' %}
       <details class="settings-fold" style="margin-top:16px;">
         <summary class="settings-fold-summary">
-          <span>重新修订已入库素材（HITL）</span>
-          <span class="meta">直编或提交 Agent 修订意见</span>
+          <span>重新修订已入库素材</span>
+          <span class="meta">直接修改内容或提交 Agent 修订意见</span>
         </summary>
         <div class="settings-fold-body">
           {{ render_source_hitl_tabs('src-confirmed-hitl') }}
@@ -412,21 +413,29 @@
 
     const buttons = document.querySelectorAll(".hitl-tab-btn");
     const panels = document.querySelectorAll(".hitl-tab-panel");
-    buttons.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const targetId = btn.getAttribute("data-tab-target");
-        buttons.forEach((b) => {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        panels.forEach((p) => {
-          const show = p.id === targetId;
-          p.hidden = !show;
-          if (show) p.querySelectorAll("textarea[data-autosize]").forEach(autosize);
-        });
+    const activateTab = (targetId) => {
+      buttons.forEach((b) => {
+        const active = b.getAttribute("data-tab-target") === targetId;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
       });
+      panels.forEach((p) => {
+        const show = p.id === targetId;
+        p.hidden = !show;
+        if (show) p.querySelectorAll("textarea[data-autosize]").forEach(autosize);
+      });
+    };
+    buttons.forEach((btn) => {
+      btn.addEventListener("click", () => activateTab(btn.getAttribute("data-tab-target")));
     });
+    const directForm = document.getElementById("src-hitl-direct-form");
+    if (directForm) {
+      directForm.addEventListener(
+        "invalid",
+        () => activateTab("src-hitl-direct"),
+        true
+      );
+    }
   })();
 </script>
 {% endblock %}

@@ -11,11 +11,8 @@
     </div>
     <div class="row-actions">
       <a class="btn btn-secondary btn-sm" href="/tasks">返回研发空间</a>
-      {% if task.plan_status == 'waiting_human' and task.plan_draft %}
-      <form method="post" action="/tasks/{{ task.task_id }}/lock" style="margin:0;">
-        <input type="hidden" name="_csrf" value="{{ csrf }}">
-        <button class="btn btn-ok">确认并锁定实验方案</button>
-      </form>
+      {% if task.plan_status in ('waiting_human', 'failed') and task.plan_draft %}
+      <button type="submit" form="task-plan-direct-form" class="btn btn-ok">确认并锁定实验方案</button>
       {% endif %}
     </div>
   </div>
@@ -31,6 +28,10 @@
     <div class="goal-box">{{ task.goal_input }}</div>
   </div>
 </div>
+
+{% if msg == 'locked' %}
+<div class="alert alert-ok">实验方案已保存并锁定，现在可在下方「2. 登记实验回流」中录入实测数据。</div>
+{% endif %}
 
 {% if auto_refresh %}
 <div class="alert alert-warn">
@@ -52,7 +53,7 @@
   <div class="panel">
     <div class="row-actions" style="justify-content:space-between;margin-bottom:10px;">
       <h2 style="margin:0;">1. 实验方案审阅与修订</h2>
-      <span class="meta">可直接修改任意字段并保存，或切换至 Agent 修订意见</span>
+      <span class="meta">可直接修改下方方案内容后确认锁定，或切换让 Agent 按意见重写</span>
     </div>
 
     {% if task.plan_draft.evidence_citations %}
@@ -66,17 +67,17 @@
     </div>
     {% endif %}
 
-    <div class="hitl-tabs" role="tablist" aria-label="HITL 方案修订方式">
+    <div class="hitl-tabs" role="tablist" aria-label="方案修订方式">
       <button type="button" class="hitl-tab-btn active" role="tab" aria-selected="true" aria-controls="task-hitl-direct" data-tab-target="task-hitl-direct">
-        HITL 模式 · 人工直接编辑实验方案
+        <span>✎ 直接修改方案</span>
       </button>
       <button type="button" class="hitl-tab-btn" role="tab" aria-selected="false" aria-controls="task-hitl-revise" data-tab-target="task-hitl-revise">
-        HITL 模式 · 输入意见让 Agent 修订方案
+        <span>✦ 让 Agent 按意见重写</span>
       </button>
     </div>
 
     <div id="task-hitl-direct" class="hitl-tab-panel" role="tabpanel">
-      <form method="post" action="/tasks/{{ task.task_id }}/edit">
+      <form id="task-plan-direct-form" method="post" action="/tasks/{{ task.task_id }}/lock">
         <input type="hidden" name="_csrf" value="{{ csrf }}">
         <input type="hidden" name="edit_mode" value="structured">
 
@@ -145,8 +146,8 @@
         </label>
 
         <div class="agent-save-bar">
-          <span class="meta">保存时自动校验方案结构，确认无误后点击右上角「确认并锁定实验方案」</span>
-          <button class="btn">校验并保存方案修改</button>
+          <span class="meta">可直接修改上方任意内容；点击右侧或右上角按钮均会保存当前修改并锁定方案进入实验阶段</span>
+          <button type="submit" class="btn btn-ok">确认并锁定实验方案</button>
         </div>
       </form>
     </div>
@@ -167,7 +168,7 @@
   {% else %}
   <form class="panel" method="post" action="/tasks/{{ task.task_id }}/revise">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <h2>HITL 模式 · 输入意见让 Agent 修订方案</h2>
+    <h2>让 Agent 按补充意见重新生成方案</h2>
     <label>修订意见
       <textarea name="instruction" rows="4" placeholder="例如：补充具体的样品配方范围或测试约束后重新设计。" required></textarea>
     </label>
@@ -261,21 +262,29 @@
 
     const buttons = document.querySelectorAll(".hitl-tab-btn");
     const panels = document.querySelectorAll(".hitl-tab-panel");
-    buttons.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const targetId = btn.getAttribute("data-tab-target");
-        buttons.forEach((b) => {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        panels.forEach((p) => {
-          const show = p.id === targetId;
-          p.hidden = !show;
-          if (show) p.querySelectorAll("textarea[data-autosize]").forEach(autosize);
-        });
+    const activateTab = (targetId) => {
+      buttons.forEach((b) => {
+        const active = b.getAttribute("data-tab-target") === targetId;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
       });
+      panels.forEach((p) => {
+        const show = p.id === targetId;
+        p.hidden = !show;
+        if (show) p.querySelectorAll("textarea[data-autosize]").forEach(autosize);
+      });
+    };
+    buttons.forEach((btn) => {
+      btn.addEventListener("click", () => activateTab(btn.getAttribute("data-tab-target")));
     });
+    const directForm = document.getElementById("task-plan-direct-form");
+    if (directForm) {
+      directForm.addEventListener(
+        "invalid",
+        () => activateTab("task-hitl-direct"),
+        true
+      );
+    }
   })();
 </script>
 {% endblock %}

@@ -259,6 +259,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             run=run,
             is_pdf=is_pdf,
             sample_names=sample_names,
+            msg=request.args.get("msg", "").strip(),
         )
 
     @app.get("/sources/<material_id>/file")
@@ -299,65 +300,50 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         return redirect(f"/sources/{material_id}", code=303)
 
-    @app.post("/sources/<material_id>/edit")
-    def source_edit(material_id: str):
-        c = conn()
-        mat = db.get_material(c, material_id)
-        if mat["status"] not in ("waiting_human", "confirmed"):
-            raise ValueError("请等待 Agent 完成后再人工编辑")
-        edit_mode = request.form.get("edit_mode", "").strip()
+    def _parse_material_edit_form(mat: dict, form) -> tuple[str, dict, dict]:
+        edit_mode = form.get("edit_mode", "").strip()
         if edit_mode == "structured":
             if not isinstance(mat.get("three_layer_draft"), dict):
                 raise ValueError("缺少三层结构化草稿，无法执行结构化直编")
             edited = copy.deepcopy(mat["three_layer_draft"])
-            edited["abstract_zh"] = request.form.get(
-                "abstract_zh", edited.get("abstract_zh", "")
-            ).strip()
+            edited["abstract_zh"] = form.get("abstract_zh", edited.get("abstract_zh", "")).strip()
             for i, unit in enumerate(edited.get("study_units", [])):
-                unit["question"] = request.form.get(
-                    f"unit_{i}_question", unit.get("question", "")
-                ).strip()
-                unit["design"] = request.form.get(
-                    f"unit_{i}_design", unit.get("design", "")
-                ).strip()
-                unit["summary"] = request.form.get(
-                    f"unit_{i}_summary", unit.get("summary", "")
-                ).strip()
-                unit["limit_text"] = request.form.get(
+                unit["question"] = form.get(f"unit_{i}_question", unit.get("question", "")).strip()
+                unit["design"] = form.get(f"unit_{i}_design", unit.get("design", "")).strip()
+                unit["summary"] = form.get(f"unit_{i}_summary", unit.get("summary", "")).strip()
+                unit["limit_text"] = form.get(
                     f"unit_{i}_limit_text", unit.get("limit_text", "")
                 ).strip()
             for i, meas in enumerate(edited.get("measurements", [])):
-                meas["metric"] = request.form.get(
-                    f"meas_{i}_metric", meas.get("metric", "")
-                ).strip()
-                meas["value_text"] = request.form.get(
+                meas["metric"] = form.get(f"meas_{i}_metric", meas.get("metric", "")).strip()
+                meas["value_text"] = form.get(
                     f"meas_{i}_value_text", meas.get("value_text", "")
                 ).strip()
-                meas["unit"] = request.form.get(f"meas_{i}_unit", meas.get("unit", "")).strip()
-                meas["baseline_delta"] = request.form.get(
+                meas["unit"] = form.get(f"meas_{i}_unit", meas.get("unit", "")).strip()
+                meas["baseline_delta"] = form.get(
                     f"meas_{i}_baseline_delta", meas.get("baseline_delta", "")
                 ).strip()
-                meas["conditions"] = request.form.get(
+                meas["conditions"] = form.get(
                     f"meas_{i}_conditions", meas.get("conditions", "")
                 ).strip()
             for i, finding in enumerate(edited.get("findings", [])):
-                finding["relation_to_l1"] = request.form.get(
+                finding["relation_to_l1"] = form.get(
                     f"find_{i}_relation_to_l1", finding.get("relation_to_l1", "supports")
                 ).strip()
-                finding["statement"] = request.form.get(
+                finding["statement"] = form.get(
                     f"find_{i}_statement", finding.get("statement", "")
                 ).strip()
-                finding["conditions"] = request.form.get(
+                finding["conditions"] = form.get(
                     f"find_{i}_conditions", finding.get("conditions", "")
                 ).strip()
-                finding["assessment"] = request.form.get(
+                finding["assessment"] = form.get(
                     f"find_{i}_assessment", finding.get("assessment", "unassessed")
                 ).strip()
-                finding["assessment_rationale"] = request.form.get(
+                finding["assessment_rationale"] = form.get(
                     f"find_{i}_assessment_rationale", finding.get("assessment_rationale", "")
                 ).strip()
             for i, loc in enumerate(edited.get("locators", [])):
-                raw_page = request.form.get(f"loc_{i}_page", str(loc.get("page", 1))).strip()
+                raw_page = form.get(f"loc_{i}_page", str(loc.get("page", 1))).strip()
                 try:
                     page_num = int(raw_page)
                 except ValueError as exc:
@@ -365,12 +351,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 if page_num <= 0:
                     raise ValueError("L3 原文定位页码必须为正整数")
                 loc["page"] = page_num
-                loc["section"] = request.form.get(
-                    f"loc_{i}_section", loc.get("section", "")
-                ).strip()
-                loc["quote"] = request.form.get(f"loc_{i}_quote", loc.get("quote", "")).strip()
+                loc["section"] = form.get(f"loc_{i}_section", loc.get("section", "")).strip()
+                loc["quote"] = form.get(f"loc_{i}_quote", loc.get("quote", "")).strip()
         else:
-            raw_json = request.form.get("draft_json", "").strip()
+            raw_json = form.get("draft_json", "").strip()
             try:
                 edited = json.loads(raw_json)
             except json.JSONDecodeError as exc:
@@ -378,7 +362,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         errors = schemas.validate_three_layer(edited)
         if errors:
             raise ValueError("三层闭合校验失败：" + "；".join(errors[:5]))
-        new_title = request.form.get("title", "").strip() or edited.get("title") or mat["title"]
+        new_title = form.get("title", "").strip() or edited.get("title") or mat["title"]
         edited["title"] = new_title
         audit = dict(
             mat.get("audit_report")
@@ -392,6 +376,15 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         audit["schema_valid"] = True
         audit["closure_errors"] = []
+        return new_title, edited, audit
+
+    @app.post("/sources/<material_id>/edit")
+    def source_edit(material_id: str):
+        c = conn()
+        mat = db.get_material(c, material_id)
+        if mat["status"] not in ("waiting_human", "confirmed"):
+            raise ValueError("请等待 Agent 完成后再人工编辑")
+        new_title, edited, audit = _parse_material_edit_form(mat, request.form)
         c.execute(
             """
             UPDATE materials
@@ -409,21 +402,38 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         mat = db.get_material(c, material_id)
         if mat["status"] not in ("waiting_human", "confirmed"):
             raise ValueError("当前状态不允许确认入库")
-        if not mat.get("three_layer_draft"):
-            raise ValueError("缺少三层结构化内容，无法确认入库")
-        errors = schemas.validate_three_layer(mat["three_layer_draft"])
-        if errors:
-            raise ValueError("三层结构校验未通过，请先修订：" + "；".join(errors[:3]))
-        c.execute(
-            """
-            UPDATE materials
-               SET status = 'confirmed', confirmed_by = %s, confirmed_at = clock_timestamp(),
-                   revision = revision + 1, updated_at = clock_timestamp()
-             WHERE material_id = %s
-            """,
-            (current_actor(), material_id),
+        has_inline_edit = (
+            request.form.get("edit_mode", "").strip() == "structured"
+            or "draft_json" in request.form
         )
-        return redirect(f"/sources/{material_id}", code=303)
+        if has_inline_edit:
+            new_title, edited, audit = _parse_material_edit_form(mat, request.form)
+            c.execute(
+                """
+                UPDATE materials
+                   SET title = %s, three_layer_draft = %s, audit_report = %s,
+                       status = 'confirmed', confirmed_by = %s, confirmed_at = clock_timestamp(),
+                       revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE material_id = %s
+                """,
+                (new_title, Jsonb(edited), Jsonb(audit), current_actor(), material_id),
+            )
+        else:
+            if not mat.get("three_layer_draft"):
+                raise ValueError("缺少三层结构化内容，无法确认入库")
+            errors = schemas.validate_three_layer(mat["three_layer_draft"])
+            if errors:
+                raise ValueError("三层结构校验未通过，请先修订：" + "；".join(errors[:3]))
+            c.execute(
+                """
+                UPDATE materials
+                   SET status = 'confirmed', confirmed_by = %s, confirmed_at = clock_timestamp(),
+                       revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE material_id = %s
+                """,
+                (current_actor(), material_id),
+            )
+        return redirect(f"/sources/{material_id}?msg=confirmed", code=303)
 
     @app.post("/sources/<material_id>/retry")
     def source_retry(material_id: str):
@@ -536,6 +546,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             title=f"{task['task_id']} · {task['title']}",
             task=task,
             run=run,
+            msg=request.args.get("msg", "").strip(),
         )
 
     @app.post("/tasks/<task_id>/title")
@@ -565,50 +576,37 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         return redirect(f"/tasks/{task_id}", code=303)
 
-    @app.post("/tasks/<task_id>/edit")
-    def task_edit(task_id: str):
-        c = conn()
-        task = db.get_rd_task(c, task_id)
-        if task["plan_status"] not in ("waiting_human", "failed"):
-            raise ValueError("仅待人工核对或待修订状态允许直接编辑实验方案")
-        edit_mode = request.form.get("edit_mode", "").strip()
+    def _parse_plan_edit_form(task: dict, form) -> tuple[str, dict]:
+        edit_mode = form.get("edit_mode", "").strip()
         if edit_mode == "structured":
             if not isinstance(task.get("plan_draft"), dict):
                 raise ValueError("缺少实验方案草稿，无法执行结构化直编")
             edited = copy.deepcopy(task["plan_draft"])
-            edited["hypothesis"] = request.form.get(
-                "hypothesis", edited.get("hypothesis", "")
-            ).strip()
-            edited["test_protocol"] = request.form.get(
+            edited["hypothesis"] = form.get("hypothesis", edited.get("hypothesis", "")).strip()
+            edited["test_protocol"] = form.get(
                 "test_protocol", edited.get("test_protocol", "")
             ).strip()
-            edited["risk_boundaries"] = request.form.get(
+            edited["risk_boundaries"] = form.get(
                 "risk_boundaries", edited.get("risk_boundaries", "")
             ).strip()
             for i, row in enumerate(edited.get("experimental_matrix", [])):
-                row["sample_name"] = request.form.get(
+                row["sample_name"] = form.get(
                     f"matrix_{i}_sample_name", row.get("sample_name", "")
                 ).strip()
-                row["role"] = request.form.get(f"matrix_{i}_role", row.get("role", "")).strip()
-                row["formulation_or_process"] = request.form.get(
+                row["role"] = form.get(f"matrix_{i}_role", row.get("role", "")).strip()
+                row["formulation_or_process"] = form.get(
                     f"matrix_{i}_formulation_or_process", row.get("formulation_or_process", "")
                 ).strip()
-                row["expected_effect"] = request.form.get(
+                row["expected_effect"] = form.get(
                     f"matrix_{i}_expected_effect", row.get("expected_effect", "")
                 ).strip()
             for i, crit in enumerate(edited.get("success_criteria", [])):
-                crit["metric"] = request.form.get(
-                    f"crit_{i}_metric", crit.get("metric", "")
-                ).strip()
-                crit["target"] = request.form.get(
-                    f"crit_{i}_target", crit.get("target", "")
-                ).strip()
-                crit["unit"] = request.form.get(f"crit_{i}_unit", crit.get("unit", "")).strip()
-                crit["method"] = request.form.get(
-                    f"crit_{i}_method", crit.get("method", "")
-                ).strip()
+                crit["metric"] = form.get(f"crit_{i}_metric", crit.get("metric", "")).strip()
+                crit["target"] = form.get(f"crit_{i}_target", crit.get("target", "")).strip()
+                crit["unit"] = form.get(f"crit_{i}_unit", crit.get("unit", "")).strip()
+                crit["method"] = form.get(f"crit_{i}_method", crit.get("method", "")).strip()
         else:
-            raw_json = request.form.get("plan_json", "").strip()
+            raw_json = form.get("plan_json", "").strip()
             try:
                 edited = json.loads(raw_json)
             except json.JSONDecodeError as exc:
@@ -616,7 +614,16 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         errors = schemas.validate_rd_plan(edited)
         if errors:
             raise ValueError("方案结构校验失败：" + "；".join(errors[:3]))
-        new_title = edited["generated_title"].strip()
+        new_title = edited["generated_title"].strip() or task["title"]
+        return new_title, edited
+
+    @app.post("/tasks/<task_id>/edit")
+    def task_edit(task_id: str):
+        c = conn()
+        task = db.get_rd_task(c, task_id)
+        if task["plan_status"] not in ("waiting_human", "failed"):
+            raise ValueError("仅待人工核对或待修订状态允许直接编辑实验方案")
+        new_title, edited = _parse_plan_edit_form(task, request.form)
         c.execute(
             """
             UPDATE rd_tasks
@@ -625,7 +632,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                    revision = revision + 1, updated_at = clock_timestamp()
              WHERE task_id = %s
             """,
-            (new_title or task["title"], Jsonb(edited), task_id),
+            (new_title, Jsonb(edited), task_id),
         )
         return redirect(f"/tasks/{task_id}", code=303)
 
@@ -633,19 +640,39 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def task_lock(task_id: str):
         c = conn()
         task = db.get_rd_task(c, task_id)
-        if task["plan_status"] != "waiting_human":
-            raise ValueError("仅待人工核对状态允许确认并锁定方案")
-        if not task.get("plan_draft"):
-            raise ValueError("缺少实验方案，无法锁定")
-        c.execute(
-            """
-            UPDATE rd_tasks
-               SET plan_status = 'locked', revision = revision + 1, updated_at = clock_timestamp()
-             WHERE task_id = %s
-            """,
-            (task_id,),
+        if task["plan_status"] not in ("waiting_human", "failed"):
+            raise ValueError("仅待人工核对或待修订状态允许确认并锁定方案")
+        has_inline_edit = (
+            request.form.get("edit_mode", "").strip() == "structured" or "plan_json" in request.form
         )
-        return redirect(f"/tasks/{task_id}", code=303)
+        if has_inline_edit:
+            new_title, edited = _parse_plan_edit_form(task, request.form)
+            c.execute(
+                """
+                UPDATE rd_tasks
+                   SET title = CASE WHEN title_customized THEN title ELSE %s END,
+                       plan_draft = %s, plan_status = 'locked', error_message = '',
+                       revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE task_id = %s
+                """,
+                (new_title, Jsonb(edited), task_id),
+            )
+        else:
+            if not task.get("plan_draft"):
+                raise ValueError("缺少实验方案，无法锁定")
+            errors = schemas.validate_rd_plan(task["plan_draft"])
+            if errors:
+                raise ValueError("方案结构校验失败：" + "；".join(errors[:3]))
+            c.execute(
+                """
+                UPDATE rd_tasks
+                   SET plan_status = 'locked', error_message = '',
+                       revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE task_id = %s
+                """,
+                (task_id,),
+            )
+        return redirect(f"/tasks/{task_id}?msg=locked", code=303)
 
     @app.post("/tasks/<task_id>/feedback")
     def task_feedback(task_id: str):

@@ -105,12 +105,16 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             page.wait_for_selector("text=待人工核对/修订", timeout=15000)
 
             assert page.locator('textarea[name="draft_json"]').count() == 0
+            page.get_by_role("tab", name="✦ 让 Agent 按意见重抽").click()
+            assert page.locator("#src-hitl-revise").is_visible()
+            page.get_by_role("tab", name="✎ 直接修改内容").click()
+            assert page.locator("#src-hitl-direct").is_visible()
             page.fill('textarea[name="meas_0_value_text"]', "4.6")
-            page.get_by_role("button", name="校验并保存人工修改").click()
-            page.wait_for_load_state("networkidle")
-            assert page.input_value('textarea[name="meas_0_value_text"]') == "4.6"
-            page.get_by_role("button", name="确认入库（同步至科学库）").click()
+            page.locator("#src-hitl-direct-form").get_by_role(
+                "button", name="确认入库（同步至科学库）"
+            ).click()
             page.wait_for_selector("text=已确认入库", timeout=10000)
+            assert "素材修改已保存并确认入库" in page.content()
 
             # 3. Library dual-view projection & no record_type select
             page.goto(f"{live_server}/library?view=measurements", wait_until="networkidle")
@@ -134,18 +138,17 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             assert page.locator('textarea[name="plan_json"]').count() == 0
             assert page.locator("#task-hitl-direct").is_visible()
             assert page.locator("#task-hitl-revise").is_hidden()
-            page.get_by_role("tab", name="HITL 模式 · 输入意见让 Agent 修订方案").click()
+            page.get_by_role("tab", name="✦ 让 Agent 按意见重写").click()
             assert page.locator("#task-hitl-revise").is_visible()
             assert page.locator("#task-hitl-direct").is_hidden()
-            page.get_by_role("tab", name="HITL 模式 · 人工直接编辑实验方案").click()
+            page.get_by_role("tab", name="✎ 直接修改方案").click()
             assert page.locator("#task-hitl-direct").is_visible()
 
             page.fill('textarea[name="hypothesis"]', "Browser E2E 人工修正假设")
-            page.get_by_role("button", name="校验并保存方案修改").click()
-            page.wait_for_selector("text=Browser E2E 人工修正假设", timeout=10000)
-
-            page.get_by_role("button", name="确认并锁定实验方案").click()
+            page.locator('button[form="task-plan-direct-form"]').click()
             page.wait_for_selector("text=方案已锁定", timeout=10000)
+            assert "Browser E2E 人工修正假设" in page.content()
+            assert "实验方案已保存并锁定" in page.content()
 
             page.fill('textarea[name="notes"]', "Exp-5 实测 150°C 热收缩率 2.4%")
             page.get_by_role("button", name="提交回流并由 Agent 生成新实验素材").click()
@@ -169,12 +172,18 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             assert "sk-e****ummy" in page.content()
 
             page.set_viewport_size({"width": 390, "height": 844})
-            for tab in ("agents", "domains", "runtime"):
-                page.goto(f"{live_server}/settings?tab={tab}", wait_until="networkidle")
+            for route in (
+                "/settings?tab=agents",
+                "/settings?tab=domains",
+                "/settings?tab=runtime",
+                "/sources",
+                "/tasks/MB-RD-0002",
+            ):
+                page.goto(f"{live_server}{route}", wait_until="networkidle")
                 overflow_ok = page.evaluate(
                     "document.documentElement.scrollWidth <= window.innerWidth"
                 )
-                assert overflow_ok, f"Horizontal overflow on /settings?tab={tab}"
+                assert overflow_ok, f"Horizontal overflow on {route}"
         finally:
             browser.close()
 

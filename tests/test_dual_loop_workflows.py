@@ -557,15 +557,33 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     )
     assert res_tbad.status_code == 400
 
-    # Lock task -> subsequent edit / revise / lock / retry must all be rejected (400)
+    # Invalid inline lock: empty hypothesis -> 400 and stays waiting_human
+    res_bad_lock = client.post(
+        f"/tasks/{task['task_id']}/lock",
+        data={
+            "_csrf": _csrf(t_body),
+            "edit_mode": "structured",
+            "hypothesis": "",
+        },
+    )
+    assert res_bad_lock.status_code == 400
+
+    # Unified atomic edit + lock in one POST -> saves new hypothesis & transitions to locked
     res_lock = client.post(
         f"/tasks/{task['task_id']}/lock",
-        data={"_csrf": _csrf(t_body)},
+        data={
+            "_csrf": _csrf(t_body),
+            "edit_mode": "structured",
+            "hypothesis": "一步保存并锁定的新假设",
+            "crit_0_target": "<2.2",
+        },
         follow_redirects=True,
     )
     assert res_lock.status_code == 200
     locked_body = res_lock.get_data(as_text=True)
     assert "方案已锁定" in locked_body
+    assert "一步保存并锁定的新假设" in locked_body
+    assert "实验方案已保存并锁定" in locked_body
 
     for endpoint, extra in (
         ("edit", {"edit_mode": "structured", "hypothesis": "篡改锁定假设"}),
