@@ -90,7 +90,7 @@ a:hover { text-decoration: underline; }
   background: #22c55e; box-shadow: 0 0 6px #22c55e; display: inline-block;
 }
 
-.container { max-width: 1280px; margin: 22px auto; padding: 0 16px 48px; }
+.container { max-width: 1360px; margin: 22px auto; padding: 0 16px 48px; }
 .panel {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -100,8 +100,10 @@ a:hover { text-decoration: underline; }
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
-.split-view { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.9fr); gap: 16px; align-items: start; }
-@media (max-width: 960px) { .split-view { grid-template-columns: 1fr; } }
+.split-view { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(300px, 0.85fr); gap: 16px; align-items: start; }
+.split-view-text { grid-template-columns: minmax(0, 1.65fr) minmax(260px, 0.65fr); }
+.split-view > * { min-width: 0; }
+@media (max-width: 960px) { .split-view, .split-view-text { grid-template-columns: minmax(0, 1fr); } }
 
 .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; }
 .card {
@@ -130,6 +132,7 @@ h3 { font-size: 15px; }
   font-weight: 600;
   background: #edf1f7;
   color: var(--text);
+  white-space: nowrap;
 }
 .badge-id {
   font-family: var(--mono);
@@ -228,8 +231,15 @@ textarea.code { font-family: var(--mono); font-size: 12px; min-height: 260px; }
 
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { border-bottom: 1px solid var(--border); padding: 9px 10px; text-align: left; vertical-align: top; }
-th { background: var(--surface-sub); font-weight: 600; color: var(--muted); }
-.table-wrap { overflow-x: auto; }
+th { background: var(--surface-sub); font-weight: 600; color: var(--muted); white-space: nowrap; }
+.table-wrap { overflow-x: auto; max-width: 100%; }
+.task-goal-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.5;
+}
 .val-num { font-family: var(--mono); font-weight: 700; color: var(--text); }
 .delta-tag { font-size: 12px; color: var(--cyan); font-weight: 600; }
 
@@ -480,7 +490,7 @@ textarea.sub-prompt-editor {
 }
 
 @media (max-width: 1024px) {
-  .settings-layout, .agent-workbench { grid-template-columns: 1fr; }
+  .settings-layout, .agent-workbench { grid-template-columns: minmax(0, 1fr); }
   .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }
 }
 @media (max-width: 720px) {

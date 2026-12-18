@@ -10,7 +10,7 @@ from . import db
 def seed_demo(conn, actor: str = "researcher") -> None:
     """Ensure 1 waiting_human rubber experiment record and 1 MB-RD-XXXX waiting_human task exist."""
     demo_rubber = {
-        "title": "药用氯化丁基橡胶瓶塞硅化工艺优化实验记录（待人工核对）",
+        "title": "药用氯化丁基橡胶瓶塞硅化工艺优化实验记录",
         "abstract_zh": "对比 1.5% 与 3.0% 硅油喷涂浓度对 20-G 针头穿刺落屑发生率与平均颗粒宽度的影响。",
         "study_units": [
             {
@@ -77,13 +77,13 @@ def seed_demo(conn, actor: str = "researcher") -> None:
         "closure_errors": [],
         "precision_rate": 0.94,
         "recall_rate": 0.65,
-        "summary": "落屑率数值准确，但遗漏了原文中“平均颗粒宽度 38 um”的定量实测，建议通过 HITL 补充后确认入库。",
+        "summary": "落屑率数值准确，但遗漏了原文中“平均颗粒宽度 38 μm”的定量实测，建议直接修改补充后确认入库。",
         "flagged_items": [
             {
                 "target_id": "f1",
-                "issue": "评价仍为 unassessed，请确认是否升级为 supported_limited",
+                "issue": "评价仍为「未评价」，请确认是否调整为「有条件/有限支持」",
                 "page": 1,
-                "suggested_fix": "核对实验台账后在 HITL 面板修订或直接确认",
+                "suggested_fix": "核对实验台账后在下方修改或直接确认入库",
             }
         ],
         "missed_candidates": [

@@ -10,6 +10,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +23,9 @@ from .schemas import (
     RD_FEEDBACK_EVAL_SCHEMA,
     RD_PLAN_SCHEMA,
     THREE_LAYER_SCHEMA,
+    humanize_conditions,
+    humanize_metric,
+    humanize_role,
     validate_audit_report,
     validate_rd_feedback_eval,
     validate_rd_plan,
@@ -79,8 +83,8 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "目标领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
             "素材类型：{material_type}。\n"
             "请抽取正交三层架构信息并严格满足 JSON Schema：\n"
-            "1. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition）。\n"
-            "2. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id。\n"
+            "1. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition；其中 role 请用中文如 对照组/实验组/参比组）。\n"
+            "2. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id；其中 metric 与 conditions 必须使用自然中文表述（如 `热收缩率`、`150 °C 保温 30 min`），严禁输出英文 snake_case 或 `key=value` 串。\n"
             "3. L2 `findings`：科学结论与判断，绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
             "4. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role）。\n"
             "严禁产生孤立 L2 记录或悬空 locator_id。"
@@ -100,10 +104,12 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）材料研发方案设计专家。目标领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
-            "请读取 `source/fulltext.md`（研发目标）以及 `source/domain_materials.json`（同领域已确认的三层结构化素材）。\n"
+            "请按两级渐进方式查阅同领域已确认知识：\n"
+            "1. 先读取 `source/fulltext.md`（研发目标）与 `source/science_library_index.md`（科学库跨素材实测数据与科学结论全景索引，可用 `Grep` 按指标/填料/体系检索）；\n"
+            "2. 对高度相关的素材，按需读取 `source/materials/<material_id>.json`（素材库完整档案），核查样品详细配方比例、测试条件、限定/反驳结论与 L3 原文引文。\n"
             "完成以下输出：\n"
-            "1. 根据研发目标自动提炼一个简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
-            "2. 提出明确科学/工程假设 `hypothesis`，并在 `evidence_citations` 中准确引用 `material_id` 与 `item_id`（measurement_id 或 finding_id）；\n"
+            "1. 根据研发目标自动提炼简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
+            "2. 提出明确科学/工程假设 `hypothesis`，并在 `evidence_citations` 中准确引用 `material_id` 与 `item_id`（measurement_id 或 finding_id），严禁把文献特定条件下的数值直接外推为不同工况的预测值；\n"
             "3. 在 `experimental_matrix` 给出对照与候选样品配方/工艺矩阵；\n"
             "4. 明确 `test_protocol`、`success_criteria`（指标、目标值、单位、测试方法）与 `risk_boundaries`。"
         ),
@@ -714,8 +720,21 @@ def run_rd_plan_pipeline(
     ]
 
     def _setup(work_dir: Path) -> None:
+        metric_counts: Counter[str] = Counter()
+        for item in knowledge_pack:
+            tl = item.get("three_layer") or {}
+            for m in tl.get("measurements") or []:
+                m_name = humanize_metric(str(m.get("metric", "")).strip())
+                if m_name:
+                    metric_counts[m_name] += 1
+
         index_lines = [
-            f"# 领域「{domain_info['name']}」已确认三层素材索引（共 {len(knowledge_pack)} 篇）",
+            f"# 领域「{domain_info['name']}」科学库全景索引（共 {len(knowledge_pack)} 份已确认素材）",
+            "",
+            "## 高频定量指标分布",
+            ", ".join(f"{name} ({cnt})" for name, cnt in metric_counts.most_common(12)) or "暂无",
+            "",
+            "## 分素材研究问题、定量实测与科学结论",
             "",
         ]
         extra: dict[str, object] = {"domain_materials.json": knowledge_pack}
@@ -725,14 +744,45 @@ def run_rd_plan_pipeline(
             tl = item.get("three_layer") or {}
             units = tl.get("study_units") or []
             meas = tl.get("measurements") or []
-            index_lines.append(
-                f"- `{mid}`（{item['material_type']}）：{item['title']} — {len(units)} 研究单元 / {len(meas)} 定量实测"
-            )
-            for m in meas[:6]:
+            findings = tl.get("findings") or []
+            sample_map = {
+                s.get("sample_id", ""): f"{s.get('name', '')} ({humanize_role(s.get('role', ''))})"
+                for u in units
+                for s in (u.get("samples") or [])
+                if s.get("sample_id")
+            }
+            index_lines.append(f"### [{mid}] {item['title']}（{item['material_type']}）")
+            if tl.get("abstract_zh"):
+                index_lines.append(f"- 摘要：{tl['abstract_zh']}")
+            for u in units:
+                index_lines.append(f"- 研究问题 ({u.get('unit_id', '')})：{u.get('question', '')}")
+                if u.get("summary"):
+                    index_lines.append(f"  - 结论归纳：{u['summary']}")
+                if u.get("limit_text"):
+                    index_lines.append(f"  - 适用边界：{u['limit_text']}")
+            if meas:
                 index_lines.append(
-                    f"  - [{m.get('measurement_id', '')}] {m.get('metric', '')}: {m.get('value_text', '')} {m.get('unit', '')} ({m.get('conditions', '')})"
+                    f"- 定量实测（共 {len(meas)} 条，完整明细见 `source/materials/{mid}.json`）："
                 )
-        extra["domain_index.md"] = "\n".join(index_lines)
+                for m in meas[:10]:
+                    m_name = humanize_metric(str(m.get("metric", "")))
+                    cond_str = humanize_conditions(str(m.get("conditions", "")))
+                    sname = sample_map.get(m.get("sample_id", ""), m.get("sample_id", ""))
+                    delta = f"，{m['baseline_delta']}" if m.get("baseline_delta") else ""
+                    index_lines.append(
+                        f"  - [{m.get('measurement_id', '')}] {m_name}: {m.get('value_text', '')} {m.get('unit', '')}{delta} | 样品：{sname} | 条件：{cond_str}"
+                    )
+            if findings:
+                index_lines.append(f"- 科学结论（共 {len(findings)} 条）：")
+                for f in findings:
+                    cond_str = f"（条件：{f['conditions']}）" if f.get("conditions") else ""
+                    index_lines.append(
+                        f"  - [{f.get('finding_id', '')}] ({f.get('relation_to_l1', '')}/{f.get('assessment', '')}) {f.get('statement', '')}{cond_str}"
+                    )
+            index_lines.append("")
+        science_md = "\n".join(index_lines)
+        extra["science_library_index.md"] = science_md
+        extra["domain_index.md"] = science_md
         if instruction and task.get("plan_draft"):
             extra["current_plan.json"] = task["plan_draft"]
         build_readonly_sandbox(

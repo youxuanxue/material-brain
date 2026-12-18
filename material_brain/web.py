@@ -33,7 +33,7 @@ STATUS_LABELS = {
     "confirmed": "已确认入库",
     "locked": "方案已锁定",
     "failed": "处理失败",
-    "deleted": "已移入回收站",
+    "deleted": "已删除",
 }
 
 SOURCE_LABELS = {
@@ -253,6 +253,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         domain_filter = request.args.get("domain", "").strip()
         type_filter = request.args.get("type", "").strip()
         status_filter = request.args.get("status", "").strip()
+        q = request.args.get("q", "").strip()
         open_new = request.args.get("new", "").strip() == "1"
         return render_page(
             "sources.html",
@@ -260,13 +261,19 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             title="素材库",
             domains=db.list_domains(c),
             materials=db.list_materials(
-                c, domain_code=domain_filter, material_type=type_filter, status=status_filter
+                c,
+                domain_code=domain_filter,
+                material_type=type_filter,
+                status=status_filter,
+                query=q,
             ),
             domain_filter=domain_filter,
             type_filter=type_filter,
             status_filter=status_filter,
+            q=q,
             open_new=open_new,
             msg=request.args.get("msg", "").strip(),
+            deleted_id=request.args.get("deleted_id", "").strip(),
         )
 
     @app.get("/sources/<material_id>")
@@ -489,7 +496,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     @app.post("/sources/<material_id>/delete")
     def source_delete(material_id: str):
         db.soft_delete_material(conn(), material_id, actor=current_actor())
-        return redirect("/sources?msg=deleted", code=303)
+        return redirect(f"/sources?msg=deleted&deleted_id={material_id}", code=303)
 
     @app.post("/sources/<material_id>/restore")
     def source_restore(material_id: str):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 ASSESSMENT_VALUES = (
     "supported",
     "supported_limited",
@@ -480,3 +482,125 @@ def validate_rd_feedback_eval(doc: object) -> list[str]:
             errors.append(f"缺少 {key}")
     errors.extend(validate_three_layer(doc.get("new_material")))
     return errors
+
+
+METRIC_ZH_MAP = {
+    "thermal_shrinkage": "热收缩率",
+    "ionic_conductivity": "离子电导率",
+    "capacity_retention": "容量保持率",
+    "capacity_retention_lower_bound": "容量保持率下限",
+    "electrolyte_uptake": "吸液率",
+    "mole_percent_uptake": "摩尔吸液率",
+    "compression_set": "压缩永久变形",
+    "swelling_ratio": "溶胀率",
+    "crosslink_density": "交联密度",
+    "elongation_at_break": "断裂伸长率",
+    "tensile_strength": "拉伸强度",
+    "maximum_torque": "最大转矩",
+    "delta_torque": "转矩差值",
+    "optimal_cure_time": "正硫化时间",
+    "eucar_level": "EUCAR 溶胀等级",
+    "coring_incidence": "落屑发生率",
+    "particle_width": "平均颗粒宽度",
+    "storage_modulus": "储能模量",
+    "modulus": "模量",
+    "resilience": "回弹性",
+    "average_cell_size": "平均泡孔尺寸",
+    "capacity": "比容量",
+    "discharge_capacity": "放电比容量",
+    "rate_capacity_ratio": "倍率容量保持率",
+    "rate_capacity_relative_to_0_2C": "相对 0.2C 倍率容量",
+    "gurley_number": "透气度 (Gurley)",
+    "lithium_transference_number": "锂离子迁移数",
+    "melting_temperature": "熔融温度",
+    "onset_temperature": "起始分解温度",
+    "nonlinearity_threshold_strain_amplitude": "非线性阈值应变幅值",
+    "oxygen_permeability": "氧气透过率",
+    "self-extinguishing_time": "自熄时间",
+    "thermal_puncture_strength": "热穿刺强度",
+    "thermal_retention": "热稳定保持率",
+    "total_ionic_conductance": "总离子电导",
+}
+
+ROLE_ZH_MAP = {
+    "control": "对照组",
+    "treatment": "实验组",
+    "reference": "参比组",
+    "blank": "空白组",
+}
+
+_SOLVENT_ZH_MAP = {
+    "toluene": "甲苯",
+    "cyclohexane": "环己烷",
+    "heptane": "正庚烷",
+    "water": "去离子水",
+    "ethanol": "乙醇",
+}
+
+
+def humanize_metric(text: str) -> str:
+    cleaned = (text or "").strip()
+    return METRIC_ZH_MAP.get(cleaned, cleaned)
+
+
+def humanize_role(text: str) -> str:
+    cleaned = (text or "").strip()
+    return ROLE_ZH_MAP.get(cleaned.lower(), cleaned)
+
+
+def humanize_conditions(text: str) -> str:
+    cleaned = (text or "").strip()
+    if not cleaned or "=" not in cleaned:
+        return cleaned
+    # Split on ", " only when followed by key=
+    parts = [p.strip() for p in re.split(r",\s*(?=[A-Za-z_][A-Za-z0-9_]*=)", cleaned) if p.strip()]
+    kv: dict[str, str] = {}
+    extras: list[str] = []
+    for part in parts:
+        if "=" not in part:
+            extras.append(part)
+            continue
+        k, v = part.split("=", 1)
+        kv[k.strip()] = v.strip()
+
+    out: list[str] = []
+    if "temperature" in kv:
+        unit = kv.pop("temperature_unit", "")
+        unit_sym = "°C" if unit in ("degC", "C", "℃", "") else unit
+        out.append(f"{kv.pop('temperature')} {unit_sym}".strip())
+    else:
+        kv.pop("temperature_unit", None)
+
+    if "duration" in kv:
+        out.append(kv.pop("duration"))
+    if "solvent" in kv:
+        sol = kv.pop("solvent")
+        out.append(_SOLVENT_ZH_MAP.get(sol.lower(), sol))
+    if "atmosphere" in kv:
+        out.append(f"{kv.pop('atmosphere')} 气氛")
+    if "charge_rate" in kv or "discharge_rate" in kv:
+        cr = kv.pop("charge_rate", "")
+        dr = kv.pop("discharge_rate", "")
+        if cr and dr and cr == dr:
+            out.append(f"{cr} 充放")
+        elif cr and dr:
+            out.append(f"{cr} 充电 / {dr} 放电")
+        elif cr:
+            out.append(f"{cr} 充电")
+        elif dr:
+            out.append(f"{dr} 放电")
+    if "cycle_number" in kv:
+        out.append(f"{kv.pop('cycle_number')} 次循环")
+    if "voltage_range" in kv:
+        vr = kv.pop("voltage_range").strip("[]").replace(",", "–").replace(" ", "")
+        out.append(f"{vr} V")
+    if "electrolyte" in kv:
+        out.append(f"电解液：{kv.pop('electrolyte')}")
+    for key in ("regime", "state", "description"):
+        if key in kv and kv[key]:
+            out.append(kv.pop(key))
+    for k, v in kv.items():
+        if v:
+            out.append(f"{k}: {v}")
+    out.extend(extras)
+    return " · ".join(out) if out else cleaned

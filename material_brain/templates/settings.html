@@ -249,12 +249,12 @@
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>领域名称</th><th>简介</th><th>关注重点</th><th>操作</th></tr>
+            <tr><th style="white-space:nowrap;min-width:110px;">领域名称</th><th>简介</th><th>关注重点</th><th style="width:120px;">操作</th></tr>
           </thead>
           <tbody>
             {% for d in domains %}
             <tr>
-              <td><strong>{{ d.name }}</strong></td>
+              <td style="white-space:nowrap;"><strong>{{ d.name }}</strong></td>
               <td>{{ d.description or '-' }}</td>
               <td class="meta">{{ d.focus_hints or '-' }}</td>
               <td>

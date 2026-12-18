@@ -78,7 +78,7 @@
         <td>
           <strong>{{ row.sample_name }}</strong>
           {% if row.sample_role %}<span class="badge">{{ row.sample_role }}</span>{% endif %}
-          {% if row.sample_composition %}<br><span class="meta">{{ row.sample_composition }}</span>{% endif %}
+          {% if row.sample_composition and row.sample_composition != row.sample_name and row.sample_composition not in row.sample_name %}<br><span class="meta">{{ row.sample_composition }}</span>{% endif %}
         </td>
         <td>{{ row.conditions or '-' }}</td>
         <td>

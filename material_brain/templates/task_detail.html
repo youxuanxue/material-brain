@@ -220,7 +220,7 @@
   <form method="post" action="/tasks/{{ task.task_id }}/feedback" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
     <label>实测数据与实验观察记录
-      <textarea name="notes" placeholder="例如：PI-Mod-10 实测 150°C/30min 热收缩率 2.4%，25°C 离子电导率 0.89 mS/cm；Ctrl-PVDF 热收缩率 9.1%。">{{ (task.feedback_input or {}).get('notes', '') }}</textarea>
+      <textarea name="notes" placeholder="{{ '例如：实验组实测拉伸断裂伸长率 310%、48 h 压缩恢复率 92.5%，对照组压缩恢复率 84.0%。' if task.domain_code == 'medical-rubber' else '例如：实验组 150°C/30min 热收缩率 2.4%，25°C 离子电导率 0.89 mS/cm；对照组热收缩率 9.1%。' }}">{{ (task.feedback_input or {}).get('notes', '') }}</textarea>
     </label>
     <label>上传原始实验记录文件（可选，支持 PDF、Word、Excel、CSV、TXT 等）<input type="file" name="attachment" accept=".pdf,.docx,.xlsx,.txt,.md,.markdown,.csv"></label>
     <button class="btn">提交实验结果并生成分析报告</button>

@@ -23,6 +23,7 @@ from .agent import (
     DEFAULT_TIMEOUT_SECONDS,
     validate_agent_tools,
 )
+from .schemas import humanize_conditions, humanize_metric, humanize_role
 
 
 def connect():
@@ -189,7 +190,9 @@ def init_schema(conn) -> None:
                 agent_key, system_prompt, prompt_template, allowed_tools, effort
             )
             VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT (agent_key) DO NOTHING
+            ON CONFLICT (agent_key) DO UPDATE
+               SET prompt_template = EXCLUDED.prompt_template
+             WHERE agent_profiles.is_customized = false
             """,
             (
                 key,
@@ -650,7 +653,7 @@ def get_material(conn, material_id: str) -> dict:
 
 
 def list_materials(
-    conn, *, domain_code: str = "", material_type: str = "", status: str = ""
+    conn, *, domain_code: str = "", material_type: str = "", status: str = "", query: str = ""
 ) -> list[dict]:
     clauses = ["1=1"]
     params: list[object] = []
@@ -665,6 +668,13 @@ def list_materials(
         params.append(status)
     else:
         clauses.append("m.status <> 'deleted'")
+    q = query.strip()
+    if q:
+        like = f"%{q}%"
+        clauses.append(
+            "(m.title ILIKE %s OR m.file_name ILIKE %s OR m.parsed_markdown ILIKE %s OR COALESCE(m.three_layer_draft->>'abstract_zh', '') ILIKE %s)"
+        )
+        params.extend([like, like, like, like])
     sql = f"""
         SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
                m.origin_kind, m.origin_task_id, m.title, m.file_name, m.source_uri,
@@ -814,13 +824,15 @@ def project_library_views(
             if not isinstance(m, dict):
                 continue
             total_measurements += 1
-            metric_name = str(m.get("metric", "")).strip()
+            metric_name = humanize_metric(str(m.get("metric", "")).strip())
             if metric_name:
                 metric_counts[metric_name] += 1
-            if metric and metric_name != metric:
+            if metric and metric_name != humanize_metric(metric):
                 continue
             unit = units.get(m.get("unit_id"), {})
             sample = samples.get(m.get("sample_id"), {})
+            cond_text = humanize_conditions(str(m.get("conditions", "")))
+            role_text = humanize_role(str(sample.get("role", "")))
             if q:
                 haystack = " ".join(
                     [
@@ -828,7 +840,7 @@ def project_library_views(
                         metric_name,
                         str(m.get("value_text", "")),
                         str(m.get("unit", "")),
-                        str(m.get("conditions", "")),
+                        cond_text,
                         str(m.get("baseline_delta", "")),
                         str(sample.get("name", "")),
                         str(sample.get("composition", "")),
@@ -849,14 +861,14 @@ def project_library_views(
                     "domain_name": row["domain_name"],
                     "unit_question": unit.get("question", ""),
                     "sample_name": sample.get("name", m.get("sample_id", "")),
-                    "sample_role": sample.get("role", ""),
+                    "sample_role": role_text,
                     "sample_composition": sample.get("composition", ""),
                     "measurement_id": m.get("measurement_id", ""),
                     "metric": metric_name,
                     "value_text": m.get("value_text", ""),
                     "unit": m.get("unit", ""),
                     "baseline_delta": m.get("baseline_delta", ""),
-                    "conditions": m.get("conditions", ""),
+                    "conditions": cond_text,
                     "pages": pages,
                 }
             )
@@ -983,7 +995,7 @@ def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
     if domain_code:
         return conn.execute(
             """
-            SELECT t.*, d.name AS domain_name, m.status AS produced_material_status
+            SELECT t.*, d.name AS domain_name, m.title AS produced_material_title, m.status AS produced_material_status
               FROM rd_tasks t
               JOIN domains d ON d.domain_code = t.domain_code
               LEFT JOIN materials m ON m.material_id = t.produced_material_id
@@ -994,7 +1006,7 @@ def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
         ).fetchall()
     return conn.execute(
         """
-        SELECT t.*, d.name AS domain_name, m.status AS produced_material_status
+        SELECT t.*, d.name AS domain_name, m.title AS produced_material_title, m.status AS produced_material_status
           FROM rd_tasks t
           JOIN domains d ON d.domain_code = t.domain_code
           LEFT JOIN materials m ON m.material_id = t.produced_material_id

@@ -39,7 +39,7 @@
         <span class="badge badge-{{ t.plan_status }}">{{ status_labels.get(t.plan_status, t.plan_status) }}</span>
       </div>
       <h3><a href="/tasks/{{ t.task_id }}">{{ t.title }}</a></h3>
-      <p class="meta" style="margin:0;">{{ t.goal_input }}</p>
+      <p class="meta task-goal-preview" style="margin:0;">{{ t.goal_input }}</p>
       {% if t.produced_material_id %}
       <div class="meta">已生成实验记录：<a href="/sources/{{ t.produced_material_id }}">{{ t.produced_material_title or t.produced_material_id }}</a>（{{ status_labels.get(t.produced_material_status, t.produced_material_status) }}）</div>
       {% endif %}

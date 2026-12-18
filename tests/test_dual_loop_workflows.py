@@ -709,7 +709,7 @@ def test_material_soft_delete_and_restore_lifecycle(temp_pg):
 
     # Negative: deleted material cannot be edited or retried until restored
     del_detail = client.get(f"/sources/{conf_mat['material_id']}").get_data(as_text=True)
-    assert "该素材已移入回收站" in del_detail
+    assert "该素材已删除" in del_detail
     assert (
         client.post(
             f"/sources/{conf_mat['material_id']}/retry", data={"_csrf": _csrf(del_detail)}

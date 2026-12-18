@@ -162,7 +162,7 @@ def import_legacy_papers(legacy_dsn: str, target_conn, *, actor: str = "research
                         {
                             "sample_id": sid,
                             "name": name,
-                            "role": str(samp.get("role") or ""),
+                            "role": schemas.humanize_role(str(samp.get("role") or "")),
                             "composition": str(samp.get("details") or code),
                         }
                     )
@@ -261,7 +261,7 @@ def import_legacy_papers(legacy_dsn: str, target_conn, *, actor: str = "research
                     mid = f"m-{len(measurements) + 1}"
                     meas_id = str(meas.get("measure_id") or "")
                     prop = str(meas.get("property") or "测量指标")
-                    metric_zh = METRIC_LABELS_ZH.get(prop, prop)
+                    metric_zh = schemas.humanize_metric(prop)
                     val = meas.get("value")
                     val_text = (
                         str(val) if val is not None else str(meas.get("value_text") or "未报告")
@@ -271,7 +271,7 @@ def import_legacy_papers(legacy_dsn: str, target_conn, *, actor: str = "research
                         unit_str = "%"
                     elif unit_str == "unreported":
                         unit_str = ""
-                    conds = _cond_text(meas.get("test_conditions"))
+                    conds = schemas.humanize_conditions(_cond_text(meas.get("test_conditions")))
                     delta = deltas.get((uid, prop, mat_code), "")
 
                     lids: list[str] = []

@@ -1,7 +1,15 @@
 {% extends "shell.html" %}
 {% block content %}
 {% if msg == 'deleted' %}
-<div class="alert alert-ok">素材已移入回收站，不再参与科学库汇总与研发方案参考（可在下方状态筛选中选择「回收站（已删除）」随时恢复）。</div>
+<div class="alert alert-ok row-actions" style="justify-content:space-between;">
+  <span>素材已删除，不再参与科学库汇总与研发方案参考（可在状态筛选中选择「已删除」找回）。</span>
+  {% if deleted_id %}
+  <form method="post" action="/sources/{{ deleted_id }}/restore" style="margin:0;">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button class="btn btn-secondary btn-sm">撤销删除</button>
+  </form>
+  {% endif %}
+</div>
 {% endif %}
 
 <div class="panel">
@@ -38,9 +46,10 @@
       <option value="confirmed" {% if status_filter == 'confirmed' %}selected{% endif %}>已确认入库</option>
       <option value="running" {% if status_filter == 'running' %}selected{% endif %}>正在处理中</option>
       <option value="failed" {% if status_filter == 'failed' %}selected{% endif %}>处理失败</option>
-      <option value="deleted" {% if status_filter == 'deleted' %}selected{% endif %}>回收站（已删除）</option>
+      <option value="deleted" {% if status_filter == 'deleted' %}selected{% endif %}>已删除</option>
     </select>
-    <button class="btn btn-secondary btn-sm">筛选</button>
+    <input type="text" name="q" value="{{ q }}" placeholder="搜索标题、摘要或正文关键词…" style="width:240px;margin-top:0;">
+    <button class="btn btn-sm">筛选</button>
     <a href="/sources" class="meta">重置</a>
   </form>
 </div>
@@ -71,7 +80,7 @@
         </select>
       </label>
     </div>
-    <label>标题（留空则自动识别或由 Agent 提取）<input type="text" name="title" placeholder="例如：高耐热陶瓷涂覆隔膜试验报告"></label>
+    <label>素材标题（选填，留空将从文档自动提取）<input type="text" name="title" placeholder="例如：高耐热陶瓷涂覆隔膜试验报告"></label>
     <div class="grid-2">
       <label>方式 A · 上传文件<input type="file" name="file" accept=".pdf,.docx,.xlsx,.md,.markdown,.txt,.html,.htm,.csv"></label>
       <label>方式 B · 公开链接（URL）<input type="url" name="source_url" placeholder="https://example.com/paper-or-patent.html"></label>
@@ -118,7 +127,7 @@
     <div class="meta">来源：研发任务 <a class="mono" href="/tasks/{{ m.origin_task_id }}">{{ m.origin_task_id }}</a></div>
     {% endif %}
     <div class="row-actions" style="justify-content:space-between;margin-top:10px;">
-      <span class="meta mono">{{ m.material_id }}</span>
+      <span class="meta">{{ m.file_name or '在线 / 文本资料' }}</span>
       {% if m.status == 'deleted' %}
       <form method="post" action="/sources/{{ m.material_id }}/restore" style="margin:0;">
         <input type="hidden" name="_csrf" value="{{ csrf }}">
@@ -127,7 +136,7 @@
       {% elif m.status != 'running' %}
       <form method="post" action="/sources/{{ m.material_id }}/delete" style="margin:0;">
         <input type="hidden" name="_csrf" value="{{ csrf }}">
-        <button class="btn btn-secondary btn-sm">移入回收站</button>
+        <button class="btn btn-secondary btn-sm">删除</button>
       </form>
       {% endif %}
     </div>

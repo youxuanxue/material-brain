@@ -311,3 +311,25 @@ def test_fetch_url_blocks_redirect_to_private_ip(monkeypatch):
 
     with pytest.raises(parser.SourceParseError, match="内网或保留地址"):
         parser.fetch_url_source("https://public.example/paper.html")
+
+
+def test_humanize_helpers_translate_machine_tokens():
+    assert schemas.humanize_metric("storage_modulus") == "储能模量"
+    assert schemas.humanize_metric("热收缩率") == "热收缩率"
+    assert schemas.humanize_role("control") == "对照组"
+    assert schemas.humanize_role("treatment") == "实验组"
+    assert (
+        schemas.humanize_conditions("temperature=100, temperature_unit=degC, duration=1 d")
+        == "100 °C · 1 d"
+    )
+    assert (
+        schemas.humanize_conditions("solvent=toluene, temperature=30, temperature_unit=degC")
+        == "30 °C · 甲苯"
+    )
+    assert (
+        schemas.humanize_conditions(
+            "charge_rate=0.5C, discharge_rate=0.5C, cycle_number=200, voltage_range=[3.0, 4.2]"
+        )
+        == "0.5C 充放 · 200 次循环 · 3.0–4.2 V"
+    )
+    assert schemas.humanize_conditions("150°C 保温 30 min") == "150°C 保温 30 min"

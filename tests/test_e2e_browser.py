@@ -156,11 +156,14 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             assert "已达成目标" in page.content()
             assert "Exp-5 160°C 耐热涂覆实验记录" in page.content()
 
-            # 5. Soft-delete material in browser -> gone from /library -> restore from deleted filter
+            # 5. Soft-delete material in browser -> undo/restore & search -> gone from /library -> restore from deleted filter
+            page.goto(f"{live_server}/sources?q=新上传隔膜专利", wait_until="networkidle")
+            assert page.locator("article.card").count() >= 1
+
             page.goto(f"{live_server}/sources", wait_until="networkidle")
             card = page.locator("article.card", has_text="新上传隔膜专利")
-            card.get_by_role("button", name="移入回收站").click()
-            page.wait_for_selector("text=素材已移入回收站", timeout=10000)
+            card.get_by_role("button", name="删除").click()
+            page.wait_for_selector("text=素材已删除", timeout=10000)
             assert page.locator("article.card", has_text="新上传隔膜专利").count() == 0
 
             page.goto(f"{live_server}/sources?status=deleted", wait_until="networkidle")
@@ -178,6 +181,7 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
                 "/settings?tab=domains",
                 "/settings?tab=runtime",
                 "/sources",
+                "/sources/demo-rubber-exp",
                 "/tasks/MB-RD-0002",
             ):
                 page.goto(f"{live_server}{route}", wait_until="networkidle")

@@ -179,10 +179,9 @@
 <div class="panel">
   <div class="row-actions" style="justify-content:space-between;">
     <div class="row-actions">
-      <span class="badge badge-id">{{ mat.material_id }}</span>
       <span class="badge">{{ mat.domain_name }} · {{ material_types.get(mat.material_type, mat.material_type) }}</span>
       <span class="badge badge-{{ mat.status }}">{{ status_labels.get(mat.status, mat.status) }}</span>
-      <span class="meta mono">v{{ mat.revision }}</span>
+      <span class="meta">第 {{ mat.revision }} 版</span>
     </div>
     <div class="row-actions">
       <a class="btn btn-secondary btn-sm" href="/sources">返回素材库</a>
@@ -200,7 +199,7 @@
       {% elif mat.status != 'running' %}
       <form method="post" action="/sources/{{ mat.material_id }}/delete" style="margin:0;">
         <input type="hidden" name="_csrf" value="{{ csrf }}">
-        <button class="btn btn-secondary btn-sm">移入回收站</button>
+        <button class="btn btn-secondary btn-sm">删除</button>
       </form>
       {% endif %}
     </div>
@@ -223,11 +222,11 @@
 {% if mat.status == 'running' %}
 <div class="alert alert-warn">
   <strong>正在自动解析并核对素材内容…</strong>
-  {% if run %}当前阶段：{{ run.stage_detail }}{% endif %}（任务在后台独立执行，返回列表或切换页面不会中断执行；本页每 3 秒自动刷新）
+  {% if run %}当前阶段：{{ run.stage_detail }}{% endif %}（解析完成后将自动更新正式标题与提取内容；后台独立执行，切换页面不会中断，本页每 3 秒自动刷新）
 </div>
 {% elif mat.status == 'deleted' %}
 <div class="alert alert-warn">
-  <strong>该素材已移入回收站</strong>（操作人：{{ mat.deleted_by or '-' }}），当前不参与科学库汇总与研发方案参考；如需重新启用，请点击右上角「恢复素材」。
+  <strong>该素材已删除</strong>（操作人：{{ mat.deleted_by or '-' }}），当前不参与科学库汇总与研发方案参考；如需重新启用，请点击右上角「恢复素材」。
 </div>
 {% elif mat.status == 'failed' %}
 <div class="alert alert-err">
@@ -239,7 +238,7 @@
 </div>
 {% endif %}
 
-<div class="split-view">
+<div class="split-view {% if not is_pdf %}split-view-text{% endif %}">
   <div>
     {% if mat.audit_report %}
     <div class="panel">
