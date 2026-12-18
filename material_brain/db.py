@@ -21,6 +21,9 @@ from .agent import (
     DEFAULT_MAX_BUDGET_USD,
     DEFAULT_MODEL,
     DEFAULT_TIMEOUT_SECONDS,
+    DEFAULT_WORKER_CONCURRENCY,
+    MAX_WORKER_CONCURRENCY,
+    MIN_WORKER_CONCURRENCY,
     validate_agent_tools,
 )
 from .schemas import humanize_conditions, humanize_metric, humanize_role
@@ -51,6 +54,7 @@ def init_schema(conn) -> None:
             model text,
             timeout_seconds integer,
             max_budget_usd numeric(8,2),
+            worker_concurrency integer NOT NULL DEFAULT 3,
             version integer NOT NULL DEFAULT 1,
             updated_by text NOT NULL DEFAULT 'system',
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -142,6 +146,7 @@ def init_schema(conn) -> None:
         );
 
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS proxy_url text NOT NULL DEFAULT '';
+        ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS worker_concurrency integer NOT NULL DEFAULT 3;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS pre_delete_status text;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_by text;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
@@ -292,6 +297,13 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
         "proxy_url_source": proxy_source,
         "timeout_seconds": int(row.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS),
         "max_budget_usd": float(row.get("max_budget_usd") or DEFAULT_MAX_BUDGET_USD),
+        "worker_concurrency": max(
+            MIN_WORKER_CONCURRENCY,
+            min(
+                MAX_WORKER_CONCURRENCY,
+                int(row.get("worker_concurrency") or DEFAULT_WORKER_CONCURRENCY),
+            ),
+        ),
         "version": int(row.get("version") or 1),
         "updated_by": row.get("updated_by") or "system",
         "updated_at": row.get("updated_at"),
@@ -440,6 +452,7 @@ def save_model_settings(
     proxy_url: str = "",
     timeout_seconds: int,
     max_budget_usd: float,
+    worker_concurrency: int = DEFAULT_WORKER_CONCURRENCY,
     expected_version: int,
     actor: str,
 ) -> dict:
@@ -473,6 +486,10 @@ def save_model_settings(
         raise ValueError("超时时间须在 10 到 1800 秒之间")
     if not 0.05 <= max_budget_usd <= 20:
         raise ValueError("单次预算须在 0.05 到 20 USD 之间")
+    if not MIN_WORKER_CONCURRENCY <= int(worker_concurrency) <= MAX_WORKER_CONCURRENCY:
+        raise ValueError(
+            f"并发任务数须在 {MIN_WORKER_CONCURRENCY} 到 {MAX_WORKER_CONCURRENCY} 之间"
+        )
 
     cipher_param = (
         _fernet(conn).encrypt(api_key.strip().encode("utf-8")) if api_key.strip() else None
@@ -487,6 +504,7 @@ def save_model_settings(
                    proxy_url = %s,
                    timeout_seconds = %s,
                    max_budget_usd = %s,
+                   worker_concurrency = %s,
                    version = version + 1,
                    updated_by = %s,
                    updated_at = clock_timestamp()
@@ -499,6 +517,7 @@ def save_model_settings(
                 proxy,
                 timeout_seconds,
                 max_budget_usd,
+                int(worker_concurrency),
                 actor,
                 expected_version,
             ),
@@ -512,12 +531,22 @@ def save_model_settings(
                    proxy_url = %s,
                    timeout_seconds = %s,
                    max_budget_usd = %s,
+                   worker_concurrency = %s,
                    version = version + 1,
                    updated_by = %s,
                    updated_at = clock_timestamp()
              WHERE singleton = true AND version = %s
             """,
-            (url, model_name, proxy, timeout_seconds, max_budget_usd, actor, expected_version),
+            (
+                url,
+                model_name,
+                proxy,
+                timeout_seconds,
+                max_budget_usd,
+                int(worker_concurrency),
+                actor,
+                expected_version,
+            ),
         )
     if cur.rowcount != 1:
         raise ValueError("配置版本冲突，请刷新页面后重试")

@@ -31,3 +31,23 @@
 - **全产品 Agent 集中热编排（`agent_profiles`）**：素材三层抽取（`material_extract`）、闭合自修复（`material_closure_repair`）、独立回源核验（`material_audit`）、研发方案与标题设计（`rd_plan`）、回流评估与新素材生成（`rd_feedback`）、回流素材核验（`rd_feedback_audit`）共 6 个 Agent 角色，全部在系统配置（`/settings?tab=agents`）统一管理 Prompt 模板、追加系统提示词、只读工具白名单、推理强度（`--effort`）及阶段专属模型/超时/预算覆盖，保存后无需重启立即热生效。
 - **只读沙箱与工具白名单**：所有 `claude -p` 调用均在 `0700` 临时目录下运行，使用 `--bare --safe-mode --restricted --permission-mode dontAsk --permission-prompts none --json-schema ...`；工具白名单严格限定为 `Read`、`Grep`、`Glob`（或无工具内联推理），后端硬性拒绝 `Bash`/`Write`/`Edit` 等越权工具。
 - **凭证安全**：模型 API Key 使用 PostgreSQL 单例 `instance_config.fernet_key` 经 Fernet 加密保存，仅在子进程允许环境变量白名单中解密注入，永不回显至页面或日志。
+
+## 5. 异步多 Worker 动态并发调度
+
+- 后台任务队列（`agent_runs`）基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 实现无锁竞争抢单，每次执行在独立临时沙箱中进行，回写阶段通过 `revision` 乐观版本栅栏防止并发覆盖。
+- `AgentWorker` 采用“单调度循环 + `ThreadPoolExecutor`”模型，默认并发数为 `3`；运维人员可在【系统配置 → 模型服务】动态调整 `worker_concurrency`（范围 `1–8`），无需重启服务即可在下一轮调度周期生效，调小并发时已在途任务会自然执行完成而不被强杀。
+
+## 6. 研发空间知识检索与海量科学库长期演进路线
+
+### 6.1 当前已实现：L0 / L1 / L2 轻量分级沙箱（面向单领域百~千篇规模）
+研发空间生成实验方案时**完全不读取原始 PDF 与解析全文**，仅从同领域 `confirmed` 素材投影出三级精简只读上下文：
+- **L0 全局目录（`00_catalog.md`）**：高频定量指标分布 + 每篇素材一行摘要与指标清单，供首轮快速定位全局。
+- **L1 科学库行级表（`measurements.tsv` / `findings.tsv`）**：去除原文长引文 `quote`，供 Agent 使用 `Grep` 按指标、聚合物、填料关键词精准检索匹配行。
+- **L2 单篇配方档案（`materials/<material_id>.json`）**：移除全量合并大文件 `domain_materials.json` 与冗长原文 `quote`，仅保留研究问题、样品配方工艺、实测值、结论边界与页码定位，供 Agent 按需 `Read` 最相关的 3–5 篇素材。
+
+### 6.2 长期演进规划：海量科学库终极方案（面向万级~百万级素材，当前仅作架构预留）
+当单领域已确认素材突破千篇进入万级以上规模时，沙箱全量落盘与文本 `Grep` 将遇到目录膨胀、同义词漏召回与缺少数值区间过滤的瓶颈。届时在**零迁移复用现有正交三层 JSON 资产**的前提下，可在 PostgreSQL 原生演进为四层混合检索引擎：
+1. **数值与单位归一化索引层**：入库时将 `value_text` + `unit` + `conditions` 归一化为标准化数值列与温度/条件列，支持数据库级毫秒不等式筛选（如 `热收缩率 <= 3% AND 温度 >= 150°C`）。
+2. **材料学同义词与标准词表层（Material Ontology）**：覆盖化学式/中英文俗名/缩写映射（如 `EPDM ↔ 三元乙丙橡胶`、`Al2O3 ↔ 氧化铝`），在入库打标与查询改写时自动扩展。
+3. **混合检索与重排层**：在 PostgreSQL 引入 `pgvector` 对 `study_units` 与 `findings` 做向量语义召回，结合全文 BM25 关键词检索与数值过滤做多路融合重排（Hybrid Search）。
+4. **Agent 只读检索工具化（CLI / MCP）**：不再预写全领域文件到临时沙箱，而是向方案设计专家开放只读数据库查询工具（如 `query_measurements`、`query_findings`、`read_material_card`），无论库容十万还是百万篇，均只按需召回 Top-K 证据。

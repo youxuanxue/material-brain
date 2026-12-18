@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from psycopg.types.json import Jsonb
 
@@ -13,12 +15,8 @@ from . import agent, db
 logger = logging.getLogger(__name__)
 
 
-def process_next_run(
-    conn_factory: Callable = db.connect,
-    *,
-    runner: Callable[..., tuple[dict, dict]] = agent.invoke_claude_sandbox,
-) -> bool:
-    """Claim one queued agent_run, execute it outside the lock, and commit with revision fencing."""
+def _claim_next_run(conn_factory: Callable = db.connect) -> dict | None:
+    """Recover stale runs and atomically claim one queued agent_run via SKIP LOCKED."""
     with conn_factory() as conn:
         db.recover_stale_runs(conn, stale_seconds=2100)
         run = conn.execute(
@@ -36,8 +34,16 @@ def process_next_run(
             """
         ).fetchone()
         conn.commit()
-    if not run:
-        return False
+    return run
+
+
+def _execute_claimed_run(
+    run: dict,
+    conn_factory: Callable = db.connect,
+    *,
+    runner: Callable[..., tuple[dict, dict]] = agent.invoke_claude_sandbox,
+) -> None:
+    """Execute one claimed agent_run outside the DB lock and commit with revision fencing."""
 
     def _update_stage(text: str) -> None:
         with conn_factory() as c:
@@ -253,17 +259,57 @@ def process_next_run(
                     (fallback_status, msg, run["target_id"], run["expected_revision"]),
                 )
             conn.commit()
+
+
+def process_next_run(
+    conn_factory: Callable = db.connect,
+    *,
+    runner: Callable[..., tuple[dict, dict]] = agent.invoke_claude_sandbox,
+) -> bool:
+    """Claim and synchronously execute one queued agent_run (used by tests & one-shot callers)."""
+    run = _claim_next_run(conn_factory)
+    if not run:
+        return False
+    _execute_claimed_run(run, conn_factory, runner=runner)
     return True
 
 
 class AgentWorker:
-    """Background daemon polling PostgreSQL agent_runs."""
+    """Dynamic multi-worker pool polling PostgreSQL agent_runs with runtime-configurable concurrency."""
 
-    def __init__(self, conn_factory: Callable = db.connect, poll_interval: float = 0.5):
+    def __init__(
+        self,
+        conn_factory: Callable = db.connect,
+        poll_interval: float = 0.5,
+        *,
+        runner: Callable[..., tuple[dict, dict]] = agent.invoke_claude_sandbox,
+    ):
         self.conn_factory = conn_factory
         self.poll_interval = poll_interval
+        self.runner = runner
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._executor: ThreadPoolExecutor | None = None
+        self._active: set[Future] = set()
+        self._cached_concurrency = agent.DEFAULT_WORKER_CONCURRENCY
+        self._concurrency_checked_at = 0.0
+
+    def _desired_concurrency(self) -> int:
+        now = time.monotonic()
+        if now - self._concurrency_checked_at >= 1.5:
+            try:
+                with self.conn_factory() as conn:
+                    val = db.load_model_settings(conn, include_secret=False)["worker_concurrency"]
+                self._cached_concurrency = max(
+                    agent.MIN_WORKER_CONCURRENCY,
+                    min(agent.MAX_WORKER_CONCURRENCY, int(val)),
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to refresh worker_concurrency, keeping %s", self._cached_concurrency
+                )
+            self._concurrency_checked_at = now
+        return self._cached_concurrency
 
     def start(self) -> AgentWorker:
         if self._thread and self._thread.is_alive():
@@ -272,7 +318,12 @@ class AgentWorker:
             db.recover_stale_runs(conn, stale_seconds=None)
             conn.commit()
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="mb-worker", daemon=True)
+        self._active.clear()
+        self._concurrency_checked_at = 0.0
+        self._executor = ThreadPoolExecutor(
+            max_workers=agent.MAX_WORKER_CONCURRENCY, thread_name_prefix="mb-worker"
+        )
+        self._thread = threading.Thread(target=self._loop, name="mb-dispatcher", daemon=True)
         self._thread.start()
         return self
 
@@ -280,13 +331,32 @@ class AgentWorker:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=timeout)
+        if self._executor:
+            self._executor.shutdown(wait=True, cancel_futures=False)
+            self._executor = None
+
+    def _reap_finished(self) -> None:
+        done = {fut for fut in self._active if fut.done()}
+        for fut in done:
+            self._active.discard(fut)
+            try:
+                fut.result()
+            except Exception:
+                logger.exception("Worker task raised unexpected error")
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
-                worked = process_next_run(self.conn_factory)
-                if not worked:
-                    self._stop.wait(self.poll_interval)
+                self._reap_finished()
+                target = self._desired_concurrency()
+                while not self._stop.is_set() and len(self._active) < target:
+                    run = _claim_next_run(self.conn_factory)
+                    if not run or self._executor is None:
+                        break
+                    fut = self._executor.submit(
+                        _execute_claimed_run, run, self.conn_factory, runner=self.runner
+                    )
+                    self._active.add(fut)
             except Exception:
-                logger.exception("Worker loop error")
-                self._stop.wait(1.0)
+                logger.exception("Worker dispatcher loop error")
+            self._stop.wait(min(self.poll_interval, 0.25) if self._active else self.poll_interval)

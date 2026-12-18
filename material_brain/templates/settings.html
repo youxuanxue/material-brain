@@ -12,6 +12,10 @@
     </span>
   </div>
   <div class="status-metric">
+    <span class="label">并发任务</span>
+    <span class="val mono">{{ cfg.worker_concurrency }} 路并行</span>
+  </div>
+  <div class="status-metric">
     <span class="label">Agent 专家</span>
     <span class="val cyan mono">{{ profiles|length }} 位{{ " · " ~ customized_count ~ " 位已调整" if customized_count else "" }}</span>
   </div>
@@ -203,7 +207,10 @@
           </label>
         </div>
 
-        <div class="field-grid-2" style="margin-bottom:18px;">
+        <div class="form-grid-3" style="margin-bottom:18px;">
+          <label>并发任务数（1–8）
+            <input type="number" name="worker_concurrency" value="{{ cfg.worker_concurrency }}" min="1" max="8" required>
+          </label>
           <label>超时上限（秒）
             <input type="number" name="timeout_seconds" value="{{ cfg.timeout_seconds }}" min="10" max="1800" required>
           </label>
@@ -213,7 +220,7 @@
         </div>
 
         <div class="agent-save-bar">
-          <span class="meta">保存后立即生效；未单独指定模型的 Agent 专家均使用此配置</span>
+          <span class="meta">保存后立即生效（并发调整不中断运行中任务）；未单独指定模型的 Agent 专家均使用此配置</span>
           <button class="btn">保存设置</button>
         </div>
       </form>

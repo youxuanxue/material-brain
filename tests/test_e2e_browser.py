@@ -171,9 +171,13 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             del_card.get_by_role("button", name="恢复素材").click()
             page.wait_for_selector("text=已确认入库", timeout=10000)
 
-            # 6. Settings: verify masked API key preview & mobile 390px no horizontal overflow
+            # 6. Settings: verify masked API key preview, worker_concurrency & mobile 390px no horizontal overflow
             page.goto(f"{live_server}/settings?tab=runtime", wait_until="networkidle")
             assert "sk-e****ummy" in page.content()
+            assert page.input_value('input[name="worker_concurrency"]') == "3"
+            page.fill('input[name="worker_concurrency"]', "4")
+            page.get_by_role("button", name="保存设置").click()
+            page.wait_for_selector("text=4 路并行", timeout=10000)
 
             page.set_viewport_size({"width": 390, "height": 844})
             for route in (

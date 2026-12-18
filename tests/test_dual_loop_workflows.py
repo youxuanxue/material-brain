@@ -728,3 +728,215 @@ def test_material_soft_delete_and_restore_lifecycle(temp_pg):
     assert res_restore.status_code == 200
     assert "已确认入库" in res_restore.get_data(as_text=True)
     assert "软删除测试已确认素材" in client.get("/library?view=measurements").get_data(as_text=True)
+
+
+def test_dynamic_worker_concurrency_and_lightweight_rd_sandbox(temp_pg):
+    import tempfile
+    import threading
+    import time
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    # 1. Invalid worker_concurrency (0 and 9) must be rejected (400)
+    rt_html = client.get("/settings?tab=runtime").get_data(as_text=True)
+    assert 'name="worker_concurrency"' in rt_html
+    for bad_val in ("0", "9"):
+        bad_res = client.post(
+            "/settings",
+            data={
+                "_csrf": _csrf(rt_html),
+                "version": "1",
+                "provider_base_url": "https://api.tokenkey.dev",
+                "api_key": "",
+                "model": "gpt-6.3-astra",
+                "proxy_url": "",
+                "worker_concurrency": bad_val,
+                "timeout_seconds": "600",
+                "max_budget_usd": "2.0",
+            },
+        )
+        assert bad_res.status_code == 400
+
+    # 2. Enqueue 3 material_extract runs -> default worker_concurrency=3 executes all 3 in parallel
+    with db.connect() as conn:
+        for i in range(3):
+            mat = db.create_material(
+                conn,
+                domain_code="separator-coating",
+                material_type="paper",
+                origin_kind="upload",
+                title=f"并发素材-{i}",
+                source_uri="",
+                file_name=f"c-{i}.md",
+                file_sha256=f"sha-{i}",
+                file_bytes=b"data",
+                parsed_markdown="## Page 1\n\ndata",
+                created_by="researcher",
+                status="running",
+            )
+            db.enqueue_run(
+                conn, "material_extract", mat["material_id"], mat["revision"], "researcher"
+            )
+        conn.commit()
+
+    barrier = threading.Barrier(3, timeout=6)
+
+    def _parallel_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        if stage == "material_extract":
+            barrier.wait()
+        return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+
+    w = worker.AgentWorker(db.connect, poll_interval=0.05, runner=_parallel_runner).start()
+    try:
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            with db.connect() as conn:
+                rem = conn.execute(
+                    "SELECT count(*) AS n FROM agent_runs WHERE state IN ('queued', 'running')"
+                ).fetchone()["n"]
+            if rem == 0:
+                break
+            time.sleep(0.05)
+        assert rem == 0, "3 parallel runs did not finish in time"
+    finally:
+        w.stop(timeout=5)
+
+    # 3. Dynamically lower worker_concurrency to 1 via /settings -> max in-flight must be 1
+    rt_html = client.get("/settings?tab=runtime").get_data(as_text=True)
+    ok_res = client.post(
+        "/settings",
+        data={
+            "_csrf": _csrf(rt_html),
+            "version": "1",
+            "provider_base_url": "https://api.tokenkey.dev",
+            "api_key": "",
+            "model": "gpt-6.3-astra",
+            "proxy_url": "",
+            "worker_concurrency": "1",
+            "timeout_seconds": "600",
+            "max_budget_usd": "2.0",
+        },
+        follow_redirects=True,
+    )
+    assert ok_res.status_code == 200
+    assert "1 路并行" in ok_res.get_data(as_text=True)
+
+    with db.connect() as conn:
+        for i in range(3, 6):
+            mat = db.create_material(
+                conn,
+                domain_code="separator-coating",
+                material_type="paper",
+                origin_kind="upload",
+                title=f"串行素材-{i}",
+                source_uri="",
+                file_name=f"s-{i}.md",
+                file_sha256=f"sha-s-{i}",
+                file_bytes=b"data",
+                parsed_markdown="## Page 1\n\ndata",
+                created_by="researcher",
+                status="running",
+            )
+            db.enqueue_run(
+                conn, "material_extract", mat["material_id"], mat["revision"], "researcher"
+            )
+        conn.commit()
+
+    lock = threading.Lock()
+    inflight = 0
+    max_inflight = 0
+
+    def _serial_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        nonlocal inflight, max_inflight
+        with lock:
+            inflight += 1
+            max_inflight = max(max_inflight, inflight)
+        try:
+            time.sleep(0.08)
+            return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+        finally:
+            with lock:
+                inflight -= 1
+
+    w2 = worker.AgentWorker(db.connect, poll_interval=0.05, runner=_serial_runner).start()
+    try:
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            with db.connect() as conn:
+                rem = conn.execute(
+                    "SELECT count(*) AS n FROM agent_runs WHERE state IN ('queued', 'running')"
+                ).fetchone()["n"]
+            if rem == 0:
+                break
+            time.sleep(0.05)
+        assert rem == 0
+        assert max_inflight == 1
+    finally:
+        w2.stop(timeout=5)
+
+    # 4. Verify L0/L1/L2 lightweight R&D sandbox (no domain_materials.json, no verbatim quotes)
+    observed_files: dict[str, str] = {}
+
+    def _inspect_rd_sandbox(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            sandbox_setup(td)
+            src = td / "source"
+            for p in src.rglob("*"):
+                if p.is_file():
+                    observed_files[str(p.relative_to(src))] = p.read_text(encoding="utf-8")
+        return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+
+    with db.connect() as conn:
+        confirmed = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="L0L1L2 检索测试文献",
+            source_uri="",
+            file_name="l012.md",
+            file_sha256="l012",
+            file_bytes=b"data",
+            parsed_markdown="## Page 1\n\ndata",
+            created_by="researcher",
+            status="waiting_human",
+        )
+        draft = sample_three_layer("L0L1L2 检索测试文献")
+        draft["locators"][0]["quote"] = "SUPER_VERBOSE_RAW_QUOTE_SHOULD_NOT_BE_IN_L2"
+        conn.execute(
+            "UPDATE materials SET three_layer_draft = %s, status = 'confirmed' WHERE material_id = %s",
+            (json.dumps(draft), confirmed["material_id"]),
+        )
+        conn.commit()
+        dom_info = db.get_domain(conn, "separator-coating")
+        dom_mats = db.list_confirmed_domain_materials(conn, "separator-coating")
+        settings = db.load_model_settings(conn, include_secret=True)
+        task = db.create_rd_task(
+            conn,
+            domain_code="separator-coating",
+            goal_input="降低热收缩率",
+            created_by="researcher",
+        )
+        conn.commit()
+
+    agent.run_rd_plan_pipeline(task, dom_info, dom_mats, settings, runner=_inspect_rd_sandbox)
+    assert "domain_materials.json" not in observed_files
+    assert "00_catalog.md" in observed_files
+    assert "measurements.tsv" in observed_files
+    assert "findings.tsv" in observed_files
+    mat_card_key = f"materials/{confirmed['material_id']}.json"
+    assert mat_card_key in observed_files
+    assert "SUPER_VERBOSE_RAW_QUOTE_SHOULD_NOT_BE_IN_L2" not in observed_files[mat_card_key]
+    assert "SUPER_VERBOSE_RAW_QUOTE_SHOULD_NOT_BE_IN_L2" not in observed_files["measurements.tsv"]

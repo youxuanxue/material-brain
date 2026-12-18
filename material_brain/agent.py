@@ -38,6 +38,9 @@ DEFAULT_BASE_URL = "https://api.tokenkey.dev"
 DEFAULT_MODEL = "gpt-6.3-astra"
 DEFAULT_TIMEOUT_SECONDS = 600
 DEFAULT_MAX_BUDGET_USD = 2.0
+DEFAULT_WORKER_CONCURRENCY = 3
+MIN_WORKER_CONCURRENCY = 1
+MAX_WORKER_CONCURRENCY = 8
 
 ALLOWED_SANDBOX_TOOLS = ("Read", "Grep", "Glob")
 ALLOWED_EFFORTS = ("", "low", "medium", "high")
@@ -104,9 +107,10 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）材料研发方案设计专家。目标领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
-            "请按两级渐进方式查阅同领域已确认知识：\n"
-            "1. 先读取 `source/fulltext.md`（研发目标）与 `source/science_library_index.md`（科学库跨素材实测数据与科学结论全景索引，可用 `Grep` 按指标/填料/体系检索）；\n"
-            "2. 对高度相关的素材，按需读取 `source/materials/<material_id>.json`（素材库完整档案），核查样品详细配方比例、测试条件、限定/反驳结论与 L3 原文引文。\n"
+            "请按 L0 / L1 / L2 三级轻量检索方式查阅同领域已确认知识（严禁猜测或编造未检索到的数据）：\n"
+            "1. **L0 全局目录**：先用 `Read` 读取 `source/fulltext.md`（研发目标）与 `source/00_catalog.md`（同领域素材目录与高频指标）；\n"
+            "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（实测数据表）与 `source/findings.tsv`（科学结论表）按目标指标、聚合物或填料关键词检索匹配记录；\n"
+            "3. **L2 配方精读**：仅挑选最相关的 3–5 份素材，用 `Read` 读取 `source/materials/<material_id>.json` 核查完整样品配方比例、工艺条件与反面/限定边界。\n"
             "完成以下输出：\n"
             "1. 根据研发目标自动提炼简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
             "2. 提出明确科学/工程假设 `hypothesis`，并在 `evidence_citations` 中准确引用 `material_id` 与 `item_id`（measurement_id 或 finding_id），严禁把文献特定条件下的数值直接外推为不同工况的预测值；\n"
@@ -719,6 +723,79 @@ def run_rd_plan_pipeline(
         for m in domain_materials
     ]
 
+    def _tsv_cell(value: object) -> str:
+        return " ".join(str(value or "").replace("\t", " ").splitlines()).strip()
+
+    def _compact_material_card(item: dict) -> dict:
+        tl = item.get("three_layer") or {}
+        compact_units = []
+        for u in tl.get("study_units") or []:
+            compact_units.append(
+                {
+                    "unit_id": u.get("unit_id", ""),
+                    "question": u.get("question", ""),
+                    "design": u.get("design", ""),
+                    "summary": u.get("summary", ""),
+                    "limit_text": u.get("limit_text", ""),
+                    "samples": [
+                        {
+                            "sample_id": s.get("sample_id", ""),
+                            "name": s.get("name", ""),
+                            "role": humanize_role(str(s.get("role", ""))),
+                            "composition": s.get("composition", ""),
+                        }
+                        for s in (u.get("samples") or [])
+                    ],
+                }
+            )
+        compact_meas = [
+            {
+                "measurement_id": m.get("measurement_id", ""),
+                "unit_id": m.get("unit_id", ""),
+                "sample_id": m.get("sample_id", ""),
+                "metric": humanize_metric(str(m.get("metric", ""))),
+                "value_text": m.get("value_text", ""),
+                "unit": m.get("unit", ""),
+                "baseline_delta": m.get("baseline_delta", ""),
+                "conditions": humanize_conditions(str(m.get("conditions", ""))),
+                "locator_ids": m.get("locator_ids", []),
+            }
+            for m in (tl.get("measurements") or [])
+        ]
+        compact_findings = [
+            {
+                "finding_id": f.get("finding_id", ""),
+                "unit_id": f.get("unit_id", ""),
+                "relation_to_l1": f.get("relation_to_l1", ""),
+                "statement": f.get("statement", ""),
+                "conditions": f.get("conditions", ""),
+                "assessment": f.get("assessment", ""),
+                "assessment_rationale": f.get("assessment_rationale", ""),
+                "measurement_ids": f.get("measurement_ids", []),
+                "locator_ids": f.get("locator_ids", []),
+            }
+            for f in (tl.get("findings") or [])
+        ]
+        # Keep only page/section index for locators; strip long verbatim quotes to save tokens.
+        compact_locators = [
+            {
+                "locator_id": loc.get("locator_id", ""),
+                "page": loc.get("page", 1),
+                "section": loc.get("section", ""),
+            }
+            for loc in (tl.get("locators") or [])
+        ]
+        return {
+            "material_id": item["material_id"],
+            "title": item["title"],
+            "material_type": item["material_type"],
+            "abstract_zh": tl.get("abstract_zh", ""),
+            "study_units": compact_units,
+            "measurements": compact_meas,
+            "findings": compact_findings,
+            "locators": compact_locators,
+        }
+
     def _setup(work_dir: Path) -> None:
         metric_counts: Counter[str] = Counter()
         for item in knowledge_pack:
@@ -728,61 +805,73 @@ def run_rd_plan_pipeline(
                 if m_name:
                     metric_counts[m_name] += 1
 
-        index_lines = [
-            f"# 领域「{domain_info['name']}」科学库全景索引（共 {len(knowledge_pack)} 份已确认素材）",
+        catalog_lines = [
+            f"# 领域「{domain_info['name']}」L0 素材目录（共 {len(knowledge_pack)} 份已确认素材）",
             "",
             "## 高频定量指标分布",
-            ", ".join(f"{name} ({cnt})" for name, cnt in metric_counts.most_common(12)) or "暂无",
+            ", ".join(f"{name} ({cnt})" for name, cnt in metric_counts.most_common(15)) or "暂无",
             "",
-            "## 分素材研究问题、定量实测与科学结论",
+            "## 素材清单（用 Grep 检索 `measurements.tsv` / `findings.tsv`，按需 Read `materials/<id>.json`）",
             "",
         ]
-        extra: dict[str, object] = {"domain_materials.json": knowledge_pack}
+        meas_rows = [
+            "material_id\tmeasurement_id\tmetric\tvalue_unit\tbaseline_delta\tsample\tconditions"
+        ]
+        find_rows = ["material_id\tfinding_id\trelation\tassessment\tstatement\tconditions"]
+
+        extra: dict[str, object] = {}
         for item in knowledge_pack:
             mid = item["material_id"]
-            extra[f"materials/{mid}.json"] = item
-            tl = item.get("three_layer") or {}
-            units = tl.get("study_units") or []
-            meas = tl.get("measurements") or []
-            findings = tl.get("findings") or []
+            card = _compact_material_card(item)
+            extra[f"materials/{mid}.json"] = card
+
             sample_map = {
-                s.get("sample_id", ""): f"{s.get('name', '')} ({humanize_role(s.get('role', ''))})"
-                for u in units
-                for s in (u.get("samples") or [])
+                s["sample_id"]: f"{s['name']} ({s['role']})"
+                for u in card["study_units"]
+                for s in u["samples"]
                 if s.get("sample_id")
             }
-            index_lines.append(f"### [{mid}] {item['title']}（{item['material_type']}）")
-            if tl.get("abstract_zh"):
-                index_lines.append(f"- 摘要：{tl['abstract_zh']}")
-            for u in units:
-                index_lines.append(f"- 研究问题 ({u.get('unit_id', '')})：{u.get('question', '')}")
-                if u.get("summary"):
-                    index_lines.append(f"  - 结论归纳：{u['summary']}")
-                if u.get("limit_text"):
-                    index_lines.append(f"  - 适用边界：{u['limit_text']}")
-            if meas:
-                index_lines.append(
-                    f"- 定量实测（共 {len(meas)} 条，完整明细见 `source/materials/{mid}.json`）："
+            metrics_in_doc = list(
+                dict.fromkeys(m["metric"] for m in card["measurements"] if m["metric"])
+            )
+            summary_one = _tsv_cell(card["abstract_zh"])[:120]
+            catalog_lines.append(
+                f"- [{mid}] 《{item['title']}》（{item['material_type']}）：{summary_one} | 指标：{', '.join(metrics_in_doc[:8]) or '无'} | {len(card['measurements'])} 条实测 / {len(card['findings'])} 条结论"
+            )
+
+            for m in card["measurements"]:
+                val_unit = f"{m['value_text']} {m['unit']}".strip()
+                sname = sample_map.get(m["sample_id"], m["sample_id"])
+                meas_rows.append(
+                    "\t".join(
+                        [
+                            _tsv_cell(mid),
+                            _tsv_cell(m["measurement_id"]),
+                            _tsv_cell(m["metric"]),
+                            _tsv_cell(val_unit),
+                            _tsv_cell(m["baseline_delta"]),
+                            _tsv_cell(sname),
+                            _tsv_cell(m["conditions"]),
+                        ]
+                    )
                 )
-                for m in meas[:10]:
-                    m_name = humanize_metric(str(m.get("metric", "")))
-                    cond_str = humanize_conditions(str(m.get("conditions", "")))
-                    sname = sample_map.get(m.get("sample_id", ""), m.get("sample_id", ""))
-                    delta = f"，{m['baseline_delta']}" if m.get("baseline_delta") else ""
-                    index_lines.append(
-                        f"  - [{m.get('measurement_id', '')}] {m_name}: {m.get('value_text', '')} {m.get('unit', '')}{delta} | 样品：{sname} | 条件：{cond_str}"
+            for f in card["findings"]:
+                find_rows.append(
+                    "\t".join(
+                        [
+                            _tsv_cell(mid),
+                            _tsv_cell(f["finding_id"]),
+                            _tsv_cell(f["relation_to_l1"]),
+                            _tsv_cell(f["assessment"]),
+                            _tsv_cell(f["statement"]),
+                            _tsv_cell(f["conditions"]),
+                        ]
                     )
-            if findings:
-                index_lines.append(f"- 科学结论（共 {len(findings)} 条）：")
-                for f in findings:
-                    cond_str = f"（条件：{f['conditions']}）" if f.get("conditions") else ""
-                    index_lines.append(
-                        f"  - [{f.get('finding_id', '')}] ({f.get('relation_to_l1', '')}/{f.get('assessment', '')}) {f.get('statement', '')}{cond_str}"
-                    )
-            index_lines.append("")
-        science_md = "\n".join(index_lines)
-        extra["science_library_index.md"] = science_md
-        extra["domain_index.md"] = science_md
+                )
+
+        extra["00_catalog.md"] = "\n".join(catalog_lines)
+        extra["measurements.tsv"] = "\n".join(meas_rows)
+        extra["findings.tsv"] = "\n".join(find_rows)
         if instruction and task.get("plan_draft"):
             extra["current_plan.json"] = task["plan_draft"]
         build_readonly_sandbox(

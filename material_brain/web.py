@@ -788,6 +788,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 proxy_url=request.form.get("proxy_url", ""),
                 timeout_seconds=int(request.form.get("timeout_seconds", "600")),
                 max_budget_usd=float(request.form.get("max_budget_usd", "2.0")),
+                worker_concurrency=int(request.form.get("worker_concurrency", "3")),
                 expected_version=int(request.form.get("version", "1")),
                 actor=current_actor(),
             )

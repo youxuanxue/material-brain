@@ -19,7 +19,7 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 - `materials`：素材资产与三层草稿（`material_id`、`domain_code`、`material_type`、`origin_kind`、`origin_task_id`、`title`、`parsed_markdown`、`file_bytes`、`three_layer_draft` JSONB、`audit_report` JSONB、`status`、`revision`）。
 - `rd_tasks`：研发任务与方案（`task_id` `MB-RD-XXXX`、`domain_code`、`goal_input`、`title`、`title_customized`、`plan_draft` JSONB、`plan_status`、`feedback_input` JSONB、`iteration_summary` JSONB、`produced_material_id`、`revision`）。
 - `agent_runs`：异步任务队列与版本栅栏（`run_id`、`target_kind`、`target_id`、`expected_revision`、`instruction`、`state`、`stage_detail`、`provenance` JSONB、`error_code`、`error_message`）。
-- `instance_config` / `model_settings` / `agent_profiles` / `accounts`：单例 Fernet 密钥、全局模型密文配置与全产品 6 个 Agent 角色热编排配置。
+- `instance_config` / `model_settings` / `agent_profiles` / `accounts`：单例 Fernet 密钥、全局模型密文配置（含动态并发数 `worker_concurrency` `1–8`，默认 `3`）与全产品 6 位 Agent 专家热配置。
 
 ## 3. 正交三层契约与确定性校验
 所有抽取、自动修复、回流生成与人工直编均必须通过 `material_brain/schemas.py` 的 `validate_three_layer`：
@@ -32,8 +32,11 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 - **乐观版本栅栏（Revision Fencing）**：Worker 抢单时记录 `expected_revision`，提交结果时带 `WHERE revision = expected_revision`；若期间人工已先修改，则拒绝覆盖并将该次后台 run 标记为 `STALE_REVISION` 失败。
 - **僵尸任务自愈（`recover_stale_runs`）**：
   - `AgentWorker.start()` 启动时自动回收上次进程异常退出遗留的全部 `state = 'running'` 任务；
-  - `process_next_run` 每次抢单前轻量巡检超时超过 `2100s` 的陈旧 `running` 任务；
+  - `process_next_run` / `_claim_next_run` 每次抢单前轻量巡检超时超过 `2100s` 的陈旧 `running` 任务；
   - 回收时统一置 `agent_runs.state = 'failed'`（`WORKER_RECOVERED`），并同步恢复关联 `materials.status = 'failed'`、`rd_tasks.plan_status = 'failed'`（`rd_feedback` 回退为 `locked`），确保页面永远出现可点击的「重试」入口而不永久卡死。
+- **动态多 Worker 并发与研发空间三级轻量检索**：
+  - `AgentWorker` 使用单调度线程 + 线程池（默认 `3` 路并发，可在【模型服务】动态调整 `1–8` 实时生效）；
+  - 研发空间方案设计阶段不读取原 PDF 与全量合并 JSON，仅通过 `00_catalog.md` / `measurements.tsv` & `findings.tsv` / 去引文精简 `materials/<id>.json` 三级轻量沙箱按需检索（海量规模长期演进见 `docs/architecture.md` §6.2）。
 
 ## 5. 安全边界
 - **只读沙箱**：`claude -p` 运行于 `0700` 临时目录，输入文件只读 `0444`，启用 `--bare --safe-mode --restricted --permission-mode dontAsk --permission-prompts none --strict-mcp-config`，工具白名单硬性限制为 `("Read", "Grep", "Glob")` 子集。
