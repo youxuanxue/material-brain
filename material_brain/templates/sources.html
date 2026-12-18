@@ -51,7 +51,7 @@
   <form method="post" action="/sources" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
     <div class="grid-2">
-      <label>领域（<a href="/settings#domains">在系统配置中管理领域 →</a>）
+      <label>领域（<a href="/settings?tab=domains">在系统配置中管理领域 →</a>）
         <select name="domain_code" required>
           {% for d in domains %}
           <option value="{{ d.domain_code }}">{{ d.name }}（{{ d.domain_code }}）</option>

@@ -15,10 +15,13 @@ from psycopg.types.json import Jsonb
 from werkzeug.security import generate_password_hash
 
 from .agent import (
+    ALLOWED_EFFORTS,
+    DEFAULT_AGENT_PROFILES,
     DEFAULT_BASE_URL,
     DEFAULT_MAX_BUDGET_USD,
     DEFAULT_MODEL,
     DEFAULT_TIMEOUT_SECONDS,
+    validate_agent_tools,
 )
 
 
@@ -121,6 +124,21 @@ def init_schema(conn) -> None:
             completed_at timestamptz
         );
         CREATE INDEX IF NOT EXISTS idx_agent_runs_state ON agent_runs(state, target_kind, target_id);
+
+        CREATE TABLE IF NOT EXISTS agent_profiles (
+            agent_key text PRIMARY KEY,
+            system_prompt text NOT NULL DEFAULT '',
+            prompt_template text NOT NULL,
+            allowed_tools jsonb NOT NULL,
+            effort text NOT NULL DEFAULT '',
+            model_override text NOT NULL DEFAULT '',
+            timeout_override integer,
+            max_budget_override numeric(8,2),
+            is_customized boolean NOT NULL DEFAULT false,
+            version integer NOT NULL DEFAULT 1,
+            updated_by text NOT NULL DEFAULT 'system',
+            updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
         """
     )
     conn.execute(
@@ -157,6 +175,24 @@ def init_schema(conn) -> None:
             ON CONFLICT (domain_code) DO NOTHING
             """,
             (code, name, desc, hints),
+        )
+
+    for key, meta in DEFAULT_AGENT_PROFILES.items():
+        conn.execute(
+            """
+            INSERT INTO agent_profiles (
+                agent_key, system_prompt, prompt_template, allowed_tools, effort
+            )
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (agent_key) DO NOTHING
+            """,
+            (
+                key,
+                meta["default_system_prompt"],
+                meta["default_prompt_template"],
+                Jsonb(meta["default_tools"]),
+                meta["default_effort"],
+            ),
         )
 
 
@@ -220,10 +256,138 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
         "version": int(row.get("version") or 1),
         "updated_by": row.get("updated_by") or "system",
         "updated_at": row.get("updated_at"),
+        "agent_profiles": load_agent_profiles(conn),
     }
     if include_secret:
         result["api_key"] = effective_key
     return result
+
+
+def load_agent_profiles(conn) -> dict[str, dict]:
+    rows = {r["agent_key"]: r for r in conn.execute("SELECT * FROM agent_profiles").fetchall()}
+    profiles: dict[str, dict] = {}
+    for key, meta in DEFAULT_AGENT_PROFILES.items():
+        row = rows.get(key) or {}
+        profiles[key] = {
+            "agent_key": key,
+            "name": meta["name"],
+            "group": meta["group"],
+            "description": meta["description"],
+            "variables": meta["variables"],
+            "schema_name": meta["schema_name"],
+            "schema_preview": meta["schema_preview"],
+            "system_prompt": row.get("system_prompt", meta["default_system_prompt"]),
+            "prompt_template": row.get("prompt_template", meta["default_prompt_template"]),
+            "allowed_tools": list(
+                row.get("allowed_tools")
+                if row.get("allowed_tools") is not None
+                else meta["default_tools"]
+            ),
+            "effort": row.get("effort", meta["default_effort"]),
+            "model_override": row.get("model_override", ""),
+            "timeout_override": row.get("timeout_override"),
+            "max_budget_override": float(row["max_budget_override"])
+            if row.get("max_budget_override") is not None
+            else None,
+            "is_customized": bool(row.get("is_customized", False)),
+            "version": int(row.get("version") or 1),
+            "updated_by": row.get("updated_by") or "system",
+            "updated_at": row.get("updated_at"),
+        }
+    return profiles
+
+
+def save_agent_profile(
+    conn,
+    agent_key: str,
+    *,
+    system_prompt: str,
+    prompt_template: str,
+    allowed_tools: list[str],
+    effort: str,
+    model_override: str,
+    timeout_override: int | None,
+    max_budget_override: float | None,
+    actor: str,
+) -> dict:
+    if agent_key not in DEFAULT_AGENT_PROFILES:
+        raise LookupError(f"未找到 Agent 配置: {agent_key}")
+    tpl = prompt_template.strip()
+    if not tpl:
+        raise ValueError("任务 Prompt 模板不能为空")
+    tools = validate_agent_tools(allowed_tools)
+    eff = effort.strip()
+    if eff not in ALLOWED_EFFORTS:
+        raise ValueError("推理强度无效")
+    model_name = model_override.strip()
+    if model_name.startswith("-"):
+        raise ValueError("专属模型名称不能以 '-' 开头")
+    if timeout_override is not None and not 10 <= timeout_override <= 1800:
+        raise ValueError("专属超时时间须在 10 到 1800 秒之间")
+    if max_budget_override is not None and not 0.05 <= max_budget_override <= 20:
+        raise ValueError("专属预算上限须在 0.05 到 20 USD 之间")
+
+    conn.execute(
+        """
+        UPDATE agent_profiles
+           SET system_prompt = %s,
+               prompt_template = %s,
+               allowed_tools = %s,
+               effort = %s,
+               model_override = %s,
+               timeout_override = %s,
+               max_budget_override = %s,
+               is_customized = true,
+               version = version + 1,
+               updated_by = %s,
+               updated_at = clock_timestamp()
+         WHERE agent_key = %s
+        """,
+        (
+            system_prompt.strip(),
+            tpl,
+            Jsonb(tools),
+            eff,
+            model_name,
+            timeout_override,
+            max_budget_override,
+            actor,
+            agent_key,
+        ),
+    )
+    return load_agent_profiles(conn)[agent_key]
+
+
+def reset_agent_profile(conn, agent_key: str, *, actor: str) -> dict:
+    if agent_key not in DEFAULT_AGENT_PROFILES:
+        raise LookupError(f"未找到 Agent 配置: {agent_key}")
+    meta = DEFAULT_AGENT_PROFILES[agent_key]
+    conn.execute(
+        """
+        UPDATE agent_profiles
+           SET system_prompt = %s,
+               prompt_template = %s,
+               allowed_tools = %s,
+               effort = %s,
+               model_override = '',
+               timeout_override = NULL,
+               max_budget_override = NULL,
+               is_customized = false,
+               version = version + 1,
+               updated_by = %s,
+               updated_at = clock_timestamp()
+         WHERE agent_key = %s
+        """,
+        (
+            meta["default_system_prompt"],
+            meta["default_prompt_template"],
+            Jsonb(meta["default_tools"]),
+            meta["default_effort"],
+            actor,
+            agent_key,
+        ),
+    )
+    return load_agent_profiles(conn)[agent_key]
 
 
 def save_model_settings(

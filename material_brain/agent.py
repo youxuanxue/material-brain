@@ -1,4 +1,4 @@
-"""Sandboxed Claude CLI runner and dual-loop Agent pipelines for MaterialBrain."""
+"""Sandboxed Claude CLI runner and hot-configurable dual-loop Agent pipelines for MaterialBrain."""
 
 from __future__ import annotations
 
@@ -29,10 +29,14 @@ from .schemas import (
 )
 
 MAX_OUTPUT_BYTES = 4_000_000
+MAX_INLINE_SANDBOX_BYTES = 500_000
 DEFAULT_BASE_URL = "https://api.tokenkey.dev"
 DEFAULT_MODEL = "gpt-6.3-astra"
 DEFAULT_TIMEOUT_SECONDS = 600
 DEFAULT_MAX_BUDGET_USD = 2.0
+
+ALLOWED_SANDBOX_TOOLS = ("Read", "Grep", "Glob")
+ALLOWED_EFFORTS = ("", "low", "medium", "high")
 
 
 class AgentExecutionError(RuntimeError):
@@ -41,6 +45,140 @@ class AgentExecutionError(RuntimeError):
     def __init__(self, code: str, message: str):
         self.code = code
         super().__init__(f"{code}: {message}")
+
+
+def validate_agent_tools(tools: list[str] | tuple[str, ...]) -> list[str]:
+    """Validate that configured tools stay strictly within the read-only sandbox allowlist."""
+    cleaned: list[str] = []
+    for item in tools:
+        name = str(item).strip()
+        if not name:
+            continue
+        if name not in ALLOWED_SANDBOX_TOOLS:
+            raise ValueError(f"只读沙箱仅允许 {ALLOWED_SANDBOX_TOOLS}，禁止启用 {name!r}")
+        if name not in cleaned:
+            cleaned.append(name)
+    return cleaned
+
+
+DEFAULT_AGENT_PROFILES: dict[str, dict] = {
+    "material_extract": {
+        "name": "素材三层抽取 Agent",
+        "group": "素材库闭环",
+        "description": "阅读原素材（metadata / fulltext / pages），抽取 L1 研究单元、L2 定量实测与科学结论、L3 原文定位。",
+        "variables": ("{domain_name}", "{domain_description}", "{focus_hints}", "{material_type}"),
+        "schema_name": "THREE_LAYER_SCHEMA",
+        "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
+        "default_tools": ["Read", "Grep", "Glob"],
+        "default_effort": "",
+        "default_system_prompt": "",
+        "default_prompt_template": (
+            "你是 MaterialBrain（MB）材料科学知识抽取专家。请查看 `source/metadata.json`、`source/fulltext.md` 与 `source/pages/page-*.md`。\n"
+            "目标领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
+            "素材类型：{material_type}。\n"
+            "请抽取正交三层架构信息并严格满足 JSON Schema：\n"
+            "1. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition）。\n"
+            "2. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id。\n"
+            "3. L2 `findings`：科学结论与判断，绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
+            "4. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role）。\n"
+            "严禁产生孤立 L2 记录或悬空 locator_id。"
+        ),
+    },
+    "material_closure_repair": {
+        "name": "三层闭合自修复 Agent",
+        "group": "素材库闭环",
+        "description": "当抽取结果未通过确定性引用闭合校验时，对照报错清单与原文自动修复悬空引用。",
+        "variables": ("{closure_errors}",),
+        "schema_name": "THREE_LAYER_SCHEMA",
+        "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
+        "default_tools": ["Read", "Grep", "Glob"],
+        "default_effort": "",
+        "default_system_prompt": "",
+        "default_prompt_template": (
+            "你上一轮生成的 `source/invalid_draft.json` 未通过确定性引用闭合校验：\n"
+            "{closure_errors}\n"
+            "请结合 `source/fulltext.md` 修复上述闭合错误，输出完整合法的三层 JSON。"
+        ),
+    },
+    "material_audit": {
+        "name": "素材独立回源核验 Agent",
+        "group": "素材库闭环",
+        "description": "独立会话对照原素材与抽取草稿，逐条核验准确率（Precision）与召回率（Recall）并标出存疑/漏项。",
+        "variables": ("{domain_name}",),
+        "schema_name": "AUDIT_REPORT_SCHEMA",
+        "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
+        "default_tools": ["Read", "Grep", "Glob"],
+        "default_effort": "",
+        "default_system_prompt": "",
+        "default_prompt_template": (
+            "你是独立的材料科学审校员（领域：{domain_name}）。请对照原素材 `source/fulltext.md`、`source/pages/page-*.md` 与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
+            "1. 评估 precision_rate（0~1）：抽取出的测量数值、单位、条件、样品归属与判断忠实于原文的比例；指出任何存疑项到 flagged_items。\n"
+            "2. 评估 recall_rate（0~1）：原素材核心实验结果与关键结论被覆盖的比例；指出遗漏的重要实验或结论到 missed_candidates。\n"
+            "3. 用中文给出简明 summary。"
+        ),
+    },
+    "rd_plan": {
+        "name": "研发方案与标题设计 Agent",
+        "group": "研发空间闭环",
+        "description": "检索同领域已确认三层资产，根据研究目标自动拟定任务标题（generated_title）与对照实验方案。",
+        "variables": ("{domain_name}", "{domain_description}", "{focus_hints}"),
+        "schema_name": "RD_PLAN_SCHEMA",
+        "schema_preview": json.dumps(RD_PLAN_SCHEMA, ensure_ascii=False, indent=2),
+        "default_tools": ["Read", "Grep", "Glob"],
+        "default_effort": "",
+        "default_system_prompt": "",
+        "default_prompt_template": (
+            "你是 MaterialBrain（MB）材料研发方案设计专家。目标领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
+            "请读取 `source/fulltext.md`（研发目标）以及 `source/domain_materials.json`（同领域已确认的三层结构化素材）。\n"
+            "完成以下输出：\n"
+            "1. 根据研发目标自动提炼一个简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
+            "2. 提出明确科学/工程假设 `hypothesis`，并在 `evidence_citations` 中准确引用 `material_id` 与 `item_id`（measurement_id 或 finding_id）；\n"
+            "3. 在 `experimental_matrix` 给出对照与候选样品配方/工艺矩阵；\n"
+            "4. 明确 `test_protocol`、`success_criteria`（指标、目标值、单位、测试方法）与 `risk_boundaries`。"
+        ),
+    },
+    "rd_feedback": {
+        "name": "回流评估与新素材生成 Agent",
+        "group": "研发空间闭环",
+        "description": "对照锁定方案与实测回流记录，评估目标达成度并直接产出新的 experiment_record 三层素材。",
+        "variables": ("{domain_name}",),
+        "schema_name": "RD_FEEDBACK_EVAL_SCHEMA",
+        "schema_preview": json.dumps(RD_FEEDBACK_EVAL_SCHEMA, ensure_ascii=False, indent=2),
+        "default_tools": ["Read", "Grep", "Glob"],
+        "default_effort": "",
+        "default_system_prompt": "",
+        "default_prompt_template": (
+            "你是 MaterialBrain（MB）研发数据分析专家。领域：{domain_name}。\n"
+            "请读取 `source/fulltext.md`（包含研发目标、锁定方案与本次实验回流实测数据）。\n"
+            "完成两件事：\n"
+            "1. 评估本次实验对目标的达成度（achieved / partial / not_achieved）、evaluation_summary 与 next_iteration_advice；\n"
+            "2. 将本次锁定方案与回流实测整理为一篇完整的三层结构化新素材 `new_material`（用于沉淀进素材库），要求严格通过三层引用闭合。"
+        ),
+    },
+    "rd_feedback_audit": {
+        "name": "回流新素材独立核验 Agent",
+        "group": "研发空间闭环",
+        "description": "对照原始实验回流记录与新生成的三层实验素材，独立核算准确率与召回率。",
+        "variables": ("{domain_name}",),
+        "schema_name": "AUDIT_REPORT_SCHEMA",
+        "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
+        "default_tools": ["Read", "Grep", "Glob"],
+        "default_effort": "",
+        "default_system_prompt": "",
+        "default_prompt_template": (
+            "请对照 `source/fulltext.md`（原始实验方案与回流记录，领域：{domain_name}）与 `source/extracted_draft.json`（新生成的实验记录三层草稿），"
+            "核验 precision_rate、recall_rate、flagged_items 与 missed_candidates。"
+        ),
+    },
+}
+
+
+def render_prompt_template(template: str, variables: dict[str, str]) -> str:
+    """Safely substitute known {var} tokens without breaking literal JSON braces."""
+    rendered = template
+    for key, value in variables.items():
+        rendered = rendered.replace("{" + key + "}", value)
+    return rendered
 
 
 def _canonical(value: object) -> str:
@@ -85,9 +223,15 @@ def build_claude_command(
     model: str,
     budget: float,
     schema: dict,
+    *,
+    tools: list[str] | tuple[str, ...] | None = None,
+    system_prompt: str = "",
+    effort: str = "",
 ) -> list[str]:
     """Build the restricted read-only sandbox Claude CLI command."""
-    return [
+    tool_list = list(ALLOWED_SANDBOX_TOOLS) if tools is None else validate_agent_tools(tools)
+    tools_arg = ",".join(tool_list)
+    cmd = [
         executable,
         "--bare",
         "--safe-mode",
@@ -96,9 +240,9 @@ def build_claude_command(
         "--model",
         model,
         "--tools",
-        "Read,Grep,Glob",
+        tools_arg,
         "--allowedTools",
-        "Read,Grep,Glob",
+        tools_arg,
         "--permission-mode",
         "dontAsk",
         "--permission-prompts",
@@ -118,6 +262,11 @@ def build_claude_command(
         "",
         "--no-chrome",
     ]
+    if effort in ("low", "medium", "high"):
+        cmd.extend(["--effort", effort])
+    if system_prompt.strip():
+        cmd.extend(["--append-system-prompt", system_prompt.strip()])
+    return cmd
 
 
 def build_child_env(api_key: str, endpoint: str, config_dir: Path) -> dict[str, str]:
@@ -149,6 +298,48 @@ def build_child_env(api_key: str, endpoint: str, config_dir: Path) -> dict[str, 
     return env
 
 
+def _inline_sandbox_context(work_dir: Path) -> str:
+    """When an Agent is configured with zero tools, inline source/ files into the prompt."""
+    source_dir = work_dir / "source"
+    if not source_dir.exists():
+        return ""
+    parts: list[str] = []
+    total = 0
+    for path in sorted(source_dir.rglob("*")):
+        if not path.is_file() or path.parent.name == "pages":
+            continue
+        rel = path.relative_to(work_dir)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        remaining = MAX_INLINE_SANDBOX_BYTES - total
+        if remaining <= 0:
+            break
+        if len(text) > remaining:
+            text = text[:remaining] + "\n...(内容已截断)"
+        parts.append(f"### {rel}\n```text\n{text}\n```")
+        total += len(text)
+    return (
+        "\n\n【只读沙箱内联上下文（当前已禁用文件工具）】\n" + "\n\n".join(parts) if parts else ""
+    )
+
+
+def _profile_for(settings: dict, stage: str) -> dict:
+    profiles = settings.get("agent_profiles") or {}
+    if stage in profiles:
+        return profiles[stage]
+    meta = DEFAULT_AGENT_PROFILES.get(stage) or {}
+    return {
+        "agent_key": stage,
+        "system_prompt": meta.get("default_system_prompt", ""),
+        "prompt_template": meta.get("default_prompt_template", ""),
+        "allowed_tools": list(meta.get("default_tools", ALLOWED_SANDBOX_TOOLS)),
+        "effort": meta.get("default_effort", ""),
+        "model_override": "",
+        "timeout_override": None,
+        "max_budget_override": None,
+        "is_customized": False,
+    }
+
+
 def invoke_claude_sandbox(
     prompt: str,
     schema: dict,
@@ -162,7 +353,8 @@ def invoke_claude_sandbox(
     if not executable:
         raise AgentExecutionError("AGENT_CLI_MISSING", "未找到 claude CLI 可执行文件")
 
-    model = str(settings.get("model") or DEFAULT_MODEL).strip()
+    profile = _profile_for(settings, stage)
+    model = str(profile.get("model_override") or settings.get("model") or DEFAULT_MODEL).strip()
     if not model or model.startswith("-"):
         raise AgentExecutionError("AGENT_CONFIG", "模型名称无效")
 
@@ -173,9 +365,29 @@ def invoke_claude_sandbox(
             "AGENT_CONFIG", "请先在「系统配置」设置有效的 HTTPS 地址与 API Key"
         )
 
-    timeout = float(settings.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS)
-    budget = float(settings.get("max_budget_usd") or DEFAULT_MAX_BUDGET_USD)
-    command = build_claude_command(executable, model, budget, schema)
+    timeout = float(
+        profile.get("timeout_override")
+        or settings.get("timeout_seconds")
+        or DEFAULT_TIMEOUT_SECONDS
+    )
+    budget = float(
+        profile.get("max_budget_override")
+        or settings.get("max_budget_usd")
+        or DEFAULT_MAX_BUDGET_USD
+    )
+    tools = validate_agent_tools(profile.get("allowed_tools", ALLOWED_SANDBOX_TOOLS))
+    effort = str(profile.get("effort") or "")
+    system_prompt = str(profile.get("system_prompt") or "")
+
+    command = build_claude_command(
+        executable,
+        model,
+        budget,
+        schema,
+        tools=tools,
+        system_prompt=system_prompt,
+        effort=effort,
+    )
 
     execution_id = str(uuid4())
     started_at = datetime.now(UTC).isoformat()
@@ -189,6 +401,7 @@ def invoke_claude_sandbox(
         work_dir = root / "workspace"
         work_dir.mkdir(mode=0o755)
         sandbox_setup(work_dir)
+        final_prompt = prompt if tools else prompt + _inline_sandbox_context(work_dir)
         child_env = build_child_env(api_key, endpoint, config_dir)
 
         with (
@@ -196,7 +409,7 @@ def invoke_claude_sandbox(
             tempfile.TemporaryFile(dir=root) as output_file,
             tempfile.TemporaryFile(dir=root) as error_file,
         ):
-            input_file.write(prompt.encode("utf-8"))
+            input_file.write(final_prompt.encode("utf-8"))
             input_file.seek(0)
             try:
                 proc = subprocess.Popen(
@@ -266,12 +479,15 @@ def invoke_claude_sandbox(
         "stage": stage,
         "agent": "claude",
         "model": model,
+        "tools": tools,
+        "effort": effort,
+        "is_customized": bool(profile.get("is_customized")),
         "provider_endpoint": endpoint,
         "execution_id": execution_id,
         "started_at": started_at,
         "completed_at": datetime.now(UTC).isoformat(),
         "duration_ms": round((time.monotonic() - started) * 1000),
-        "input_hash": _hash({"prompt": prompt, "stage": stage}),
+        "input_hash": _hash({"prompt": final_prompt, "stage": stage}),
         "schema_hash": _hash(schema),
         "output_hash": _hash(output),
         "usage": {
@@ -339,16 +555,15 @@ def run_material_pipeline(
     if instruction and material.get("three_layer_draft"):
         extra["current_draft.json"] = material["three_layer_draft"]
 
-    base_prompt = (
-        f"你是 MaterialBrain（MB）材料科学知识抽取专家。请使用只读工具（Read/Grep/Glob）查看 `source/metadata.json`、`source/fulltext.md` 与 `source/pages/page-*.md`。\n"
-        f"目标领域：{domain_info['name']}（{domain_info.get('description', '')}）；关注重点：{domain_info.get('focus_hints', '')}。\n"
-        f"素材类型：{material['material_type']}。\n"
-        "请抽取正交三层架构信息并严格满足 JSON Schema：\n"
-        "1. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition）。\n"
-        "2. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id。\n"
-        "3. L2 `findings`：科学结论与判断，绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
-        "4. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role）。\n"
-        "严禁产生孤立 L2 记录或悬空 locator_id。"
+    extract_tpl = _profile_for(settings, "material_extract")["prompt_template"]
+    base_prompt = render_prompt_template(
+        extract_tpl,
+        {
+            "domain_name": domain_info["name"],
+            "domain_description": domain_info.get("description", ""),
+            "focus_hints": domain_info.get("focus_hints", ""),
+            "material_type": material["material_type"],
+        },
     )
     if instruction:
         base_prompt += (
@@ -370,11 +585,12 @@ def run_material_pipeline(
         if progress_cb:
             progress_cb("检测到三层引用未闭合，正在自动修复")
         repair_extra = {**extra, "invalid_draft.json": draft}
-        repair_prompt = (
-            "你上一轮生成的 `source/invalid_draft.json` 未通过确定性引用闭合校验：\n"
-            + "\n".join(f"- {e}" for e in closure_errors)
-            + "\n请结合 `source/fulltext.md` 修复上述闭合错误，输出完整合法的三层 JSON。"
-        )
+        error_bullets = "\n".join(f"- {e}" for e in closure_errors)
+        repair_tpl = _profile_for(settings, "material_closure_repair")["prompt_template"]
+        if "{closure_errors}" in repair_tpl:
+            repair_prompt = render_prompt_template(repair_tpl, {"closure_errors": error_bullets})
+        else:
+            repair_prompt = repair_tpl + "\n\n【闭合校验错误】\n" + error_bullets
         draft, prov_fix = runner(
             repair_prompt,
             THREE_LAYER_SCHEMA,
@@ -392,12 +608,8 @@ def run_material_pipeline(
     if progress_cb:
         progress_cb("独立回源核验抽取准确率（Precision）与召回率（Recall）")
 
-    audit_prompt = (
-        "你是独立的材料科学审校员。请使用只读工具（Read/Grep/Glob）对照原素材 `source/fulltext.md`、`source/pages/page-*.md` 与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
-        "1. 评估 precision_rate（0~1）：抽取出的测量数值、单位、条件、样品归属与判断忠实于原文的比例；指出任何存疑项到 flagged_items。\n"
-        "2. 评估 recall_rate（0~1）：原素材核心实验结果与关键结论被覆盖的比例；指出遗漏的重要实验或结论到 missed_candidates。\n"
-        "3. 用中文给出简明 summary。"
-    )
+    audit_tpl = _profile_for(settings, "material_audit")["prompt_template"]
+    audit_prompt = render_prompt_template(audit_tpl, {"domain_name": domain_info["name"]})
     audit_raw, prov2 = runner(
         audit_prompt,
         AUDIT_REPORT_SCHEMA,
@@ -455,14 +667,14 @@ def run_rd_plan_pipeline(
             extra_files=extra,
         )
 
-    prompt = (
-        f"你是 MaterialBrain（MB）材料研发方案设计专家。目标领域：{domain_info['name']}（{domain_info.get('description', '')}）。\n"
-        "请使用只读工具（Read/Grep/Glob）读取 `source/fulltext.md`（研发目标）以及 `source/domain_materials.json`（同领域已确认的三层结构化素材）。\n"
-        "完成以下输出：\n"
-        "1. 根据研发目标自动提炼一个简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
-        "2. 提出明确科学/工程假设 `hypothesis`，并在 `evidence_citations` 中准确引用 `material_id` 与 `item_id`（measurement_id 或 finding_id）；\n"
-        "3. 在 `experimental_matrix` 给出对照与候选样品配方/工艺矩阵；\n"
-        "4. 明确 `test_protocol`、`success_criteria`（指标、目标值、单位、测试方法）与 `risk_boundaries`。"
+    plan_tpl = _profile_for(settings, "rd_plan")["prompt_template"]
+    prompt = render_prompt_template(
+        plan_tpl,
+        {
+            "domain_name": domain_info["name"],
+            "domain_description": domain_info.get("description", ""),
+            "focus_hints": domain_info.get("focus_hints", ""),
+        },
     )
     if instruction:
         prompt += (
@@ -510,13 +722,8 @@ def run_rd_feedback_pipeline(
             fulltext=combined_md,
         )
 
-    prompt = (
-        f"你是 MaterialBrain（MB）研发数据分析专家。领域：{domain_info['name']}。\n"
-        "请使用只读工具读取 `source/fulltext.md`（包含研发目标、锁定方案与本次实验回流实测数据）。\n"
-        "完成两件事：\n"
-        "1. 评估本次实验对目标的达成度（achieved / partial / not_achieved）、evaluation_summary 与 next_iteration_advice；\n"
-        "2. 将本次锁定方案与回流实测整理为一篇完整的三层结构化新素材 `new_material`（用于沉淀进素材库），要求严格通过三层引用闭合。"
-    )
+    fb_tpl = _profile_for(settings, "rd_feedback")["prompt_template"]
+    prompt = render_prompt_template(fb_tpl, {"domain_name": domain_info["name"]})
     eval_out, prov1 = runner(prompt, RD_FEEDBACK_EVAL_SCHEMA, _setup, settings, stage="rd_feedback")
     provenances.append(prov1)
     errs = validate_rd_feedback_eval(eval_out)
@@ -538,10 +745,8 @@ def run_rd_feedback_pipeline(
             extra_files={"extracted_draft.json": new_material_draft},
         )
 
-    audit_prompt = (
-        "请使用只读工具对照 `source/fulltext.md`（原始实验方案与回流记录）与 `source/extracted_draft.json`（新生成的实验记录三层草稿），"
-        "核验 precision_rate、recall_rate、flagged_items 与 missed_candidates。"
-    )
+    audit_tpl = _profile_for(settings, "rd_feedback_audit")["prompt_template"]
+    audit_prompt = render_prompt_template(audit_tpl, {"domain_name": domain_info["name"]})
     audit_raw, prov2 = runner(
         audit_prompt, AUDIT_REPORT_SCHEMA, _audit_setup, settings, stage="rd_feedback_audit"
     )

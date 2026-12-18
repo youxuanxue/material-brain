@@ -122,14 +122,33 @@ def test_parser_ssrf_and_readonly_sandbox(tmp_path: Path):
 
 
 def test_claude_cli_restricted_sandbox_and_env(tmp_path: Path, monkeypatch):
+    assert agent.validate_agent_tools(["Read", "Grep", "Read"]) == ["Read", "Grep"]
+    assert agent.validate_agent_tools([]) == []
+    for forbidden in (["Bash"], ["Write"], ["Read", "Edit"]):
+        with pytest.raises(ValueError):
+            agent.validate_agent_tools(forbidden)
+
     cmd = agent.build_claude_command(
-        "/usr/local/bin/claude", "gpt-6.3-astra", 2.0, schemas.THREE_LAYER_SCHEMA
+        "/usr/local/bin/claude",
+        "gpt-6.3-astra",
+        2.0,
+        schemas.THREE_LAYER_SCHEMA,
+        tools=["Read"],
+        system_prompt="严禁估算未报告数值",
+        effort="high",
     )
     assert "--bare" in cmd
     assert "--safe-mode" in cmd
     assert "--restricted" in cmd
-    assert "Read,Grep,Glob" in cmd
+    assert cmd[cmd.index("--tools") + 1] == "Read"
+    assert cmd[cmd.index("--effort") + 1] == "high"
+    assert cmd[cmd.index("--append-system-prompt") + 1] == "严禁估算未报告数值"
     assert "--json-schema" in cmd
+
+    cmd_notool = agent.build_claude_command(
+        "/usr/local/bin/claude", "gpt-6.3-astra", 2.0, schemas.THREE_LAYER_SCHEMA, tools=[]
+    )
+    assert cmd_notool[cmd_notool.index("--tools") + 1] == ""
 
     monkeypatch.setenv("HOST_SECRET_XYZ", "never-leak")
     env = agent.build_child_env("sk-key-1", "https://api.tokenkey.dev", tmp_path)

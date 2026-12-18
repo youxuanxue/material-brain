@@ -271,3 +271,56 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
     assert "Exp-5 160°C 耐热涂覆实验记录" in client.get("/library?view=measurements").get_data(
         as_text=True
     )
+
+    # 3. Hot-reload Agent profile in /settings -> next worker run uses updated prompt & model immediately
+    ag_html = client.get("/settings?tab=agents&agent=material_extract").get_data(as_text=True)
+    assert "素材三层抽取 Agent" in ag_html
+    res_ag = client.post(
+        "/settings/agents/material_extract",
+        data={
+            "_csrf": _csrf(ag_html),
+            "allowed_tools": ["Read"],
+            "effort": "high",
+            "model_override": "gpt-6.3-astra-hot",
+            "timeout_override": "180",
+            "max_budget_override": "1.0",
+            "system_prompt": "仅依据实测数据",
+            "prompt_template": "HOT_RELOADED_PROMPT 领域：{domain_name} 类型：{material_type}",
+        },
+        follow_redirects=True,
+    )
+    assert "已保存并热生效" in res_ag.get_data(as_text=True)
+
+    seen_calls: list[tuple[str, str, list[str]]] = []
+
+    def _recording_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        prof = settings["agent_profiles"][stage]
+        seen_calls.append((stage, prompt, prof["allowed_tools"], prof["model_override"]))
+        return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+
+    src_html = client.get("/sources").get_data(as_text=True)
+    client.post(
+        "/sources",
+        data={
+            "_csrf": _csrf(src_html),
+            "domain_code": "separator-coating",
+            "material_type": "paper",
+            "raw_text": "热收缩率 3.1%",
+        },
+    )
+    assert worker.process_next_run(runner=_recording_runner)
+    extract_call = next(c for c in seen_calls if c[0] == "material_extract")
+    assert extract_call[1].startswith("HOT_RELOADED_PROMPT 领域：隔膜涂层 类型：paper")
+    assert extract_call[2] == ["Read"]
+    assert extract_call[3] == "gpt-6.3-astra-hot"
+
+    # Reset back to factory default
+    ag_html = client.get("/settings?tab=agents&agent=material_extract").get_data(as_text=True)
+    res_reset = client.post(
+        "/settings/agents/material_extract/reset",
+        data={"_csrf": _csrf(ag_html)},
+        follow_redirects=True,
+    )
+    assert "已恢复出厂默认配置" in res_reset.get_data(as_text=True)

@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import db, parser, schemas
+from . import agent, db, parser, schemas
 
 DUMMY_HASH = generate_password_hash(secrets.token_hex(24))
 
@@ -587,7 +587,6 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     @app.route("/settings", methods=["GET", "POST"])
     def settings():
         c = conn()
-        saved_msg = ""
         if request.method == "POST":
             db.save_model_settings(
                 c,
@@ -599,18 +598,70 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 expected_version=int(request.form.get("version", "1")),
                 actor=current_actor(),
             )
-            saved_msg = "模型配置已保存（API Key 已加密存储，不在页面回显）"
-        domain_msg = "研发领域已保存" if request.args.get("domain_saved") == "1" else ""
+            return redirect("/settings?tab=runtime&saved=1", code=303)
+
+        tab = request.args.get("tab", "agents").strip()
+        if tab not in ("agents", "runtime", "domains"):
+            tab = "agents"
+        selected_agent = request.args.get("agent", "material_extract").strip()
+        if selected_agent not in agent.DEFAULT_AGENT_PROFILES:
+            selected_agent = "material_extract"
+
         cfg = db.load_model_settings(c, include_secret=False)
+        profiles = cfg["agent_profiles"]
+        domains = db.list_domains(c)
+        customized_count = sum(1 for p in profiles.values() if p["is_customized"])
+
+        saved_msg = ""
+        if request.args.get("saved") == "1":
+            saved_msg = "模型与运行时配置已保存并立即生效（API Key 加密存储，永不回显）"
+        elif request.args.get("agent_saved") == "1":
+            saved_msg = (
+                f"「{profiles[selected_agent]['name']}」已保存并热生效，下次任务立即使用新配置"
+            )
+        elif request.args.get("agent_reset") == "1":
+            saved_msg = f"「{profiles[selected_agent]['name']}」已恢复出厂默认配置"
+        elif request.args.get("domain_saved") == "1":
+            saved_msg = "研发领域字典已更新"
+
         return render_page(
             "settings.html",
             area="settings",
             title="系统配置",
+            tab=tab,
             cfg=cfg,
-            domains=db.list_domains(c),
+            profiles=profiles,
+            selected_agent=selected_agent,
+            active_profile=profiles[selected_agent],
+            allowed_tools=agent.ALLOWED_SANDBOX_TOOLS,
+            customized_count=customized_count,
+            domains=domains,
             saved_msg=saved_msg,
-            domain_msg=domain_msg,
         )
+
+    @app.post("/settings/agents/<agent_key>")
+    def settings_agent_save(agent_key: str):
+        c = conn()
+        raw_timeout = request.form.get("timeout_override", "").strip()
+        raw_budget = request.form.get("max_budget_override", "").strip()
+        db.save_agent_profile(
+            c,
+            agent_key,
+            system_prompt=request.form.get("system_prompt", ""),
+            prompt_template=request.form.get("prompt_template", ""),
+            allowed_tools=request.form.getlist("allowed_tools"),
+            effort=request.form.get("effort", ""),
+            model_override=request.form.get("model_override", ""),
+            timeout_override=int(raw_timeout) if raw_timeout else None,
+            max_budget_override=float(raw_budget) if raw_budget else None,
+            actor=current_actor(),
+        )
+        return redirect(f"/settings?tab=agents&agent={agent_key}&agent_saved=1", code=303)
+
+    @app.post("/settings/agents/<agent_key>/reset")
+    def settings_agent_reset(agent_key: str):
+        db.reset_agent_profile(conn(), agent_key, actor=current_actor())
+        return redirect(f"/settings?tab=agents&agent={agent_key}&agent_reset=1", code=303)
 
     @app.post("/settings/domains")
     def settings_domains():
@@ -632,6 +683,6 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("description", ""),
                 request.form.get("focus_hints", ""),
             )
-        return redirect("/settings?domain_saved=1#domains", code=303)
+        return redirect("/settings?tab=domains&domain_saved=1", code=303)
 
     return app

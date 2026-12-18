@@ -26,7 +26,8 @@
 - 数据库通过序列 `rd_task_seq` 为每条研发任务分配全局唯一不可变编号 `MB-RD-XXXX`。
 - Agent 在设计实验方案时同步输出 `generated_title`；若人类尚未人工编辑标题（`title_customized = false`），系统自动将任务标题更新为 `generated_title`。人类随时可通过任务详情页内联编辑标题（置 `title_customized = true`），此后 Agent 重生成方案不会覆盖人工标题。
 
-## 4. 只读沙箱与凭证安全边界
+## 4. 只读沙箱、Agent 热配置中心与凭证安全边界
 
-- 所有 `claude -p` 调用均在 `0700` 临时目录下运行，使用 `--bare --safe-mode --restricted --tools Read,Grep,Glob --allowedTools Read,Grep,Glob --permission-mode dontAsk --permission-prompts none --json-schema ...`。
-- 模型 API Key 使用 PostgreSQL 单例 `instance_config.fernet_key` 经 Fernet 加密保存，仅在子进程允许环境变量白名单中解密注入，永不回显至页面或日志。
+- **全产品 Agent 集中热编排（`agent_profiles`）**：素材三层抽取（`material_extract`）、闭合自修复（`material_closure_repair`）、独立回源核验（`material_audit`）、研发方案与标题设计（`rd_plan`）、回流评估与新素材生成（`rd_feedback`）、回流素材核验（`rd_feedback_audit`）共 6 个 Agent 角色，全部在系统配置（`/settings?tab=agents`）统一管理 Prompt 模板、追加系统提示词、只读工具白名单、推理强度（`--effort`）及阶段专属模型/超时/预算覆盖，保存后无需重启立即热生效。
+- **只读沙箱与工具白名单**：所有 `claude -p` 调用均在 `0700` 临时目录下运行，使用 `--bare --safe-mode --restricted --permission-mode dontAsk --permission-prompts none --json-schema ...`；工具白名单严格限定为 `Read`、`Grep`、`Glob`（或无工具内联推理），后端硬性拒绝 `Bash`/`Write`/`Edit` 等越权工具。
+- **凭证安全**：模型 API Key 使用 PostgreSQL 单例 `instance_config.fernet_key` 经 Fernet 加密保存，仅在子进程允许环境变量白名单中解密注入，永不回显至页面或日志。
