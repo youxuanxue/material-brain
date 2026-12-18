@@ -39,4 +39,6 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 - **只读沙箱**：`claude -p` 运行于 `0700` 临时目录，输入文件只读 `0444`，启用 `--bare --safe-mode --restricted --permission-mode dontAsk --permission-prompts none --strict-mcp-config`，工具白名单硬性限制为 `("Read", "Grep", "Glob")` 子集。
 - **SSRF 逐跳防护**：公开 URL 抓取禁止内网/保留/回环地址与 URL 凭据，且通过自定义 `_SafeRedirectHandler` 限制最多 5 跳并在每一跳重定向目标上重新执行 DNS 解析与私有 IP 拦截。
 - **离线文档解析防线**：`.docx` / `.xlsx` 基于标准库 `zipfile` + `xml.etree.ElementTree` 解析，限制压缩包条目数与解压总字节上限（防 zip bomb），并在 XML 解析前显式拒绝 `<!DOCTYPE` / `<!ENTITY`（防 XXE / 实体扩展）。
-- **凭证安全**：API Key 经 Fernet 加密存库，仅注入最小化白名单子进程环境变量，永不回显至界面或日志。
+- **凭证安全与脱敏核对**：API Key 经 Fernet 加密存库，仅注入最小化白名单子进程环境变量；界面与状态栏仅脱敏展示前 4 位与后 4 位（如 `sk-s****t-mb`）供运营核对，永不回显完整明文或写入日志。
+- **素材软删除与恢复**：`materials` 支持 `status = 'deleted'`（记录 `pre_delete_status`、`deleted_by`、`deleted_at`）；常规列表、科学库投影与研发空间同领域知识检索自动排除已删除素材，`running` 状态素材不可直接删除，已删除素材可从「已删除（回收站）」筛选中一键恢复至原状态。
+- **沙箱网络代理隔离**：`build_child_env` 自动剔除 `claude` CLI 不兼容的 `socks*://` 环境代理，并支持在系统配置 `model_settings.proxy_url` 中配置经校验的 `http://` / `https://` 代理。

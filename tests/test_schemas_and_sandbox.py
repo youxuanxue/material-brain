@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from material_brain import agent, parser, schemas
+from material_brain import agent, db, parser, schemas
 
 
 def sample_three_layer(title: str = "测试陶瓷涂覆隔膜论文") -> dict:
@@ -156,10 +156,32 @@ def test_claude_cli_restricted_sandbox_and_env(tmp_path: Path, monkeypatch):
     assert cmd_notool[cmd_notool.index("--tools") + 1] == ""
 
     monkeypatch.setenv("HOST_SECRET_XYZ", "never-leak")
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://127.0.0.1:1171")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
     env = agent.build_child_env("sk-key-1", "https://api.tokenkey.dev", tmp_path)
     assert "HOST_SECRET_XYZ" not in env
+    assert "HTTPS_PROXY" not in env  # socks5 proxy must be stripped for claude CLI
+    assert env["HTTP_PROXY"] == "http://127.0.0.1:7890"
     assert env["ANTHROPIC_API_KEY"] == "sk-key-1"
     assert env["ANTHROPIC_BASE_URL"] == "https://api.tokenkey.dev"
+
+    env_explicit = agent.build_child_env(
+        "sk-key-1", "https://api.tokenkey.dev", tmp_path, proxy_url="http://127.0.0.1:8888"
+    )
+    assert env_explicit["HTTPS_PROXY"] == "http://127.0.0.1:8888"
+
+    # Error extraction prefers stdout JSON result over noisy unrecognized_model telemetry
+    detail = agent._extract_cli_failure_detail(
+        b'{"is_error":true,"result":"Unable to connect to API (ConnectionRefused)"}',
+        b'[claude-code:unrecognized_model] {"model":"gpt-6.3-astra"}\n',
+    )
+    assert "ConnectionRefused" in detail
+    assert "unrecognized_model" not in detail
+
+    assert db.mask_api_key("") == ""
+    assert db.mask_api_key("1234") == "****"
+    assert db.mask_api_key("sk-12345") == "sk****45"
+    assert db.mask_api_key("sk-tk-abcdef9876") == "sk-t****9876"
 
 
 def _make_docx(doc_xml: str) -> bytes:

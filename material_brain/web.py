@@ -33,21 +33,18 @@ STATUS_LABELS = {
     "confirmed": "已确认入库",
     "locked": "方案已锁定",
     "failed": "执行失败",
+    "deleted": "已删除",
 }
 
 
 def create_app(*, conn_factory=db.connect) -> Flask:
     app = Flask(__name__)
     with conn_factory() as conn:
+        db.init_schema(conn)
+        conn.commit()
         row = conn.execute(
             "SELECT signing_key FROM instance_config WHERE singleton = true"
         ).fetchone()
-        if not row:
-            db.init_schema(conn)
-            conn.commit()
-            row = conn.execute(
-                "SELECT signing_key FROM instance_config WHERE singleton = true"
-            ).fetchone()
         app.secret_key = row["signing_key"]
 
     app.config.update(
@@ -237,6 +234,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             type_filter=type_filter,
             status_filter=status_filter,
             open_new=open_new,
+            msg=request.args.get("msg", "").strip(),
         )
 
     @app.get("/sources/<material_id>")
@@ -439,6 +437,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         mat = db.get_material(c, material_id)
         if mat["status"] == "running":
             raise ValueError("Agent 正在运行中，请勿重复重试")
+        if mat["status"] == "deleted":
+            raise ValueError("素材已删除，请先恢复后再重试")
         c.execute(
             """
             UPDATE materials
@@ -448,6 +448,16 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             (material_id,),
         )
         db.enqueue_run(c, "material_extract", material_id, mat["revision"] + 1, current_actor())
+        return redirect(f"/sources/{material_id}", code=303)
+
+    @app.post("/sources/<material_id>/delete")
+    def source_delete(material_id: str):
+        db.soft_delete_material(conn(), material_id, actor=current_actor())
+        return redirect("/sources?msg=deleted", code=303)
+
+    @app.post("/sources/<material_id>/restore")
+    def source_restore(material_id: str):
+        db.restore_material(conn(), material_id, actor=current_actor())
         return redirect(f"/sources/{material_id}", code=303)
 
     @app.get("/library")
@@ -711,6 +721,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 provider_base_url=request.form.get("provider_base_url", ""),
                 api_key=request.form.get("api_key", ""),
                 model=request.form.get("model", ""),
+                proxy_url=request.form.get("proxy_url", ""),
                 timeout_seconds=int(request.form.get("timeout_seconds", "600")),
                 max_budget_usd=float(request.form.get("max_budget_usd", "2.0")),
                 expected_version=int(request.form.get("version", "1")),
@@ -732,7 +743,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
 
         saved_msg = ""
         if request.args.get("saved") == "1":
-            saved_msg = "模型与运行时配置已保存并立即生效（API Key 加密存储，永不回显）"
+            masked = cfg["api_key_masked"] or "未配置"
+            saved_msg = f"模型与运行时配置已保存并立即生效（当前密钥：{masked}）"
         elif request.args.get("agent_saved") == "1":
             saved_msg = (
                 f"「{profiles[selected_agent]['name']}」已保存并热生效，下次任务立即使用新配置"

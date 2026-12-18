@@ -269,8 +269,10 @@ def build_claude_command(
     return cmd
 
 
-def build_child_env(api_key: str, endpoint: str, config_dir: Path) -> dict[str, str]:
-    """Strict allowlist environment for the child claude process."""
+def build_child_env(
+    api_key: str, endpoint: str, config_dir: Path, *, proxy_url: str = ""
+) -> dict[str, str]:
+    """Strict allowlist environment for the child claude process (filtering unsupported socks proxies)."""
     allowlist = (
         "PATH",
         "HOME",
@@ -286,7 +288,21 @@ def build_child_env(api_key: str, endpoint: str, config_dir: Path) -> dict[str, 
         "http_proxy",
         "no_proxy",
     )
-    env = {name: os.environ[name] for name in allowlist if name in os.environ}
+    proxy_vars = {"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"}
+    env: dict[str, str] = {}
+    for name in allowlist:
+        if name not in os.environ:
+            continue
+        val = os.environ[name]
+        if name in proxy_vars and val.strip().lower().startswith("socks"):
+            continue
+        env[name] = val
+
+    explicit_proxy = (proxy_url or "").strip()
+    if explicit_proxy:
+        for name in proxy_vars:
+            env[name] = explicit_proxy
+
     env.update(
         {
             "ANTHROPIC_API_KEY": api_key,
@@ -296,6 +312,27 @@ def build_child_env(api_key: str, endpoint: str, config_dir: Path) -> dict[str, 
         }
     )
     return env
+
+
+def _extract_cli_failure_detail(raw_stdout: bytes, raw_stderr: bytes) -> str:
+    """Prefer structured JSON error/result from stdout over noisy stderr model telemetry."""
+    if raw_stdout.strip():
+        try:
+            env = json.loads(raw_stdout.decode("utf-8", errors="replace"))
+            if isinstance(env, dict):
+                detail = str(env.get("result") or env.get("error") or "").strip()
+                if detail:
+                    return detail[:320]
+        except ValueError:
+            pass
+    stderr_lines = [
+        line.strip()
+        for line in raw_stderr.decode("utf-8", errors="replace").splitlines()
+        if line.strip() and "[claude-code:unrecognized_model]" not in line
+    ]
+    if stderr_lines:
+        return " ".join(stderr_lines)[:320]
+    return raw_stderr.decode("utf-8", errors="replace").strip()[:320]
 
 
 def _inline_sandbox_context(work_dir: Path) -> str:
@@ -402,7 +439,12 @@ def invoke_claude_sandbox(
         work_dir.mkdir(mode=0o755)
         sandbox_setup(work_dir)
         final_prompt = prompt if tools else prompt + _inline_sandbox_context(work_dir)
-        child_env = build_child_env(api_key, endpoint, config_dir)
+        child_env = build_child_env(
+            api_key,
+            endpoint,
+            config_dir,
+            proxy_url=str(settings.get("proxy_url") or ""),
+        )
 
         with (
             tempfile.TemporaryFile(dir=root) as input_file,
@@ -444,8 +486,11 @@ def invoke_claude_sandbox(
                     _stop_process(proc)
 
             if proc.returncode != 0:
+                output_file.seek(0)
                 error_file.seek(0)
-                err_tail = error_file.read(1024).decode("utf-8", errors="replace").strip()
+                err_tail = _extract_cli_failure_detail(
+                    output_file.read(8192), error_file.read(2048)
+                )
                 raise AgentExecutionError(
                     "AGENT_FAILED",
                     f"claude CLI 退出失败（exit {proc.returncode}）{': ' + err_tail if err_tail else ''}",
@@ -657,7 +702,25 @@ def run_rd_plan_pipeline(
     ]
 
     def _setup(work_dir: Path) -> None:
+        index_lines = [
+            f"# 领域「{domain_info['name']}」已确认三层素材索引（共 {len(knowledge_pack)} 篇）",
+            "",
+        ]
         extra: dict[str, object] = {"domain_materials.json": knowledge_pack}
+        for item in knowledge_pack:
+            mid = item["material_id"]
+            extra[f"materials/{mid}.json"] = item
+            tl = item.get("three_layer") or {}
+            units = tl.get("study_units") or []
+            meas = tl.get("measurements") or []
+            index_lines.append(
+                f"- `{mid}`（{item['material_type']}）：{item['title']} — {len(units)} 研究单元 / {len(meas)} 定量实测"
+            )
+            for m in meas[:6]:
+                index_lines.append(
+                    f"  - [{m.get('measurement_id', '')}] {m.get('metric', '')}: {m.get('value_text', '')} {m.get('unit', '')} ({m.get('conditions', '')})"
+                )
+        extra["domain_index.md"] = "\n".join(index_lines)
         if instruction and task.get("plan_draft"):
             extra["current_plan.json"] = task["plan_draft"]
         build_readonly_sandbox(

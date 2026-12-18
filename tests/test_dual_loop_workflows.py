@@ -155,7 +155,7 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
     )
     assert res.status_code == 200
 
-    # Settings encrypts API key and never echoes plaintext
+    # Settings encrypts API key and displays only 4-char prefix/suffix masked preview + HTTP proxy
     s_html = client.get("/settings").get_data(as_text=True)
     res = client.post(
         "/settings",
@@ -163,13 +163,34 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
             "_csrf": _csrf(s_html),
             "version": "1",
             "provider_base_url": "https://api.tokenkey.dev",
-            "api_key": "sk-secret-mb",
+            "api_key": "sk-secret-mb-9988",
             "model": "gpt-6.3-astra",
+            "proxy_url": "http://127.0.0.1:7890",
+            "timeout_seconds": "300",
+            "max_budget_usd": "1.5",
+        },
+        follow_redirects=True,
+    )
+    runtime_html = res.get_data(as_text=True)
+    assert "sk-secret-mb-9988" not in runtime_html
+    assert "sk-s****9988" in runtime_html
+    assert "http://127.0.0.1:7890" in runtime_html
+
+    # Reject socks5 proxy URL in settings
+    bad_proxy_res = client.post(
+        "/settings",
+        data={
+            "_csrf": _csrf(runtime_html),
+            "version": "2",
+            "provider_base_url": "https://api.tokenkey.dev",
+            "api_key": "",
+            "model": "gpt-6.3-astra",
+            "proxy_url": "socks5://127.0.0.1:1171",
             "timeout_seconds": "300",
             "max_budget_usd": "1.5",
         },
     )
-    assert "sk-secret-mb" not in res.get_data(as_text=True)
+    assert bad_proxy_res.status_code == 400
 
     # 1. Material upload -> Agent extract & audit -> HITL revise & edit -> confirm -> Science Library dual views
     src_html = client.get("/sources").get_data(as_text=True)
@@ -585,3 +606,98 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     reedit_html = res_reedit.get_data(as_text=True)
     assert "人工修订后待重新确认入库" in reedit_html
     assert "已由 <strong>researcher</strong> 确认入库" not in reedit_html
+
+
+def test_material_soft_delete_and_restore_lifecycle(temp_pg):
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    with db.connect() as conn:
+        running_mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="运行中禁止删除素材",
+            source_uri="",
+            file_name="run.md",
+            file_sha256="111",
+            file_bytes=b"run",
+            parsed_markdown="## Page 1\n\nrun",
+            created_by="researcher",
+            status="running",
+        )
+        conf_mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="软删除测试已确认素材",
+            source_uri="",
+            file_name="conf.md",
+            file_sha256="222",
+            file_bytes=b"conf",
+            parsed_markdown="## Page 1\n\nconf",
+            created_by="researcher",
+            status="waiting_human",
+        )
+        conn.execute(
+            "UPDATE materials SET three_layer_draft = %s, status = 'confirmed', confirmed_by = 'researcher' WHERE material_id = %s",
+            (json.dumps(sample_three_layer("软删除测试已确认素材")), conf_mat["material_id"]),
+        )
+        conn.commit()
+
+    src_html = client.get("/sources").get_data(as_text=True)
+    assert "软删除测试已确认素材" in src_html
+    assert "软删除测试已确认素材" in client.get("/library?view=measurements").get_data(as_text=True)
+
+    # Negative: running material cannot be deleted
+    res_run_del = client.post(
+        f"/sources/{running_mat['material_id']}/delete",
+        data={"_csrf": _csrf(src_html)},
+    )
+    assert res_run_del.status_code == 400
+
+    # Positive: soft delete hides from default /sources, /library, and domain knowledge pack
+    res_del = client.post(
+        f"/sources/{conf_mat['material_id']}/delete",
+        data={"_csrf": _csrf(src_html)},
+        follow_redirects=True,
+    )
+    assert res_del.status_code == 200
+    after_del_html = res_del.get_data(as_text=True)
+    assert "软删除测试已确认素材" not in after_del_html
+    assert "软删除测试已确认素材" not in client.get("/library?view=measurements").get_data(
+        as_text=True
+    )
+    with db.connect() as conn:
+        domain_ids = [
+            m["material_id"] for m in db.list_confirmed_domain_materials(conn, "separator-coating")
+        ]
+        assert conf_mat["material_id"] not in domain_ids
+
+    # Negative: deleted material cannot be edited or retried until restored
+    del_detail = client.get(f"/sources/{conf_mat['material_id']}").get_data(as_text=True)
+    assert "该素材已软删除" in del_detail
+    assert (
+        client.post(
+            f"/sources/{conf_mat['material_id']}/retry", data={"_csrf": _csrf(del_detail)}
+        ).status_code
+        == 400
+    )
+
+    # Visible under ?status=deleted and restorable back to confirmed
+    trash_html = client.get("/sources?status=deleted").get_data(as_text=True)
+    assert "软删除测试已确认素材" in trash_html
+    res_restore = client.post(
+        f"/sources/{conf_mat['material_id']}/restore",
+        data={"_csrf": _csrf(trash_html)},
+        follow_redirects=True,
+    )
+    assert res_restore.status_code == 200
+    assert "已确认入库" in res_restore.get_data(as_text=True)
+    assert "软删除测试已确认素材" in client.get("/library?view=measurements").get_data(as_text=True)

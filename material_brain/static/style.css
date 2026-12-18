@@ -493,3 +493,12 @@ textarea.sub-prompt-editor {
   font-size: 13px;
   min-width: 90px;
 }
+
+.badge-deleted {
+  background: #f1f5f9;
+  color: #64748b;
+  text-decoration: line-through;
+}
+.card-deleted {
+  opacity: 0.78;
+}

@@ -7,8 +7,8 @@
   </div>
   <div class="status-metric">
     <span class="label">API 密钥状态</span>
-    <span class="val {% if cfg.api_key_configured %}ok{% endif %}">
-      {{ "已加密就绪 · " + cfg.api_key_source if cfg.api_key_configured else "未配置" }}
+    <span class="val mono {% if cfg.api_key_configured %}ok{% endif %}">
+      {{ "已就绪 (" + cfg.api_key_source + ") · " + cfg.api_key_masked if cfg.api_key_configured else "未配置" }}
     </span>
   </div>
   <div class="status-metric">
@@ -179,7 +179,7 @@
       <div class="agent-header" style="margin-bottom:18px;padding-bottom:14px;">
         <div>
           <h2 style="margin:0;">大模型与运行时全局配置</h2>
-          <p class="meta" style="margin:6px 0 0;">API Key 经 Fernet 加密存储并仅在受限子进程环境中注入，永不回显；单个 Agent 未覆盖时均继承此处全局设置。</p>
+          <p class="meta" style="margin:6px 0 0;">API Key 经 Fernet 加密存储，界面仅脱敏展示前 4 位与后 4 位供运营核对；单个 Agent 未覆盖时均继承此处全局设置。</p>
         </div>
       </div>
       <form method="post" action="/settings">
@@ -195,10 +195,16 @@
           </label>
         </div>
 
-        <div class="form-grid-3" style="margin-bottom:18px;">
-          <label>API Key（{{ "已配置：" + cfg.api_key_source if cfg.api_key_configured else "未配置" }}；留空保持不变）
-            <input type="password" name="api_key" placeholder="输入新的 API Key 覆盖保存">
+        <div class="field-grid-2" style="margin-bottom:16px;">
+          <label>API Key（{{ "当前：" + cfg.api_key_masked + " · 来源：" + cfg.api_key_source if cfg.api_key_configured else "未配置" }}；留空保持不变）
+            <input type="password" name="api_key" value="" placeholder="{{ '当前生效：' + cfg.api_key_masked + '（输入新密钥可覆盖）' if cfg.api_key_configured else '输入新的 API Key 加密保存' }}">
           </label>
+          <label>HTTP 代理地址（可选，仅支持 http/https · 来源：{{ cfg.proxy_url_source }}）
+            <input type="url" name="proxy_url" value="{{ cfg.proxy_url }}" placeholder="例如：http://127.0.0.1:7890；直连请留空">
+          </label>
+        </div>
+
+        <div class="field-grid-2" style="margin-bottom:18px;">
           <label>默认超时（秒，10–1800）
             <input type="number" name="timeout_seconds" value="{{ cfg.timeout_seconds }}" min="10" max="1800" required>
           </label>

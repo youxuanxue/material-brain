@@ -139,6 +139,11 @@ def init_schema(conn) -> None:
             updated_by text NOT NULL DEFAULT 'system',
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
+
+        ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS proxy_url text NOT NULL DEFAULT '';
+        ALTER TABLE materials ADD COLUMN IF NOT EXISTS pre_delete_status text;
+        ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_by text;
+        ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
         """
     )
     conn.execute(
@@ -211,6 +216,29 @@ def _fernet(conn) -> Fernet:
     return Fernet(row["fernet_key"].encode("ascii"))
 
 
+def mask_api_key(secret: str) -> str:
+    """Return a redacted preview keeping only the leading/trailing 4 characters."""
+    s = (secret or "").strip()
+    if not s:
+        return ""
+    if len(s) > 8:
+        return f"{s[:4]}****{s[-4:]}"
+    if len(s) > 4:
+        return f"{s[:2]}****{s[-2:]}"
+    return "****"
+
+
+def _http_proxy_from_env() -> str:
+    for var in ("MB_PROXY_URL", "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+        raw = os.environ.get(var, "").strip()
+        if not raw:
+            continue
+        parsed = urlsplit(raw)
+        if parsed.scheme in ("http", "https") and parsed.hostname:
+            return raw
+    return ""
+
+
 def load_model_settings(conn, *, include_secret: bool = False) -> dict:
     row = conn.execute("SELECT * FROM model_settings WHERE singleton = true").fetchone() or {}
     env_key = (
@@ -244,13 +272,21 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
     effective_model = (row.get("model") or "").strip() or env_model or DEFAULT_MODEL
     model_source = "db" if row.get("model") else ("env" if env_model else "default")
 
+    db_proxy = (row.get("proxy_url") or "").strip()
+    env_proxy = _http_proxy_from_env()
+    effective_proxy = db_proxy or env_proxy
+    proxy_source = "db" if db_proxy else ("env" if env_proxy else "unset")
+
     result = {
         "provider_base_url": effective_url,
         "provider_base_url_source": url_source,
         "api_key_configured": bool(effective_key),
+        "api_key_masked": mask_api_key(effective_key),
         "api_key_source": key_source,
         "model": effective_model,
         "model_source": model_source,
+        "proxy_url": effective_proxy,
+        "proxy_url_source": proxy_source,
         "timeout_seconds": int(row.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS),
         "max_budget_usd": float(row.get("max_budget_usd") or DEFAULT_MAX_BUDGET_USD),
         "version": int(row.get("version") or 1),
@@ -396,6 +432,7 @@ def save_model_settings(
     provider_base_url: str,
     api_key: str,
     model: str,
+    proxy_url: str = "",
     timeout_seconds: int,
     max_budget_usd: float,
     expected_version: int,
@@ -412,6 +449,18 @@ def save_model_settings(
         or parsed.fragment
     ):
         raise ValueError("模型地址必须是合法的 HTTPS URL（不含查询参数或凭据）")
+    proxy = proxy_url.strip()
+    if proxy:
+        p_parsed = urlsplit(proxy)
+        if (
+            p_parsed.scheme not in ("http", "https")
+            or not p_parsed.hostname
+            or p_parsed.username
+            or p_parsed.password
+            or p_parsed.query
+            or p_parsed.fragment
+        ):
+            raise ValueError("代理地址必须是合法的 http:// 或 https:// URL")
     model_name = model.strip()
     if not model_name or model_name.startswith("-"):
         raise ValueError("模型名称必填且不能以 '-' 开头")
@@ -430,6 +479,7 @@ def save_model_settings(
                SET provider_base_url = %s,
                    api_key_ciphertext = %s,
                    model = %s,
+                   proxy_url = %s,
                    timeout_seconds = %s,
                    max_budget_usd = %s,
                    version = version + 1,
@@ -441,6 +491,7 @@ def save_model_settings(
                 url,
                 cipher_param,
                 model_name,
+                proxy,
                 timeout_seconds,
                 max_budget_usd,
                 actor,
@@ -453,6 +504,7 @@ def save_model_settings(
             UPDATE model_settings
                SET provider_base_url = %s,
                    model = %s,
+                   proxy_url = %s,
                    timeout_seconds = %s,
                    max_budget_usd = %s,
                    version = version + 1,
@@ -460,7 +512,7 @@ def save_model_settings(
                    updated_at = clock_timestamp()
              WHERE singleton = true AND version = %s
             """,
-            (url, model_name, timeout_seconds, max_budget_usd, actor, expected_version),
+            (url, model_name, proxy, timeout_seconds, max_budget_usd, actor, expected_version),
         )
     if cur.rowcount != 1:
         raise ValueError("配置版本冲突，请刷新页面后重试")
@@ -609,11 +661,14 @@ def list_materials(
     if status:
         clauses.append("m.status = %s")
         params.append(status)
+    else:
+        clauses.append("m.status <> 'deleted'")
     sql = f"""
         SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
                m.origin_kind, m.origin_task_id, m.title, m.file_name, m.source_uri,
                (m.file_bytes IS NOT NULL AND length(m.file_bytes) > 0) AS has_file,
-               m.status, m.revision, m.audit_report, m.three_layer_draft,
+               m.status, m.pre_delete_status, m.deleted_by, m.deleted_at,
+               m.revision, m.audit_report, m.three_layer_draft,
                m.confirmed_by, m.confirmed_at, m.created_by, m.created_at, m.updated_at
           FROM materials m
           JOIN domains d ON d.domain_code = m.domain_code
@@ -621,6 +676,56 @@ def list_materials(
          ORDER BY m.updated_at DESC, m.created_at DESC
     """
     return conn.execute(sql, params).fetchall()
+
+
+def soft_delete_material(conn, material_id: str, *, actor: str) -> dict:
+    """Soft-delete a material so it disappears from default lists, library views, and R&D context."""
+    mat = get_material(conn, material_id)
+    if mat["status"] == "running":
+        raise ValueError("Agent 正在运行中，请等待完成后再删除")
+    if mat["status"] == "deleted":
+        return mat
+    conn.execute(
+        """
+        UPDATE materials
+           SET pre_delete_status = status,
+               status = 'deleted',
+               deleted_by = %s,
+               deleted_at = clock_timestamp(),
+               revision = revision + 1,
+               updated_at = clock_timestamp()
+         WHERE material_id = %s
+        """,
+        (actor, material_id),
+    )
+    return get_material(conn, material_id)
+
+
+def restore_material(conn, material_id: str, *, actor: str) -> dict:
+    """Restore a soft-deleted material back to its pre-delete status."""
+    mat = get_material(conn, material_id)
+    if mat["status"] != "deleted":
+        raise ValueError("仅已删除状态的素材可执行恢复")
+    prev = mat.get("pre_delete_status") or ""
+    has_draft = isinstance(mat.get("three_layer_draft"), dict)
+    if prev in ("confirmed", "waiting_human", "failed", "draft"):
+        target = "waiting_human" if (prev == "confirmed" and not has_draft) else prev
+    else:
+        target = "waiting_human" if has_draft else "draft"
+    conn.execute(
+        """
+        UPDATE materials
+           SET status = %s,
+               pre_delete_status = NULL,
+               deleted_by = NULL,
+               deleted_at = NULL,
+               revision = revision + 1,
+               updated_at = clock_timestamp()
+         WHERE material_id = %s
+        """,
+        (target, material_id),
+    )
+    return get_material(conn, material_id)
 
 
 def latest_run(conn, target_kind: str, target_id: str) -> dict | None:

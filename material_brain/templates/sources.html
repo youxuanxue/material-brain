@@ -1,5 +1,9 @@
 {% extends "shell.html" %}
 {% block content %}
+{% if msg == 'deleted' %}
+<div class="alert alert-ok">素材已移入「已删除」，已自动从科学库投影与研发空间检索中下线（可在上方状态筛选选择「已删除（回收站）」随时恢复）。</div>
+{% endif %}
+
 <div class="panel">
   <div class="row-actions" style="justify-content:space-between;">
     <div>
@@ -29,11 +33,12 @@
       {% endfor %}
     </select>
     <select name="status" style="width:auto;" aria-label="按状态筛选">
-      <option value="">全部状态</option>
+      <option value="">全部有效状态</option>
       <option value="waiting_human" {% if status_filter == 'waiting_human' %}selected{% endif %}>待人工核对</option>
       <option value="confirmed" {% if status_filter == 'confirmed' %}selected{% endif %}>已确认入库</option>
       <option value="running" {% if status_filter == 'running' %}selected{% endif %}>Agent 运行中</option>
       <option value="failed" {% if status_filter == 'failed' %}selected{% endif %}>执行失败</option>
+      <option value="deleted" {% if status_filter == 'deleted' %}selected{% endif %}>已删除（回收站）</option>
     </select>
     <button class="btn btn-secondary btn-sm">筛选</button>
     <a href="/sources" class="meta">重置</a>
@@ -93,7 +98,7 @@
 
 <div class="card-grid">
   {% for m in materials %}
-  <article class="card">
+  <article class="card {% if m.status == 'deleted' %}card-deleted{% endif %}">
     <div class="row-actions" style="justify-content:space-between;">
       <span class="badge">{{ m.domain_name }} · {{ material_types.get(m.material_type, m.material_type) }}</span>
       <span class="badge badge-{{ m.status }}">{{ status_labels.get(m.status, m.status) }}</span>
@@ -112,6 +117,20 @@
     {% if m.origin_task_id %}
     <div class="meta">来源：研发回流闭环（<a class="mono" href="/tasks/{{ m.origin_task_id }}">{{ m.origin_task_id }}</a>）</div>
     {% endif %}
+    <div class="row-actions" style="justify-content:space-between;margin-top:10px;">
+      <span class="meta mono">{{ m.material_id }}</span>
+      {% if m.status == 'deleted' %}
+      <form method="post" action="/sources/{{ m.material_id }}/restore" style="margin:0;">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <button class="btn btn-secondary btn-sm">恢复素材</button>
+      </form>
+      {% elif m.status != 'running' %}
+      <form method="post" action="/sources/{{ m.material_id }}/delete" style="margin:0;">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <button class="btn btn-secondary btn-sm">软删除</button>
+      </form>
+      {% endif %}
+    </div>
   </article>
   {% else %}
   <div class="panel meta">暂无符合条件的素材。</div>

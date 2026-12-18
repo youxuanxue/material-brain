@@ -18,3 +18,7 @@
 
 ## 5. 平台治理切换至 CC Switch 离线治理包
 - **结论**：全面退役旧三件套（`dev-rules`、`infra-skills`、`agent-skills`），使用 `cc-switch` 离线平台治理包（`.cc-switch/governance/` + `.cc-switch/governance.lock.json`）作为唯一治理与门禁事实来源。
+
+## 6. API Key 脱敏核对与素材库软删除
+- **结论**：系统配置界面保留 Fernet 加密存库的同时，脱敏展示 API Key 的前 4 位与后 4 位（`xxxx****yyyy`）方便运营核对，并支持配置可选 HTTP/HTTPS 代理（自动剔除 `claude` CLI 不兼容的 `socks*://` 代理）。
+- **结论**：素材库采用软删除（`status = 'deleted'` + `pre_delete_status` 快照），常规列表与科学库/研发检索自动隔离，支持按「已删除（回收站）」筛选并一键恢复。
