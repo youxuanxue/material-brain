@@ -3,9 +3,9 @@
 <div class="grid-2">
   <form class="panel" method="post" action="/tasks">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <h2>发起新研发任务（Agent 自动拟定标题与实验方案）</h2>
-    <p class="meta">仅需选择领域并描述研究问题或产品目标；系统自动分配唯一编号（如 <span class="mono">MB-RD-0001</span>），并由 Agent 自动生成任务标题与实验方案，后续可随时人工编辑。</p>
-    <label>目标领域
+    <h2>新建研发任务</h2>
+    <p class="meta">选择材料领域并填写研究问题或产品指标目标，系统将自动参考同领域资料生成任务标题与对照实验方案，生成后可自由修改。</p>
+    <label>材料领域
       <select name="domain_code" required>
         {% for d in domains %}
         <option value="{{ d.domain_code }}" {% if preset_domain == d.domain_code %}selected{% endif %}>{{ d.name }}</option>
@@ -15,7 +15,7 @@
     <label>研究问题或产品目标（必填）
       <textarea name="goal_input" placeholder="描述期望达成的性能指标、工艺约束或需要验证的机理假设…" required>{{ preset_goal }}</textarea>
     </label>
-    <button class="btn">提交目标并启动 Agent 设计</button>
+    <button class="btn">提交并生成实验方案</button>
   </form>
 
   <div class="panel">
@@ -41,7 +41,7 @@
       <h3><a href="/tasks/{{ t.task_id }}">{{ t.title }}</a></h3>
       <p class="meta" style="margin:0;">{{ t.goal_input }}</p>
       {% if t.produced_material_id %}
-      <div class="meta">已回流生成素材：<a class="mono" href="/sources/{{ t.produced_material_id }}">{{ t.produced_material_id }}</a>（{{ status_labels.get(t.produced_material_status, t.produced_material_status) }}）</div>
+      <div class="meta">已生成实验记录：<a href="/sources/{{ t.produced_material_id }}">{{ t.produced_material_title or t.produced_material_id }}</a>（{{ status_labels.get(t.produced_material_status, t.produced_material_status) }}）</div>
       {% endif %}
     </div>
     {% else %}

@@ -63,11 +63,13 @@ def validate_agent_tools(tools: list[str] | tuple[str, ...]) -> list[str]:
 
 DEFAULT_AGENT_PROFILES: dict[str, dict] = {
     "material_extract": {
-        "name": "素材三层抽取 Agent",
-        "group": "核心业务 Agent（高频调优）",
-        "description": "阅读原素材（metadata / fulltext / pages），抽取 L1 研究单元、L2 定量实测与科学结论、L3 原文定位。",
+        "name": "素材解析与抽取 Agent",
+        "group": "核心业务指令（常用）",
+        "short_desc": "提取研究问题、实验数据、结论与出处",
+        "description": "通读上传的论文、专利或实验记录，自动提取研究问题与样品设计、实验测试数据、研究结论及原文出处。",
         "variables": ("{domain_name}", "{domain_description}", "{focus_hints}", "{material_type}"),
         "schema_name": "THREE_LAYER_SCHEMA",
+        "schema_label": "素材结构化数据格式",
         "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
         "default_effort": "",
@@ -85,11 +87,13 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         ),
     },
     "rd_plan": {
-        "name": "研发方案与标题设计 Agent",
-        "group": "核心业务 Agent（高频调优）",
-        "description": "检索同领域已确认三层资产，根据研究目标自动拟定任务标题（generated_title）与对照实验方案。",
+        "name": "实验方案设计 Agent",
+        "group": "核心业务指令（常用）",
+        "short_desc": "根据研发目标拟定标题与对照实验方案",
+        "description": "参考同领域已入库资料，根据研究问题或产品指标目标自动拟定任务标题、配方对照表、测试规程与验收标准。",
         "variables": ("{domain_name}", "{domain_description}", "{focus_hints}"),
         "schema_name": "RD_PLAN_SCHEMA",
+        "schema_label": "实验方案数据格式",
         "schema_preview": json.dumps(RD_PLAN_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
         "default_effort": "",
@@ -105,11 +109,13 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         ),
     },
     "rd_feedback": {
-        "name": "回流评估与新素材生成 Agent",
-        "group": "核心业务 Agent（高频调优）",
-        "description": "对照锁定方案与实测回流记录，评估目标达成度并直接产出新的 experiment_record 三层素材。",
+        "name": "实验结果评估 Agent",
+        "group": "核心业务指令（常用）",
+        "short_desc": "分析实测结果并整理为新实验记录",
+        "description": "对照实验方案与录入的实测结果，评估目标达成情况、给出下一步建议，并自动整理成新的实验记录素材。",
         "variables": ("{domain_name}",),
         "schema_name": "RD_FEEDBACK_EVAL_SCHEMA",
+        "schema_label": "实验结果分析数据格式",
         "schema_preview": json.dumps(RD_FEEDBACK_EVAL_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
         "default_effort": "",
@@ -123,11 +129,13 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         ),
     },
     "material_audit": {
-        "name": "素材独立回源核验 Agent",
-        "group": "质量核验与底层修复（低频改动）",
-        "description": "独立会话对照原素材与抽取草稿，逐条核验准确率（Precision）与召回率（Recall）并标出存疑/漏项。",
+        "name": "素材准确性核对 Agent",
+        "group": "质量核对与自动修正（少用）",
+        "short_desc": "对照原文核对数据准确率与覆盖率",
+        "description": "独立对照原文逐条核对提取结果，评估核对准确率与内容覆盖率，标出存疑数据与可能遗漏的重要内容。",
         "variables": ("{domain_name}",),
         "schema_name": "AUDIT_REPORT_SCHEMA",
+        "schema_label": "内容核对报告格式",
         "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
         "default_effort": "",
@@ -140,11 +148,13 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         ),
     },
     "rd_feedback_audit": {
-        "name": "回流新素材独立核验 Agent",
-        "group": "质量核验与底层修复（低频改动）",
-        "description": "对照原始实验回流记录与新生成的三层实验素材，独立核算准确率与召回率。",
+        "name": "实验记录核对 Agent",
+        "group": "质量核对与自动修正（少用）",
+        "short_desc": "核对新生成的实验记录是否与实测一致",
+        "description": "对照原始实验方案与实测记录，核对新生成的实验素材数据与结论是否准确完整。",
         "variables": ("{domain_name}",),
         "schema_name": "AUDIT_REPORT_SCHEMA",
+        "schema_label": "内容核对报告格式",
         "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
         "default_effort": "",
@@ -155,11 +165,13 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         ),
     },
     "material_closure_repair": {
-        "name": "三层闭合自修复 Agent",
-        "group": "质量核验与底层修复（低频改动）",
-        "description": "当抽取结果未通过确定性引用闭合校验时，对照报错清单与原文自动修复悬空引用。",
+        "name": "数据完整性修正 Agent",
+        "group": "质量核对与自动修正（少用）",
+        "short_desc": "自动补齐漏填字段或缺失的出处关联",
+        "description": "当提取结果存在漏填字段或数据与出处关联不完整时，对照原文自动补齐修正。",
         "variables": ("{closure_errors}",),
         "schema_name": "THREE_LAYER_SCHEMA",
+        "schema_label": "素材结构化数据格式",
         "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
         "default_effort": "",
@@ -593,7 +605,7 @@ def run_material_pipeline(
     provenances: list[dict] = []
     if progress_cb:
         progress_cb(
-            "解析素材并执行三层结构化抽取" if not instruction else "按人工修订意见重生成三层草稿"
+            "正在通读原文并提取关键数据与结论" if not instruction else "正在按修改意见重新提取内容"
         )
 
     extra: dict[str, object] = {}
@@ -628,7 +640,7 @@ def run_material_pipeline(
     closure_errors = validate_three_layer(draft)
     if closure_errors:
         if progress_cb:
-            progress_cb("检测到三层引用未闭合，正在自动修复")
+            progress_cb("正在自动补齐与修正数据关联")
         repair_extra = {**extra, "invalid_draft.json": draft}
         error_bullets = "\n".join(f"- {e}" for e in closure_errors)
         repair_tpl = _profile_for(settings, "material_closure_repair")["prompt_template"]
@@ -651,7 +663,7 @@ def run_material_pipeline(
             )
 
     if progress_cb:
-        progress_cb("独立回源核验抽取准确率（Precision）与召回率（Recall）")
+        progress_cb("正在对照原文逐条核对准确率与内容覆盖率")
 
     audit_tpl = _profile_for(settings, "material_audit")["prompt_template"]
     audit_prompt = render_prompt_template(audit_tpl, {"domain_name": domain_info["name"]})
@@ -686,9 +698,9 @@ def run_rd_plan_pipeline(
     """Design or revise an experimental R&D plan and auto-generate generated_title from goal_input."""
     if progress_cb:
         progress_cb(
-            "检索同领域已确认三层资产并拟定标题与实验方案"
+            "正在参考同领域资料拟定任务标题与实验方案"
             if not instruction
-            else "按人工意见修订研发方案"
+            else "正在按修改意见重新生成实验方案"
         )
 
     knowledge_pack = [
@@ -763,7 +775,7 @@ def run_rd_feedback_pipeline(
     """Evaluate experimental feedback and produce a new 3-layer experiment_record material + audit."""
     provenances: list[dict] = []
     if progress_cb:
-        progress_cb("评估实验回流结果并生成三层实验记录素材")
+        progress_cb("正在对比实验方案分析实测结果并整理实验记录")
 
     feedback = task.get("feedback_input") or {}
     combined_md = (
@@ -796,7 +808,7 @@ def run_rd_feedback_pipeline(
         )
 
     if progress_cb:
-        progress_cb("核验新生成实验记录素材的准确率与召回率")
+        progress_cb("正在核对新生成实验记录的数据准确性")
 
     new_material_draft = eval_out["new_material"]
 

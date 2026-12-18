@@ -323,8 +323,10 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         "material_closure_repair",
     ]
     ag_html = client.get("/settings?tab=agents&agent=material_extract").get_data(as_text=True)
-    assert "素材三层抽取 Agent" in ag_html
-    assert ag_html.index("研发领域字典") < ag_html.index("模型与运行时")
+    assert "素材解析与抽取 Agent" in ag_html
+    assert "研发领域字典" not in ag_html
+    assert "--bare" not in runtime_html
+    assert ag_html.index("材料领域配置") < ag_html.index("模型与接口设置")
     assert ag_html.index('name="prompt_template"') < ag_html.index('name="system_prompt"')
     assert ag_html.index('name="system_prompt"') < ag_html.index('name="allowed_tools"')
     assert ag_html.index('name="system_prompt"') < ag_html.index('name="model_override"')
@@ -342,7 +344,7 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         },
         follow_redirects=True,
     )
-    assert "已保存并热生效" in res_ag.get_data(as_text=True)
+    assert "配置已保存" in res_ag.get_data(as_text=True)
 
     seen_calls: list[tuple[str, str, list[str]]] = []
 
@@ -376,7 +378,7 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         data={"_csrf": _csrf(ag_html)},
         follow_redirects=True,
     )
-    assert "已恢复出厂默认配置" in res_reset.get_data(as_text=True)
+    assert "已恢复默认设置" in res_reset.get_data(as_text=True)
 
 
 def test_recover_stale_runs_and_revision_fencing(temp_pg):
@@ -512,7 +514,7 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     body = res_ok.get_data(as_text=True)
     assert ">4.2</textarea>" in body
     assert 'value="3"' in body
-    assert "跳至 p." not in body  # non-PDF source shows no PDF jump button
+    assert "跳至第" not in body  # non-PDF source shows no PDF jump button
     assert 'name="draft_json"' not in body
     assert "直接编辑原始三层 JSON" not in body
 
@@ -704,7 +706,7 @@ def test_material_soft_delete_and_restore_lifecycle(temp_pg):
 
     # Negative: deleted material cannot be edited or retried until restored
     del_detail = client.get(f"/sources/{conf_mat['material_id']}").get_data(as_text=True)
-    assert "该素材已软删除" in del_detail
+    assert "该素材已移入回收站" in del_detail
     assert (
         client.post(
             f"/sources/{conf_mat['material_id']}/retry", data={"_csrf": _csrf(del_detail)}

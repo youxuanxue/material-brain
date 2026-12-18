@@ -28,12 +28,40 @@ SECTIONS = (
 
 STATUS_LABELS = {
     "draft": "草稿",
-    "running": "Agent 运行中",
-    "waiting_human": "待人工核对/修订",
+    "running": "正在处理中",
+    "waiting_human": "待人工核对",
     "confirmed": "已确认入库",
     "locked": "方案已锁定",
-    "failed": "执行失败",
-    "deleted": "已删除",
+    "failed": "处理失败",
+    "deleted": "已移入回收站",
+}
+
+SOURCE_LABELS = {
+    "db": "页面配置",
+    "env": "环境变量",
+    "default": "系统默认",
+    "unset": "未设置",
+}
+
+EFFORT_LABELS = {
+    "": "自动",
+    "low": "快速",
+    "medium": "均衡",
+    "high": "深度思考",
+}
+
+GOAL_ACHIEVED_LABELS = {
+    "achieved": "已达成目标",
+    "partial": "部分达成",
+    "not_achieved": "未达成目标",
+}
+
+VAR_LABELS = {
+    "{domain_name}": "领域名称",
+    "{domain_description}": "领域简介",
+    "{focus_hints}": "重点关注方向",
+    "{material_type}": "素材类型",
+    "{closure_errors}": "待修正项清单",
 }
 
 
@@ -73,6 +101,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             title=title,
             actor=session.get("actor"),
             status_labels=STATUS_LABELS,
+            source_labels=SOURCE_LABELS,
+            effort_labels=EFFORT_LABELS,
+            goal_achieved_labels=GOAL_ACHIEVED_LABELS,
+            var_labels=VAR_LABELS,
             material_types=schemas.MATERIAL_TYPES,
             relation_labels=schemas.RELATION_LABELS,
             assessment_labels=schemas.ASSESSMENT_LABELS,
@@ -361,7 +393,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 raise ValueError(f"三层 JSON 格式错误: {exc}") from None
         errors = schemas.validate_three_layer(edited)
         if errors:
-            raise ValueError("三层闭合校验失败：" + "；".join(errors[:5]))
+            raise ValueError("内容结构完整性校验未通过：" + "；".join(errors[:5]))
         new_title = form.get("title", "").strip() or edited.get("title") or mat["title"]
         edited["title"] = new_title
         audit = dict(
@@ -540,12 +572,22 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         if fb_run and task["plan_status"] == "locked" and task.get("produced_material_id"):
             run = fb_run
+        cited_titles: dict[str, str] = {}
+        citations = (task.get("plan_draft") or {}).get("evidence_citations") or []
+        cited_ids = [cite["material_id"] for cite in citations if cite.get("material_id")]
+        if cited_ids:
+            rows = c.execute(
+                "SELECT material_id, title FROM materials WHERE material_id = ANY(%s)",
+                (cited_ids,),
+            ).fetchall()
+            cited_titles = {r["material_id"]: r["title"] for r in rows}
         return render_page(
             "task_detail.html",
             area="tasks",
             title=f"{task['task_id']} · {task['title']}",
             task=task,
             run=run,
+            cited_titles=cited_titles,
             msg=request.args.get("msg", "").strip(),
         )
 
@@ -679,10 +721,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         c = conn()
         task = db.get_rd_task(c, task_id)
         if task["plan_status"] != "locked":
-            raise ValueError("请先确认并锁定实验方案，再登记回流实测")
+            raise ValueError("请先确认并锁定实验方案，再录入实验结果")
         active_fb = db.latest_run(c, "rd_feedback", task_id)
         if active_fb and active_fb["state"] in ("queued", "running"):
-            raise ValueError("当前回流评估正在运行中，请勿重复提交")
+            raise ValueError("实验结果正在分析中，请勿重复提交")
         notes = request.form.get("notes", "").strip()
         upload = request.files.get("attachment")
         attachment_md = ""
@@ -759,15 +801,15 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         saved_msg = ""
         if request.args.get("saved") == "1":
             masked = cfg["api_key_masked"] or "未配置"
-            saved_msg = f"模型与运行时配置已保存并立即生效（当前密钥：{masked}）"
+            saved_msg = f"模型与接口设置已保存并生效（当前密钥：{masked}）"
         elif request.args.get("agent_saved") == "1":
             saved_msg = (
-                f"「{profiles[selected_agent]['name']}」已保存并热生效，下次任务立即使用新配置"
+                f"「{profiles[selected_agent]['name']}」配置已保存，后续新任务将立即使用新设置"
             )
         elif request.args.get("agent_reset") == "1":
-            saved_msg = f"「{profiles[selected_agent]['name']}」已恢复出厂默认配置"
+            saved_msg = f"「{profiles[selected_agent]['name']}」已恢复默认设置"
         elif request.args.get("domain_saved") == "1":
-            saved_msg = "研发领域字典已更新"
+            saved_msg = "材料领域配置已更新"
 
         return render_page(
             "settings.html",

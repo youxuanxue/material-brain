@@ -24,7 +24,7 @@ def process_next_run(
         run = conn.execute(
             """
             UPDATE agent_runs
-               SET state = 'running', started_at = clock_timestamp(), stage_detail = '准备沙箱执行'
+               SET state = 'running', started_at = clock_timestamp(), stage_detail = '正在准备执行环境'
              WHERE run_id = (
                 SELECT run_id FROM agent_runs
                  WHERE state = 'queued'
@@ -101,7 +101,7 @@ def process_next_run(
                 conn.execute(
                     """
                     UPDATE agent_runs
-                       SET state = 'succeeded', stage_detail = '已完成抽取与核验，等待人工确认',
+                       SET state = 'succeeded', stage_detail = '已完成内容提取与核对，等待人工确认',
                            provenance = %s, completed_at = clock_timestamp()
                      WHERE run_id = %s
                     """,
@@ -145,7 +145,7 @@ def process_next_run(
                 conn.execute(
                     """
                     UPDATE agent_runs
-                       SET state = 'succeeded', stage_detail = '已生成任务标题与研发方案，等待人工确认锁定',
+                       SET state = 'succeeded', stage_detail = '已生成实验方案，等待人工确认锁定',
                            provenance = %s, completed_at = clock_timestamp()
                      WHERE run_id = %s
                     """,
@@ -214,7 +214,7 @@ def process_next_run(
                 conn.execute(
                     """
                     UPDATE agent_runs
-                       SET state = 'succeeded', stage_detail = '已完成评估并生成实验记录新素材，等待人工确认入库',
+                       SET state = 'succeeded', stage_detail = '已完成实验结果分析并整理新素材，等待人工确认入库',
                            provenance = %s, completed_at = clock_timestamp()
                      WHERE run_id = %s
                     """,

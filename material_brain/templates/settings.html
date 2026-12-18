@@ -2,22 +2,22 @@
 {% block content %}
 <div class="settings-statusbar" aria-label="系统运行时概览">
   <div class="status-metric">
-    <span class="label">全局模型</span>
-    <span class="val mono">{{ cfg.model }} <small style="color:#94a3b8;font-weight:400;">({{ cfg.model_source }})</small></span>
+    <span class="label">全局默认模型</span>
+    <span class="val mono">{{ cfg.model }} <small style="color:#94a3b8;font-weight:400;">({{ source_labels.get(cfg.model_source, cfg.model_source) }})</small></span>
   </div>
   <div class="status-metric">
-    <span class="label">API 密钥状态</span>
+    <span class="label">接口密钥状态</span>
     <span class="val mono {% if cfg.api_key_configured %}ok{% endif %}">
-      {{ "已就绪 (" + cfg.api_key_source + ") · " + cfg.api_key_masked if cfg.api_key_configured else "未配置" }}
+      {{ "已配置（" + source_labels.get(cfg.api_key_source, cfg.api_key_source) + "） · " + cfg.api_key_masked if cfg.api_key_configured else "未配置" }}
     </span>
   </div>
   <div class="status-metric">
-    <span class="label">Agent 热编排</span>
-    <span class="val cyan mono">{{ profiles|length }} 角色 / {{ customized_count }} 已定制</span>
+    <span class="label">Agent 指令配置</span>
+    <span class="val cyan mono">{{ profiles|length }} 项 / {{ customized_count }} 项已自定义</span>
   </div>
   <div class="status-metric">
-    <span class="label">研发领域字典</span>
-    <span class="val mono">{{ domains|length }} 个活跃领域</span>
+    <span class="label">材料领域配置</span>
+    <span class="val mono">{{ domains|length }} 个领域</span>
   </div>
 </div>
 
@@ -26,16 +26,16 @@
 <div class="settings-layout">
   <aside class="settings-nav" aria-label="系统配置导航">
     <a href="/settings?tab=agents&agent={{ selected_agent }}" class="{% if tab == 'agents' %}active{% endif %}">
-      <span>Agent 编排中心</span>
+      <span>Agent 指令配置</span>
       <span class="badge mono">{{ profiles|length }}</span>
     </a>
     <a href="/settings?tab=domains" class="{% if tab == 'domains' %}active{% endif %}">
-      <span>研发领域字典</span>
+      <span>材料领域配置</span>
       <span class="badge mono">{{ domains|length }}</span>
     </a>
     <a href="/settings?tab=runtime" class="{% if tab == 'runtime' %}active{% endif %}">
-      <span>模型与运行时</span>
-      <span class="badge">{{ "就绪" if cfg.api_key_configured else "待配" }}</span>
+      <span>模型与接口设置</span>
+      <span class="badge">{{ "已就绪" if cfg.api_key_configured else "待配置" }}</span>
     </a>
   </aside>
 
@@ -43,15 +43,15 @@
     {% if tab == 'agents' %}
     <div class="agent-workbench">
       <nav class="agent-list" aria-label="Agent 角色列表">
-        {% for grp in ('核心业务 Agent（高频调优）', '质量核验与底层修复（低频改动）') %}
+        {% for grp in ('核心业务指令（常用）', '质量核对与自动修正（少用）') %}
         <div class="agent-group-title">{{ grp }}</div>
           {% for key, prof in profiles.items() if prof.group == grp %}
           <a href="/settings?tab=agents&agent={{ key }}" class="agent-item {% if key == selected_agent %}active{% endif %}">
             <div class="agent-item-title">
               <span>{{ prof.name }}</span>
-              {% if prof.is_customized %}<span class="badge badge-waiting_human" style="font-size:10px;padding:1px 6px;">定制</span>{% endif %}
+              {% if prof.is_customized %}<span class="badge badge-waiting_human" style="font-size:10px;padding:1px 6px;">自定义</span>{% endif %}
             </div>
-            <div class="agent-item-meta mono">{{ key }} · {{ prof.allowed_tools|length }} 工具</div>
+            <div class="agent-item-meta">{{ prof.short_desc }}</div>
           </a>
           {% endfor %}
         {% endfor %}
@@ -62,15 +62,14 @@
           <div>
             <div class="row-actions">
               <h2 style="margin:0;">{{ active_profile.name }}</h2>
-              <span class="badge badge-id">{{ active_profile.agent_key }}</span>
-              <span class="badge mono">v{{ active_profile.version }}</span>
-              {% if active_profile.is_customized %}<span class="badge badge-waiting_human">已热定制</span>{% endif %}
+              <span class="badge mono">第 {{ active_profile.version }} 版</span>
+              {% if active_profile.is_customized %}<span class="badge badge-waiting_human">已自定义</span>{% endif %}
             </div>
             <p class="meta" style="margin:6px 0 0;">{{ active_profile.description }}</p>
           </div>
           <form method="post" action="/settings/agents/{{ active_profile.agent_key }}/reset" style="margin:0;flex-shrink:0;">
             <input type="hidden" name="_csrf" value="{{ csrf }}">
-            <button class="btn btn-secondary btn-sm">恢复出厂默认</button>
+            <button class="btn btn-secondary btn-sm">恢复默认设置</button>
           </form>
         </div>
 
@@ -80,13 +79,13 @@
           <div class="form-section">
             <div class="prompt-header">
               <div>
-                <div class="prompt-title">任务 Prompt 模板</div>
-                <div class="meta">核心抽取/规划指令，保存后新任务立即热生效</div>
+                <div class="prompt-title">任务提示词（Prompt）</div>
+                <div class="meta">指导 Agent 如何提取素材信息或设计实验方案，保存后对新发起的任务立即生效</div>
               </div>
               <div class="row-actions">
-                <span class="meta">点击插入变量：</span>
+                <span class="meta">点击插入动态变量：</span>
                 {% for var in active_profile.variables %}
-                <button type="button" class="var-pill" onclick="insertVar('{{ var }}')">{{ var }}</button>
+                <button type="button" class="var-pill" title="{{ var_labels.get(var, var) }}" onclick="insertVar('{{ var }}')">{{ var }}</button>
                 {% endfor %}
               </div>
             </div>
@@ -95,29 +94,29 @@
 
           <div class="form-section">
             <label for="system-prompt-editor" style="margin-bottom:0;">
-              <span>补充业务约束与口径（可选，作为系统级附加规则注入）</span>
+              <span>补充要求与注意事项（可选）</span>
               <textarea id="system-prompt-editor" class="sub-prompt-editor" name="system_prompt" rows="2" placeholder="例如：严禁估算或补全原文未报告的数值，遇到不确定的单位一律保留原文表述。">{{ active_profile.system_prompt }}</textarea>
             </label>
           </div>
 
           <div class="agent-save-bar">
-            <span class="meta">最近更新：{{ active_profile.updated_by }} · 全程运行于只读沙箱并受 JSON Schema 校验</span>
-            <button class="btn">保存并热生效</button>
+            <span class="meta">最近更新：{{ '系统默认' if active_profile.updated_by == 'system' else active_profile.updated_by }} · 保存后对后续新任务立即生效</span>
+            <button class="btn">保存配置</button>
           </div>
 
           {% set has_adv_override = active_profile.model_override or active_profile.effort or active_profile.timeout_override or active_profile.max_budget_override or (active_profile.allowed_tools|length != allowed_tools|length) %}
           <details class="settings-fold" {% if has_adv_override %}open{% endif %}>
             <summary class="settings-fold-summary">
-              <span>高级运行参数与沙箱工具（低频修改）</span>
-              <span class="fold-summary-pill mono">
-                工具 {{ active_profile.allowed_tools|join(', ') }} · 模型 {{ active_profile.model_override or '继承全局' }} · 强度 {{ active_profile.effort or '默认' }}
+              <span>高级参数与工具权限（一般无需修改）</span>
+              <span class="fold-summary-pill">
+                阅读工具 {{ active_profile.allowed_tools|length }} 项 · 模型：{{ active_profile.model_override or '跟随全局' }} · 思考深度：{{ effort_labels.get(active_profile.effort, '自动') }}
               </span>
             </summary>
             <div class="settings-fold-body">
               <div class="form-section">
-                <label style="margin-bottom:6px;">只读沙箱工具白名单</label>
+                <label style="margin-bottom:6px;">允许使用的文档阅读工具</label>
                 <div class="tool-checks">
-                  {% set tool_hints = {'Read': '读取原文', 'Grep': '关键词检索', 'Glob': '文件枚举'} %}
+                  {% set tool_hints = {'Read': '读取原文', 'Grep': '关键词检索', 'Glob': '文件定位'} %}
                   {% for tool in allowed_tools %}
                   <label class="tool-chip">
                     <input type="checkbox" name="allowed_tools" value="{{ tool }}" {% if tool in active_profile.allowed_tools %}checked{% endif %}>
@@ -129,22 +128,22 @@
               </div>
 
               <div class="field-grid-2">
-                <label>专属模型覆盖（留空继承全局）
-                  <input type="text" name="model_override" value="{{ active_profile.model_override }}" placeholder="默认继承：{{ cfg.model }}">
+                <label>单独指定模型（留空则使用全局默认模型）
+                  <input type="text" name="model_override" value="{{ active_profile.model_override }}" placeholder="默认跟随全局：{{ cfg.model }}">
                 </label>
-                <label>推理强度（--effort）
+                <label>思考深度
                   <select name="effort">
                     <option value="" {% if active_profile.effort == '' %}selected{% endif %}>默认（自动）</option>
-                    <option value="low" {% if active_profile.effort == 'low' %}selected{% endif %}>low（快速）</option>
-                    <option value="medium" {% if active_profile.effort == 'medium' %}selected{% endif %}>medium（均衡）</option>
-                    <option value="high" {% if active_profile.effort == 'high' %}selected{% endif %}>high（深度）</option>
+                    <option value="low" {% if active_profile.effort == 'low' %}selected{% endif %}>快速</option>
+                    <option value="medium" {% if active_profile.effort == 'medium' %}selected{% endif %}>均衡</option>
+                    <option value="high" {% if active_profile.effort == 'high' %}selected{% endif %}>深度思考</option>
                   </select>
                 </label>
-                <label>专属超时上限（秒）
-                  <input type="number" name="timeout_override" value="{{ active_profile.timeout_override or '' }}" min="10" max="1800" placeholder="默认继承：{{ cfg.timeout_seconds }}s">
+                <label>单次超时时间（秒）
+                  <input type="number" name="timeout_override" value="{{ active_profile.timeout_override or '' }}" min="10" max="1800" placeholder="默认跟随全局：{{ cfg.timeout_seconds }} 秒">
                 </label>
-                <label>单次预算上限（USD）
-                  <input type="number" step="0.05" name="max_budget_override" value="{{ active_profile.max_budget_override or '' }}" min="0.05" max="20" placeholder="默认继承：${{ cfg.max_budget_usd }}">
+                <label>单次费用上限（美元）
+                  <input type="number" step="0.05" name="max_budget_override" value="{{ active_profile.max_budget_override or '' }}" min="0.05" max="20" placeholder="默认跟随全局：${{ cfg.max_budget_usd }}">
                 </label>
               </div>
             </div>
@@ -153,8 +152,8 @@
 
         <details class="settings-fold" style="margin-top:12px;">
           <summary class="settings-fold-summary">
-            <span>底层输出数据结构契约（只读，无需修改）</span>
-            <span class="mono meta">{{ active_profile.schema_name }}</span>
+            <span>输出数据格式说明（系统内置，只读）</span>
+            <span class="meta">{{ active_profile.schema_label }}</span>
           </summary>
           <div class="settings-fold-body">
             <pre class="source-text" style="max-height:320px;margin:0;">{{ active_profile.schema_preview }}</pre>
@@ -178,8 +177,8 @@
     <div class="panel settings-panel">
       <div class="agent-header" style="margin-bottom:18px;padding-bottom:14px;">
         <div>
-          <h2 style="margin:0;">大模型与运行时全局配置</h2>
-          <p class="meta" style="margin:6px 0 0;">API Key 经 Fernet 加密存储，界面仅脱敏展示前 4 位与后 4 位供运营核对；单个 Agent 未覆盖时均继承此处全局设置。</p>
+          <h2 style="margin:0;">模型与接口全局设置</h2>
+          <p class="meta" style="margin:6px 0 0;">接口密钥在服务端加密存储，页面仅显示前 4 位与后 4 位方便核对；各 Agent 未单独指定模型时均默认使用此处配置。</p>
         </div>
       </div>
       <form method="post" action="/settings">
@@ -187,40 +186,35 @@
         <input type="hidden" name="version" value="{{ cfg.version }}">
 
         <div class="field-grid-2" style="margin-bottom:16px;">
-          <label>模型服务地址（HTTPS · 来源：{{ cfg.provider_base_url_source }}）
+          <label>模型服务地址（HTTPS · 当前来源：{{ source_labels.get(cfg.provider_base_url_source, cfg.provider_base_url_source) }}）
             <input type="url" name="provider_base_url" value="{{ cfg.provider_base_url }}" required>
           </label>
-          <label>默认模型名称（来源：{{ cfg.model_source }}）
+          <label>默认模型名称（当前来源：{{ source_labels.get(cfg.model_source, cfg.model_source) }}）
             <input type="text" name="model" value="{{ cfg.model }}" required>
           </label>
         </div>
 
         <div class="field-grid-2" style="margin-bottom:16px;">
-          <label>API Key（{{ "当前：" + cfg.api_key_masked + " · 来源：" + cfg.api_key_source if cfg.api_key_configured else "未配置" }}；留空保持不变）
-            <input type="password" name="api_key" value="" placeholder="{{ '当前生效：' + cfg.api_key_masked + '（输入新密钥可覆盖）' if cfg.api_key_configured else '输入新的 API Key 加密保存' }}">
+          <label>接口密钥 API Key（{{ "当前：" + cfg.api_key_masked + " · 来源：" + source_labels.get(cfg.api_key_source, cfg.api_key_source) if cfg.api_key_configured else "未配置" }}；留空保持不变）
+            <input type="password" name="api_key" value="" placeholder="{{ '当前生效：' + cfg.api_key_masked + '（输入新密钥可覆盖）' if cfg.api_key_configured else '输入新的接口密钥加密保存' }}">
           </label>
-          <label>HTTP 代理地址（可选，仅支持 http/https · 来源：{{ cfg.proxy_url_source }}）
+          <label>网络代理地址（可选，仅支持 http/https · 当前来源：{{ source_labels.get(cfg.proxy_url_source, cfg.proxy_url_source) }}）
             <input type="url" name="proxy_url" value="{{ cfg.proxy_url }}" placeholder="例如：http://127.0.0.1:7890；直连请留空">
           </label>
         </div>
 
         <div class="field-grid-2" style="margin-bottom:18px;">
-          <label>默认超时（秒，10–1800）
+          <label>默认单次超时时间（秒，10–1800）
             <input type="number" name="timeout_seconds" value="{{ cfg.timeout_seconds }}" min="10" max="1800" required>
           </label>
-          <label>默认单次预算（USD，0.05–20）
+          <label>默认单次费用上限（美元，0.05–20）
             <input type="number" step="0.05" name="max_budget_usd" value="{{ cfg.max_budget_usd }}" min="0.05" max="20" required>
           </label>
         </div>
 
         <div class="agent-save-bar">
-          <div class="row-actions">
-            <span class="badge mono">--bare</span>
-            <span class="badge mono">--safe-mode</span>
-            <span class="badge mono">--restricted</span>
-            <span class="badge">Fernet 加密</span>
-          </div>
-          <button class="btn">保存全局模型配置</button>
+          <span class="meta">修改保存后立即对后续新任务生效，所有接口密钥均经服务端加密保存</span>
+          <button class="btn">保存全局设置</button>
         </div>
       </form>
     </div>
@@ -229,8 +223,8 @@
     <div class="panel settings-panel">
       <div class="agent-header" style="margin-bottom:16px;padding-bottom:14px;">
         <div>
-          <h2 style="margin:0;">研发领域字典（无需改代码）</h2>
-          <p class="meta" style="margin:6px 0 0;">统一服务于素材库、科学库与研发空间，并自动注入对应 Agent Prompt。</p>
+          <h2 style="margin:0;">材料领域配置</h2>
+          <p class="meta" style="margin:6px 0 0;">管理平台支持的材料细分领域（如隔膜涂层、医药橡胶等），配置后可在素材库、科学库与研发空间中直接使用。</p>
         </div>
         <button type="button" id="btn-toggle-new-domain" class="btn btn-sm" aria-expanded="false" aria-controls="new-domain-drawer" style="flex-shrink:0;">+ 新增领域</button>
       </div>
@@ -240,10 +234,10 @@
           <input type="hidden" name="_csrf" value="{{ csrf }}">
           <input type="hidden" name="mode" value="create">
           <div class="field-grid-2" style="margin-bottom:14px;">
-            <label>领域编码（英文/数字/中划线）<input type="text" name="domain_code" placeholder="solid-electrolyte" required></label>
+            <label>领域标识（英文或数字，如 solid-electrolyte）<input type="text" name="domain_code" placeholder="solid-electrolyte" required></label>
             <label>领域名称<input type="text" name="name" placeholder="固态电解质" required></label>
-            <label>领域说明<input type="text" name="description" placeholder="硫化物/氧化物固态电解质界面稳定性"></label>
-            <label>Agent 抽取关注提示<input type="text" name="focus_hints" placeholder="关注离子电导率、界面阻抗、临界电流密度"></label>
+            <label>领域简介<input type="text" name="description" placeholder="硫化物/氧化物固态电解质界面稳定性"></label>
+            <label>重点关注指标与方向<input type="text" name="focus_hints" placeholder="关注离子电导率、界面阻抗、临界电流密度"></label>
           </div>
           <div class="row-actions">
             <button class="btn btn-sm">保存新领域</button>
@@ -255,12 +249,12 @@
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>领域名称 & 编码</th><th>领域说明</th><th>Agent 抽取关注提示</th><th>操作</th></tr>
+            <tr><th>领域名称</th><th>领域简介</th><th>重点关注指标与方向</th><th>操作</th></tr>
           </thead>
           <tbody>
             {% for d in domains %}
             <tr>
-              <td><strong>{{ d.name }}</strong><br><span class="badge mono">{{ d.domain_code }}</span></td>
+              <td><strong>{{ d.name }}</strong></td>
               <td>{{ d.description or '-' }}</td>
               <td class="meta">{{ d.focus_hints or '-' }}</td>
               <td>
@@ -270,9 +264,9 @@
                     <input type="hidden" name="_csrf" value="{{ csrf }}">
                     <input type="hidden" name="mode" value="update">
                     <input type="hidden" name="domain_code" value="{{ d.domain_code }}">
-                    <label>名称<input type="text" name="name" value="{{ d.name }}" required></label>
-                    <label>说明<input type="text" name="description" value="{{ d.description }}"></label>
-                    <label>关注提示<input type="text" name="focus_hints" value="{{ d.focus_hints }}"></label>
+                    <label>领域名称<input type="text" name="name" value="{{ d.name }}" required></label>
+                    <label>领域简介<input type="text" name="description" value="{{ d.description }}"></label>
+                    <label>重点关注指标与方向<input type="text" name="focus_hints" value="{{ d.focus_hints }}"></label>
                     <button class="btn btn-secondary btn-sm">保存</button>
                   </form>
                 </details>

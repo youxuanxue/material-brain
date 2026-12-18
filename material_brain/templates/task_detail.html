@@ -7,7 +7,7 @@
       <span class="badge badge-id">{{ task.task_id }}</span>
       <span class="badge">{{ task.domain_name }}</span>
       <span class="badge badge-{{ task.plan_status }}">{{ status_labels.get(task.plan_status, task.plan_status) }}</span>
-      <span class="meta mono">v{{ task.revision }}</span>
+      <span class="meta mono">第 {{ task.revision }} 版</span>
     </div>
     <div class="row-actions">
       <a class="btn btn-secondary btn-sm" href="/tasks">返回研发空间</a>
@@ -21,7 +21,7 @@
     <input type="hidden" name="_csrf" value="{{ csrf }}">
     <input type="text" name="title" value="{{ task.title }}" aria-label="编辑任务标题" style="max-width:460px;margin-top:0;">
     <button class="btn btn-secondary btn-sm">保存标题</button>
-    <span class="meta">{{ "人工已修改" if task.title_customized else "由 Agent 根据目标自动生成" }}</span>
+    <span class="meta">{{ "已手动修改" if task.title_customized else "系统根据研发目标自动拟定" }}</span>
   </form>
   <div>
     <strong>研发目标：</strong>
@@ -30,7 +30,7 @@
 </div>
 
 {% if msg == 'locked' %}
-<div class="alert alert-ok">实验方案已保存并锁定，现在可在下方「2. 登记实验回流」中录入实测数据。</div>
+<div class="alert alert-ok">实验方案已保存并锁定，现在可在下方「2. 录入实验结果」中填写实测数据。</div>
 {% endif %}
 
 {% if auto_refresh %}
@@ -58,10 +58,10 @@
 
     {% if task.plan_draft.evidence_citations %}
     <div class="citations-box">
-      <div class="citations-title">引用素材库依据（{{ task.plan_draft.evidence_citations|length }} 条）</div>
+      <div class="citations-title">参考同领域素材（{{ task.plan_draft.evidence_citations|length }} 条）</div>
       <ul>
         {% for cite in task.plan_draft.evidence_citations %}
-        <li><a href="/sources/{{ cite.material_id }}">{{ cite.material_id }}</a>（<span class="mono">{{ cite.item_id }}</span>）：{{ cite.relevance }}</li>
+        <li><a href="/sources/{{ cite.material_id }}">{{ cited_titles.get(cite.material_id, cite.material_id) }}</a>：{{ cite.relevance }}</li>
         {% endfor %}
       </ul>
     </div>
@@ -181,10 +181,10 @@
   <p><strong>核心假设：</strong></p>
   <p class="pre-line">{{ task.plan_draft.hypothesis }}</p>
   {% if task.plan_draft.evidence_citations %}
-  <h3>引用素材库依据</h3>
+  <h3>参考同领域素材</h3>
   <ul>
     {% for cite in task.plan_draft.evidence_citations %}
-    <li><a href="/sources/{{ cite.material_id }}">{{ cite.material_id }}</a>（<span class="mono">{{ cite.item_id }}</span>）：{{ cite.relevance }}</li>
+    <li><a href="/sources/{{ cite.material_id }}">{{ cited_titles.get(cite.material_id, cite.material_id) }}</a>：{{ cite.relevance }}</li>
     {% endfor %}
   </ul>
   {% endif %}
@@ -216,33 +216,33 @@
 
 {% if task.plan_status == 'locked' %}
 <div class="panel">
-  <h2>2. 登记实验回流（由 Agent 评估并产出新实验素材）</h2>
+  <h2>2. 录入实验结果</h2>
   <form method="post" action="/tasks/{{ task.task_id }}/feedback" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <label>实测数据与异常观察记录
+    <label>实测数据与实验观察记录
       <textarea name="notes" placeholder="例如：PI-Mod-10 实测 150°C/30min 热收缩率 2.4%，25°C 离子电导率 0.89 mS/cm；Ctrl-PVDF 热收缩率 9.1%。">{{ (task.feedback_input or {}).get('notes', '') }}</textarea>
     </label>
-    <label>可选 · 上传原始实验记录附件（PDF / DOCX / XLSX / TXT / MD / CSV）<input type="file" name="attachment" accept=".pdf,.docx,.xlsx,.txt,.md,.markdown,.csv"></label>
-    <button class="btn">提交回流并由 Agent 生成新实验素材</button>
+    <label>上传原始实验记录文件（可选，支持 PDF、Word、Excel、CSV、TXT 等）<input type="file" name="attachment" accept=".pdf,.docx,.xlsx,.txt,.md,.markdown,.csv"></label>
+    <button class="btn">提交实验结果并生成分析报告</button>
   </form>
 </div>
 {% endif %}
 
 {% if task.iteration_summary %}
 <div class="panel">
-  <h2>3. 回流评估与闭环新素材产出</h2>
+  <h2>3. 实验结果分析与新素材沉淀</h2>
   <div class="row-actions" style="margin-bottom:8px;">
     <span class="badge {% if task.iteration_summary.goal_achieved == 'achieved' %}badge-confirmed{% else %}badge-waiting_human{% endif %}">
-      目标达成度：{{ task.iteration_summary.goal_achieved }}
+      目标达成情况：{{ goal_achieved_labels.get(task.iteration_summary.goal_achieved, task.iteration_summary.goal_achieved) }}
     </span>
   </div>
-  <p><strong>评估结论：</strong>{{ task.iteration_summary.evaluation_summary }}</p>
-  <p><strong>下一轮建议：</strong>{{ task.iteration_summary.next_iteration_advice }}</p>
+  <p><strong>分析结论：</strong>{{ task.iteration_summary.evaluation_summary }}</p>
+  <p><strong>下一步建议：</strong>{{ task.iteration_summary.next_iteration_advice }}</p>
   {% if task.produced_material_id %}
   <div class="alert alert-ok">
-    已自动生成新实验记录素材：
+    已将本次实验方案与实测数据自动整理为新实验记录素材：
     <a href="/sources/{{ task.produced_material_id }}"><strong>{{ task.produced_material_title or task.produced_material_id }}</strong></a>
-    （当前状态：{{ status_labels.get(task.produced_material_status, task.produced_material_status) }}，请前往素材库核对确认后正式入库）。
+    （当前状态：{{ status_labels.get(task.produced_material_status, task.produced_material_status) }}，前往素材库核对确认后即可同步至科学库）。
   </div>
   <a class="btn btn-secondary btn-sm" href="/tasks?preset_domain={{ task.domain_code }}&preset_goal={{ task.iteration_summary.next_iteration_advice|urlencode }}">基于本轮建议开启下一轮研发任务</a>
   {% endif %}

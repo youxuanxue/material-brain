@@ -101,8 +101,8 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             assert drawer.is_visible()
             page.fill('input[name="title"]', "E2E 陶瓷涂覆隔膜试验")
             page.fill('textarea[name="raw_text"]', "140°C 热收缩率实测 5.0%")
-            page.get_by_role("button", name="提交并启动 Agent 抽取与核验").click()
-            page.wait_for_selector("text=待人工核对/修订", timeout=15000)
+            page.get_by_role("button", name="提交并开始智能解析").click()
+            page.wait_for_selector("text=待人工核对", timeout=15000)
 
             assert page.locator('textarea[name="draft_json"]').count() == 0
             page.get_by_role("tab", name="✦ 让 Agent 按意见重抽").click()
@@ -126,14 +126,14 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             # 4. R&D Space loop: create MB-RD-0001 -> title edit -> structured plan edit -> lock -> feedback -> new material
             page.goto(f"{live_server}/tasks", wait_until="networkidle")
             page.fill('textarea[name="goal_input"]', "降低 150°C 隔膜热收缩率至 3% 以下")
-            page.get_by_role("button", name="提交目标并启动 Agent 设计").click()
+            page.get_by_role("button", name="提交并生成实验方案").click()
             page.wait_for_selector("text=MB-RD-0002", timeout=15000)
-            page.wait_for_selector("text=待人工核对/修订", timeout=15000)
+            page.wait_for_selector("text=待人工核对", timeout=15000)
 
             page.fill('input[aria-label="编辑任务标题"]', "人工确认后的隔膜耐热优化任务")
             page.get_by_role("button", name="保存标题").click()
             page.wait_for_load_state("networkidle")
-            assert "人工已修改" in page.content()
+            assert "已手动修改" in page.content()
 
             assert page.locator('textarea[name="plan_json"]').count() == 0
             assert page.locator("#task-hitl-direct").is_visible()
@@ -151,15 +151,16 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             assert "实验方案已保存并锁定" in page.content()
 
             page.fill('textarea[name="notes"]', "Exp-5 实测 150°C 热收缩率 2.4%")
-            page.get_by_role("button", name="提交回流并由 Agent 生成新实验素材").click()
-            page.wait_for_selector("text=回流评估与闭环新素材产出", timeout=15000)
+            page.get_by_role("button", name="提交实验结果并生成分析报告").click()
+            page.wait_for_selector("text=实验结果分析与新素材沉淀", timeout=15000)
+            assert "已达成目标" in page.content()
             assert "Exp-5 160°C 耐热涂覆实验记录" in page.content()
 
             # 5. Soft-delete material in browser -> gone from /library -> restore from deleted filter
             page.goto(f"{live_server}/sources", wait_until="networkidle")
             card = page.locator("article.card", has_text="新上传隔膜专利")
-            card.get_by_role("button", name="软删除").click()
-            page.wait_for_selector("text=素材已移入「已删除」", timeout=10000)
+            card.get_by_role("button", name="移入回收站").click()
+            page.wait_for_selector("text=素材已移入回收站", timeout=10000)
             assert page.locator("article.card", has_text="新上传隔膜专利").count() == 0
 
             page.goto(f"{live_server}/sources?status=deleted", wait_until="networkidle")
