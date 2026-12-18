@@ -242,11 +242,6 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         c = conn()
         mat = db.get_material(c, material_id)
         run = db.latest_run(c, "material_extract", material_id)
-        draft_json = (
-            json.dumps(mat["three_layer_draft"], ensure_ascii=False, indent=2)
-            if mat["three_layer_draft"]
-            else ""
-        )
         is_pdf = bool(mat.get("file_bytes")) and (
             str(mat.get("file_name", "")).lower().endswith(".pdf")
             or bytes(mat["file_bytes"])[:5] == b"%PDF-"
@@ -262,7 +257,6 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             title=mat["title"],
             mat=mat,
             run=run,
-            draft_json=draft_json,
             is_pdf=is_pdf,
             sample_names=sample_names,
         )
@@ -536,18 +530,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         if fb_run and task["plan_status"] == "locked" and task.get("produced_material_id"):
             run = fb_run
-        plan_json = (
-            json.dumps(task["plan_draft"], ensure_ascii=False, indent=2)
-            if task["plan_draft"]
-            else ""
-        )
         return render_page(
             "task_detail.html",
             area="tasks",
             title=f"{task['task_id']} · {task['title']}",
             task=task,
             run=run,
-            plan_json=plan_json,
         )
 
     @app.post("/tasks/<task_id>/title")
@@ -581,8 +569,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def task_edit(task_id: str):
         c = conn()
         task = db.get_rd_task(c, task_id)
-        if task["plan_status"] != "waiting_human":
-            raise ValueError("仅待人工核对状态允许直接编辑实验方案")
+        if task["plan_status"] not in ("waiting_human", "failed"):
+            raise ValueError("仅待人工核对或待修订状态允许直接编辑实验方案")
         edit_mode = request.form.get("edit_mode", "").strip()
         if edit_mode == "structured":
             if not isinstance(task.get("plan_draft"), dict):

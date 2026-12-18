@@ -26,7 +26,10 @@
     <button class="btn btn-secondary btn-sm">保存标题</button>
     <span class="meta">{{ "人工已修改" if task.title_customized else "由 Agent 根据目标自动生成" }}</span>
   </form>
-  <p style="margin:0;"><strong>研发目标：</strong>{{ task.goal_input }}</p>
+  <div>
+    <strong>研发目标：</strong>
+    <div class="goal-box">{{ task.goal_input }}</div>
+  </div>
 </div>
 
 {% if auto_refresh %}
@@ -44,10 +47,138 @@
 </div>
 {% endif %}
 
-{% if task.plan_draft %}
+{% if task.plan_status in ('waiting_human', 'failed') %}
+  {% if task.plan_draft %}
+  <div class="panel">
+    <div class="row-actions" style="justify-content:space-between;margin-bottom:10px;">
+      <h2 style="margin:0;">1. 实验方案审阅与修订</h2>
+      <span class="meta">可直接修改任意字段并保存，或切换至 Agent 修订意见</span>
+    </div>
+
+    {% if task.plan_draft.evidence_citations %}
+    <div class="citations-box">
+      <div class="citations-title">引用素材库依据（{{ task.plan_draft.evidence_citations|length }} 条）</div>
+      <ul>
+        {% for cite in task.plan_draft.evidence_citations %}
+        <li><a href="/sources/{{ cite.material_id }}">{{ cite.material_id }}</a>（<span class="mono">{{ cite.item_id }}</span>）：{{ cite.relevance }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    <div class="hitl-tabs" role="tablist" aria-label="HITL 方案修订方式">
+      <button type="button" class="hitl-tab-btn active" role="tab" aria-selected="true" aria-controls="task-hitl-direct" data-tab-target="task-hitl-direct">
+        HITL 模式 · 人工直接编辑实验方案
+      </button>
+      <button type="button" class="hitl-tab-btn" role="tab" aria-selected="false" aria-controls="task-hitl-revise" data-tab-target="task-hitl-revise">
+        HITL 模式 · 输入意见让 Agent 修订方案
+      </button>
+    </div>
+
+    <div id="task-hitl-direct" class="hitl-tab-panel" role="tabpanel">
+      <form method="post" action="/tasks/{{ task.task_id }}/edit">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <input type="hidden" name="edit_mode" value="structured">
+
+        <label>核心假设
+          <textarea data-autosize class="plan-prose-input" name="hypothesis" rows="3" required>{{ task.plan_draft.hypothesis }}</textarea>
+        </label>
+
+        {% if task.plan_draft.experimental_matrix %}
+        <h3 style="margin-top:16px;">实验配方与对照矩阵（{{ task.plan_draft.experimental_matrix|length }} 组）</h3>
+        <div class="table-wrap" style="margin-bottom:14px;">
+          <table class="plan-edit-table">
+            <thead>
+              <tr>
+                <th style="width:15%;">样品名称</th>
+                <th style="width:16%;">角色</th>
+                <th style="width:42%;">配方 / 工艺</th>
+                <th style="width:27%;">预期效果</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in task.plan_draft.experimental_matrix %}
+              <tr>
+                <td><textarea data-autosize class="cell-textarea" rows="2" name="matrix_{{ loop.index0 }}_sample_name" required>{{ row.sample_name }}</textarea></td>
+                <td><textarea data-autosize class="cell-textarea" rows="2" name="matrix_{{ loop.index0 }}_role" required>{{ row.role }}</textarea></td>
+                <td><textarea data-autosize class="cell-textarea" rows="2" name="matrix_{{ loop.index0 }}_formulation_or_process" required>{{ row.formulation_or_process }}</textarea></td>
+                <td><textarea data-autosize class="cell-textarea" rows="2" name="matrix_{{ loop.index0 }}_expected_effect" required>{{ row.expected_effect }}</textarea></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+
+        <label>测试规程
+          <textarea data-autosize class="plan-prose-input" name="test_protocol" rows="5" required>{{ task.plan_draft.test_protocol }}</textarea>
+        </label>
+
+        {% if task.plan_draft.success_criteria %}
+        <h3 style="margin-top:16px;">验收判据（{{ task.plan_draft.success_criteria|length }} 项）</h3>
+        <div class="table-wrap" style="margin-bottom:14px;">
+          <table class="plan-edit-table">
+            <thead>
+              <tr>
+                <th style="width:18%;">指标</th>
+                <th style="width:34%;">目标值</th>
+                <th style="width:10%;">单位</th>
+                <th style="width:38%;">测试方法</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for crit in task.plan_draft.success_criteria %}
+              <tr>
+                <td><textarea data-autosize class="cell-textarea" rows="2" name="crit_{{ loop.index0 }}_metric" required>{{ crit.metric }}</textarea></td>
+                <td><textarea data-autosize class="cell-textarea" rows="2" name="crit_{{ loop.index0 }}_target" required>{{ crit.target }}</textarea></td>
+                <td><textarea data-autosize class="cell-textarea" rows="2" name="crit_{{ loop.index0 }}_unit" required>{{ crit.unit }}</textarea></td>
+                <td><textarea data-autosize class="cell-textarea" rows="2" name="crit_{{ loop.index0 }}_method" required>{{ crit.method }}</textarea></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+
+        <label>风险边界
+          <textarea data-autosize class="plan-prose-input" name="risk_boundaries" rows="3">{{ task.plan_draft.risk_boundaries or '' }}</textarea>
+        </label>
+
+        <div class="agent-save-bar">
+          <span class="meta">保存时自动校验方案结构，确认无误后点击右上角「确认并锁定实验方案」</span>
+          <button class="btn">校验并保存方案修改</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="task-hitl-revise" class="hitl-tab-panel" role="tabpanel" hidden>
+      <form method="post" action="/tasks/{{ task.task_id }}/revise">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <label>修订意见（将保留研究目标并结合你的意见重生成方案）
+          <textarea name="instruction" rows="4" placeholder="例如：增加一组 5 wt% 交联 PI 的中间梯度对照样，并将测试温度补充为 23 °C 与 70 °C 双温对照。" required></textarea>
+        </label>
+        <div class="agent-save-bar">
+          <span class="meta">提交后将在后台异步重新生成，页面无需停留等待</span>
+          <button class="btn">提交意见并由 Agent 重生成方案</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  {% else %}
+  <form class="panel" method="post" action="/tasks/{{ task.task_id }}/revise">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <h2>HITL 模式 · 输入意见让 Agent 修订方案</h2>
+    <label>修订意见
+      <textarea name="instruction" rows="4" placeholder="例如：补充具体的样品配方范围或测试约束后重新设计。" required></textarea>
+    </label>
+    <button class="btn">提交意见并由 Agent 重生成方案</button>
+  </form>
+  {% endif %}
+{% elif task.plan_draft %}
 <div class="panel">
-  <h2>1. Agent 设计的实验方案</h2>
-  <p><strong>核心假设：</strong>{{ task.plan_draft.hypothesis }}</p>
+  <h2>1. 已锁定的实验方案</h2>
+  <p><strong>核心假设：</strong></p>
+  <p class="pre-line">{{ task.plan_draft.hypothesis }}</p>
   {% if task.plan_draft.evidence_citations %}
   <h3>引用素材库依据</h3>
   <ul>
@@ -67,7 +198,8 @@
       </tbody>
     </table>
   </div>
-  <p style="margin-top:10px;"><strong>测试规程：</strong>{{ task.plan_draft.test_protocol }}</p>
+  <p style="margin-top:12px;"><strong>测试规程：</strong></p>
+  <p class="pre-line">{{ task.plan_draft.test_protocol }}</p>
   <h3>验收判据</h3>
   <ul>
     {% for c in task.plan_draft.success_criteria %}
@@ -75,89 +207,10 @@
     {% endfor %}
   </ul>
   {% if task.plan_draft.risk_boundaries %}
-  <p class="meta"><strong>风险边界：</strong>{{ task.plan_draft.risk_boundaries }}</p>
+  <p><strong>风险边界：</strong></p>
+  <p class="meta pre-line">{{ task.plan_draft.risk_boundaries }}</p>
   {% endif %}
 </div>
-{% endif %}
-
-{% if task.plan_status in ('waiting_human', 'failed') %}
-<form class="panel" method="post" action="/tasks/{{ task.task_id }}/revise">
-  <input type="hidden" name="_csrf" value="{{ csrf }}">
-  <h2>HITL 模式 A · 输入意见让 Agent 修订方案</h2>
-  <label>修订意见<textarea name="instruction" placeholder="例如：增加一组 5 wt% 交联 PI 的中间梯度对照样。"></textarea></label>
-  <button class="btn">提交并重生成方案</button>
-</form>
-
-{% if task.plan_draft %}
-<div class="panel">
-  <h2>HITL 模式 B · 人工直接编辑实验方案</h2>
-  <p class="meta">直接修改假设、实验配方矩阵、测试规程与验收判据，保存时自动校验方案结构。</p>
-  <form method="post" action="/tasks/{{ task.task_id }}/edit">
-    <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <input type="hidden" name="edit_mode" value="structured">
-    <label>核心假设<input type="text" name="hypothesis" value="{{ task.plan_draft.hypothesis }}" required></label>
-    <div class="field-grid-2" style="margin-bottom:14px;">
-      <label>测试规程<input type="text" name="test_protocol" value="{{ task.plan_draft.test_protocol }}" required></label>
-      <label>风险边界<input type="text" name="risk_boundaries" value="{{ task.plan_draft.risk_boundaries or '' }}"></label>
-    </div>
-
-    {% if task.plan_draft.experimental_matrix %}
-    <h3>实验配方与对照矩阵直编</h3>
-    <div class="table-wrap" style="margin-bottom:14px;">
-      <table>
-        <thead><tr><th>样品名称</th><th>角色</th><th>配方 / 工艺</th><th>预期效果</th></tr></thead>
-        <tbody>
-          {% for row in task.plan_draft.experimental_matrix %}
-          <tr>
-            <td><input class="inline-table-input" type="text" name="matrix_{{ loop.index0 }}_sample_name" value="{{ row.sample_name }}" required></td>
-            <td><input class="inline-table-input" type="text" name="matrix_{{ loop.index0 }}_role" value="{{ row.role }}" required></td>
-            <td><input class="inline-table-input" type="text" name="matrix_{{ loop.index0 }}_formulation_or_process" value="{{ row.formulation_or_process }}" required></td>
-            <td><input class="inline-table-input" type="text" name="matrix_{{ loop.index0 }}_expected_effect" value="{{ row.expected_effect }}" required></td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
-
-    {% if task.plan_draft.success_criteria %}
-    <h3>验收判据直编</h3>
-    <div class="table-wrap" style="margin-bottom:14px;">
-      <table>
-        <thead><tr><th>指标</th><th>目标值</th><th>单位</th><th>测试方法</th></tr></thead>
-        <tbody>
-          {% for crit in task.plan_draft.success_criteria %}
-          <tr>
-            <td><input class="inline-table-input" type="text" name="crit_{{ loop.index0 }}_metric" value="{{ crit.metric }}" required></td>
-            <td><input class="inline-table-input" type="text" name="crit_{{ loop.index0 }}_target" value="{{ crit.target }}" required></td>
-            <td><input class="inline-table-input" type="text" name="crit_{{ loop.index0 }}_unit" value="{{ crit.unit }}" required></td>
-            <td><input class="inline-table-input" type="text" name="crit_{{ loop.index0 }}_method" value="{{ crit.method }}" required></td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
-
-    <button class="btn btn-secondary">校验并保存方案修改</button>
-  </form>
-
-  <details class="settings-fold" style="margin-top:14px;">
-    <summary class="settings-fold-summary">
-      <span>高级模式：直接编辑原始方案 JSON</span>
-      <span class="meta mono">RD_PLAN_SCHEMA</span>
-    </summary>
-    <div class="settings-fold-body">
-      <form method="post" action="/tasks/{{ task.task_id }}/edit">
-        <input type="hidden" name="_csrf" value="{{ csrf }}">
-        <input type="hidden" name="edit_mode" value="json">
-        <label>方案 JSON<textarea class="code" name="plan_json">{{ plan_json }}</textarea></label>
-        <button class="btn btn-secondary btn-sm">校验并保存 JSON 修改</button>
-      </form>
-    </div>
-  </details>
-</div>
-{% endif %}
 {% endif %}
 
 {% if task.plan_status == 'locked' %}
@@ -194,4 +247,35 @@
   {% endif %}
 </div>
 {% endif %}
+
+<script>
+  (function () {
+    const autosize = (el) => {
+      el.style.height = "auto";
+      el.style.height = Math.max(el.scrollHeight + 2, 42) + "px";
+    };
+    document.querySelectorAll("textarea[data-autosize]").forEach((el) => {
+      autosize(el);
+      el.addEventListener("input", () => autosize(el));
+    });
+
+    const buttons = document.querySelectorAll(".hitl-tab-btn");
+    const panels = document.querySelectorAll(".hitl-tab-panel");
+    buttons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetId = btn.getAttribute("data-tab-target");
+        buttons.forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        panels.forEach((p) => {
+          const show = p.id === targetId;
+          p.hidden = !show;
+          if (show) p.querySelectorAll("textarea[data-autosize]").forEach(autosize);
+        });
+      });
+    });
+  })();
+</script>
 {% endblock %}

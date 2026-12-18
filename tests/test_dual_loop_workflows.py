@@ -510,9 +510,11 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     )
     assert res_ok.status_code == 200
     body = res_ok.get_data(as_text=True)
-    assert "4.2 %" in body
-    assert "跳至 p." not in body  # non-PDF source shows badge p.3
-    assert "p.3" in body
+    assert ">4.2</textarea>" in body
+    assert 'value="3"' in body
+    assert "跳至 p." not in body  # non-PDF source shows no PDF jump button
+    assert 'name="draft_json"' not in body
+    assert "直接编辑原始三层 JSON" not in body
 
     # Negative structured edit: invalid L3 page = 0 -> 400
     res_bad_page = client.post(
@@ -541,7 +543,9 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     assert res_tok.status_code == 200
     t_body = res_tok.get_data(as_text=True)
     assert "人工优化后的新假设" in t_body
-    assert "&lt;2.5 %" in t_body or "<2.5 %" in t_body
+    assert "&lt;2.5" in t_body or "<2.5" in t_body
+    assert 'name="plan_json"' not in t_body
+    assert "直接编辑原始方案 JSON" not in t_body
 
     res_tbad = client.post(
         f"/tasks/{task['task_id']}/edit",

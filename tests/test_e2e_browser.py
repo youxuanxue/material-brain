@@ -104,9 +104,11 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             page.get_by_role("button", name="提交并启动 Agent 抽取与核验").click()
             page.wait_for_selector("text=待人工核对/修订", timeout=15000)
 
-            page.fill('input[name="meas_0_value_text"]', "4.6")
+            assert page.locator('textarea[name="draft_json"]').count() == 0
+            page.fill('textarea[name="meas_0_value_text"]', "4.6")
             page.get_by_role("button", name="校验并保存人工修改").click()
-            page.wait_for_selector("text=4.6 %", timeout=10000)
+            page.wait_for_load_state("networkidle")
+            assert page.input_value('textarea[name="meas_0_value_text"]') == "4.6"
             page.get_by_role("button", name="确认入库（同步至科学库）").click()
             page.wait_for_selector("text=已确认入库", timeout=10000)
 
@@ -129,7 +131,16 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             page.wait_for_load_state("networkidle")
             assert "人工已修改" in page.content()
 
-            page.fill('input[name="hypothesis"]', "Browser E2E 人工修正假设")
+            assert page.locator('textarea[name="plan_json"]').count() == 0
+            assert page.locator("#task-hitl-direct").is_visible()
+            assert page.locator("#task-hitl-revise").is_hidden()
+            page.get_by_role("tab", name="HITL 模式 · 输入意见让 Agent 修订方案").click()
+            assert page.locator("#task-hitl-revise").is_visible()
+            assert page.locator("#task-hitl-direct").is_hidden()
+            page.get_by_role("tab", name="HITL 模式 · 人工直接编辑实验方案").click()
+            assert page.locator("#task-hitl-direct").is_visible()
+
+            page.fill('textarea[name="hypothesis"]', "Browser E2E 人工修正假设")
             page.get_by_role("button", name="校验并保存方案修改").click()
             page.wait_for_selector("text=Browser E2E 人工修正假设", timeout=10000)
 
