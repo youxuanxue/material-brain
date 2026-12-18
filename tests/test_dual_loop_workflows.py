@@ -511,3 +511,57 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
         },
     )
     assert res_tbad.status_code == 400
+
+    # Lock task -> subsequent edit / revise / lock / retry must all be rejected (400)
+    res_lock = client.post(
+        f"/tasks/{task['task_id']}/lock",
+        data={"_csrf": _csrf(t_body)},
+        follow_redirects=True,
+    )
+    assert res_lock.status_code == 200
+    locked_body = res_lock.get_data(as_text=True)
+    assert "方案已锁定" in locked_body
+
+    for endpoint, extra in (
+        ("edit", {"edit_mode": "structured", "hypothesis": "篡改锁定假设"}),
+        ("revise", {"instruction": "篡改锁定方案"}),
+        ("lock", {}),
+        ("retry", {}),
+    ):
+        resp = client.post(
+            f"/tasks/{task['task_id']}/{endpoint}",
+            data={"_csrf": _csrf(locked_body), **extra},
+        )
+        assert resp.status_code == 400, f"expected 400 for locked /{endpoint}"
+
+    # Double-submitting feedback while rd_feedback is queued must be blocked (400)
+    fb1 = client.post(
+        f"/tasks/{task['task_id']}/feedback",
+        data={"_csrf": _csrf(locked_body), "notes": "第一条回流记录"},
+    )
+    assert fb1.status_code == 303
+    fb2 = client.post(
+        f"/tasks/{task['task_id']}/feedback",
+        data={"_csrf": _csrf(locked_body), "notes": "重复连点回流记录"},
+    )
+    assert fb2.status_code == 400
+
+    # Confirmed material re-edited back to waiting_human must show re-confirmation notice
+    res_conf = client.post(
+        f"/sources/{mat['material_id']}/confirm",
+        data={"_csrf": _csrf(body)},
+        follow_redirects=True,
+    )
+    assert "已由 <strong>researcher</strong> 确认入库" in res_conf.get_data(as_text=True)
+    res_reedit = client.post(
+        f"/sources/{mat['material_id']}/edit",
+        data={
+            "_csrf": _csrf(res_conf.get_data(as_text=True)),
+            "edit_mode": "structured",
+            "title": "二次修订后待重新确认",
+        },
+        follow_redirects=True,
+    )
+    reedit_html = res_reedit.get_data(as_text=True)
+    assert "人工修订后待重新确认入库" in reedit_html
+    assert "已由 <strong>researcher</strong> 确认入库" not in reedit_html

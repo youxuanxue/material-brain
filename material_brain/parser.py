@@ -178,8 +178,7 @@ def _read_safe_zip(
 
 
 def _parse_safe_xml(raw: bytes) -> ET.Element:
-    head = raw[:4096].upper()
-    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+    if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", raw, re.IGNORECASE):
         raise SourceParseError("文档包含不安全的 XML 实体声明")
     try:
         return ET.fromstring(raw)
@@ -243,8 +242,17 @@ def parse_xlsx_bytes(raw: bytes) -> list[str]:
         for si in sst:
             shared_strings.append(_xml_text(si))
 
+    def _sheet_sort_key(path_str: str) -> tuple[int, str]:
+        m = re.search(r"(\d+)", Path(path_str).stem)
+        return (int(m.group(1)) if m else 0, path_str)
+
     sheet_names = sorted(
-        name for name in entries if name.startswith("xl/worksheets/sheet") and name.endswith(".xml")
+        (
+            name
+            for name in entries
+            if name.startswith("xl/worksheets/sheet") and name.endswith(".xml")
+        ),
+        key=_sheet_sort_key,
     )
     if not sheet_names:
         raise SourceParseError("XLSX 未包含任何工作表")

@@ -221,6 +221,31 @@ def test_docx_xlsx_and_zip_security_guards():
     with pytest.raises(parser.SourceParseError, match="XML 实体"):
         parser.parse_source_bytes("xxe.docx", xxe_docx)
 
+    padded_xxe_docx = _make_docx(
+        f"<!-- {'A' * 6000} -->"
+        '<!DOCTYPE foo [<!ENTITY xxe "boom">]>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>'
+    )
+    with pytest.raises(parser.SourceParseError, match="XML 实体"):
+        parser.parse_source_bytes("padded-xxe.docx", padded_xxe_docx)
+
+    multi_buf = io.BytesIO()
+    with zipfile.ZipFile(multi_buf, "w") as zf:
+        for n in ("1", "2", "10"):
+            zf.writestr(
+                f"xl/worksheets/sheet{n}.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                f'<sheetData><row r="1"><c r="A1"><v>{n}</v></c></row></sheetData>'
+                "</worksheet>",
+            )
+    multi_pages, _ = parser.parse_source_bytes("multi.xlsx", multi_buf.getvalue())
+    assert [p.splitlines()[0] for p in multi_pages] == [
+        "## Page 1 (sheet1)",
+        "## Page 2 (sheet2)",
+        "## Page 3 (sheet10)",
+    ]
+
     big_buf = io.BytesIO()
     with zipfile.ZipFile(big_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("word/document.xml", "<w:document/>")

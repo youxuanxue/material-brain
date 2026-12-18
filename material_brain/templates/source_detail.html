@@ -26,8 +26,10 @@
   {% if mat.origin_task_id %}
   <p class="meta">由研发任务 <a class="mono" href="/tasks/{{ mat.origin_task_id }}">{{ mat.origin_task_id }}</a> 实验回流自动生成。</p>
   {% endif %}
-  {% if mat.confirmed_by %}
+  {% if mat.status == 'confirmed' and mat.confirmed_by %}
   <p class="meta">已由 <strong>{{ mat.confirmed_by }}</strong> 确认入库。</p>
+  {% elif mat.confirmed_by and mat.status == 'waiting_human' %}
+  <p class="meta">人工修订后待重新确认入库（上次确认人：<strong>{{ mat.confirmed_by }}</strong>）。</p>
   {% endif %}
 </div>
 

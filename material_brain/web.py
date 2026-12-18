@@ -415,6 +415,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def source_confirm(material_id: str):
         c = conn()
         mat = db.get_material(c, material_id)
+        if mat["status"] not in ("waiting_human", "confirmed"):
+            raise ValueError("当前状态不允许确认入库")
         if not mat.get("three_layer_draft"):
             raise ValueError("缺少三层结构化内容，无法确认入库")
         errors = schemas.validate_three_layer(mat["three_layer_draft"])
@@ -435,6 +437,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def source_retry(material_id: str):
         c = conn()
         mat = db.get_material(c, material_id)
+        if mat["status"] == "running":
+            raise ValueError("Agent 正在运行中，请勿重复重试")
         c.execute(
             """
             UPDATE materials
@@ -545,6 +549,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def task_revise(task_id: str):
         c = conn()
         task = db.get_rd_task(c, task_id)
+        if task["plan_status"] not in ("waiting_human", "failed"):
+            raise ValueError("方案已锁定或正在运行中，不允许发起方案修订")
         instruction = request.form.get("instruction", "").strip()
         if not instruction:
             raise ValueError("请填写方案修订意见")
@@ -565,6 +571,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def task_edit(task_id: str):
         c = conn()
         task = db.get_rd_task(c, task_id)
+        if task["plan_status"] != "waiting_human":
+            raise ValueError("仅待人工核对状态允许直接编辑实验方案")
         edit_mode = request.form.get("edit_mode", "").strip()
         if edit_mode == "structured":
             if not isinstance(task.get("plan_draft"), dict):
@@ -627,6 +635,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def task_lock(task_id: str):
         c = conn()
         task = db.get_rd_task(c, task_id)
+        if task["plan_status"] != "waiting_human":
+            raise ValueError("仅待人工核对状态允许确认并锁定方案")
         if not task.get("plan_draft"):
             raise ValueError("缺少实验方案，无法锁定")
         c.execute(
@@ -645,6 +655,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         task = db.get_rd_task(c, task_id)
         if task["plan_status"] != "locked":
             raise ValueError("请先确认并锁定实验方案，再登记回流实测")
+        active_fb = db.latest_run(c, "rd_feedback", task_id)
+        if active_fb and active_fb["state"] in ("queued", "running"):
+            raise ValueError("当前回流评估正在运行中，请勿重复提交")
         notes = request.form.get("notes", "").strip()
         upload = request.files.get("attachment")
         attachment_md = ""
@@ -676,6 +689,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def task_retry(task_id: str):
         c = conn()
         task = db.get_rd_task(c, task_id)
+        if task["plan_status"] not in ("failed", "waiting_human"):
+            raise ValueError("方案已锁定或正在运行中，不允许重试方案设计")
         c.execute(
             """
             UPDATE rd_tasks
