@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import agent, db, parser, schemas
+from . import agent, db, export, parser, schemas
 
 DUMMY_HASH = generate_password_hash(secrets.token_hex(24))
 
@@ -247,8 +247,16 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 created_by=current_actor(),
                 status="running",
             )
+            refine_mode = request.form.get("refine_mode", "thorough").strip().lower()
+            if refine_mode not in ("thorough", "fast"):
+                refine_mode = "thorough"
             db.enqueue_run(
-                c, "material_extract", mat["material_id"], mat["revision"], current_actor()
+                c,
+                "material_extract",
+                mat["material_id"],
+                mat["revision"],
+                current_actor(),
+                run_options={"refine_mode": refine_mode},
             )
             return redirect(f"/sources/{mat['material_id']}", code=303)
 
@@ -550,6 +558,38 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             metric_filter=metric_filter,
             assessment_filter=assessment_filter,
             q=q,
+        )
+
+    @app.get("/library/export")
+    def library_export():
+        c = conn()
+        fmt = request.args.get("format", "csv").strip().lower()
+        if fmt not in ("csv", "xlsx"):
+            raise ValueError("仅支持 csv 或 xlsx 导出格式")
+        domain_filter = request.args.get("domain", "").strip()
+        type_filter = request.args.get("type", "").strip()
+        metric_filter = request.args.get("metric", "").strip()
+        q = request.args.get("q", "").strip()
+        headers, rows = export.build_library_wide_table(
+            c,
+            domain_code=domain_filter,
+            material_type=type_filter,
+            metric=metric_filter,
+            query=q,
+        )
+        suffix = f"-{domain_filter}" if domain_filter else ""
+        if fmt == "xlsx":
+            payload = export.render_xlsx_bytes(headers, rows)
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            fname = f"material-brain-library{suffix}.xlsx"
+        else:
+            payload = export.render_csv_bytes(headers, rows)
+            mime = "text/csv; charset=utf-8"
+            fname = f"material-brain-library{suffix}.csv"
+        return Response(
+            payload,
+            mimetype=mime,
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
         )
 
     @app.route("/tasks", methods=["GET", "POST"])

@@ -86,6 +86,7 @@ def _execute_claimed_run(
                 domain_info,
                 settings,
                 instruction=run["instruction"] or None,
+                run_options=run.get("run_options") or {},
                 runner=runner,
                 progress_cb=_update_stage,
             )

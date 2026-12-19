@@ -1531,3 +1531,182 @@ def test_review_fixes_no_env_fallback_three_ep_order_and_heartbeat(temp_pg, monk
         }
         assert states == {r_alive: "running", r_excl: "running", r_dead: "failed"}
         conn.commit()
+
+
+def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monkeypatch, tmp_path):
+    from psycopg.types.json import Jsonb
+
+    from material_brain import legacy_import
+
+    with db.connect() as conn:
+        legacy_draft = {
+            "title": "Legacy Separator Paper",
+            "abstract_zh": "摘要",
+            "study_units": [
+                {
+                    "unit_id": "U1",
+                    "ordinal": 1,
+                    "question": "涂层对热收缩影响",
+                    "design": "PE vs ACS-2",
+                    "summary": "总结",
+                    "limit_text": "",
+                    "samples": [
+                        {
+                            "sample_id": "S1",
+                            "name": "ACS-2",
+                            "role": "treatment",
+                            "composition": "Al2O3/PLSS 1:2",
+                            "attributes": {"Al2O3与PLSS质量比": "1:2"},
+                        }
+                    ],
+                }
+            ],
+            "measurements": [
+                {
+                    "measurement_id": "M1",
+                    "unit_id": "U1",
+                    "sample_id": "S1",
+                    "metric": "gurley_number",
+                    "value_text": "210",
+                    "unit": "s/100 mL",
+                    "conditions": "室温",
+                    "baseline_delta": "",
+                    "locator_ids": ["L1"],
+                },
+                {
+                    "measurement_id": "M2",
+                    "unit_id": "U1",
+                    "sample_id": "S1",
+                    "metric": "电解液吸液率",
+                    "value_text": "237.8",
+                    "unit": "%",
+                    "conditions": "",
+                    "baseline_delta": "",
+                    "locator_ids": ["L1"],
+                },
+            ],
+            "findings": [],
+            "locators": [
+                {
+                    "locator_id": "L1",
+                    "page": 3,
+                    "section": "Table 2",
+                    "quote": "237.8",
+                    "evidence_role": "supports",
+                }
+            ],
+        }
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="Legacy Separator Paper",
+            source_uri="",
+            file_name="legacy.md",
+            file_sha256="legacysha1",
+            file_bytes=b"md",
+            parsed_markdown="## Page 1\nJournal of Power Sources (2010)\ndoi:10.1016/j.jpowsour.2009.11.020\n",
+            created_by="researcher",
+            status="confirmed",
+        )
+        conn.execute(
+            "UPDATE materials SET three_layer_draft = %s WHERE material_id = %s",
+            (Jsonb(legacy_draft), mat["material_id"]),
+        )
+        stats1 = legacy_import.normalize_legacy_materials(conn)
+        assert stats1["updated"] >= 1
+        assert stats1["metrics_normalized"] >= 2
+        assert stats1["meta_backfilled"] >= 1
+        stats2 = legacy_import.normalize_legacy_materials(conn)
+        assert stats2["updated"] == 0
+        updated_mat = db.get_material(conn, mat["material_id"])
+        assert (
+            updated_mat["three_layer_draft"]["source_meta"]["doi"]
+            == "10.1016/j.jpowsour.2009.11.020"
+        )
+        assert [m["metric"] for m in updated_mat["three_layer_draft"]["measurements"]] == [
+            "透气度",
+            "吸液率",
+        ]
+        conn.commit()
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    res_csv = client.get("/library/export?format=csv&domain=separator-coating")
+    assert res_csv.status_code == 200
+    csv_body = res_csv.data.decode("utf-8-sig")
+    assert "ACS-2" in csv_body
+    assert "Al2O3与PLSS质量比: 1:2" in csv_body
+    assert "10.1016/j.jpowsour.2009.11.020" in csv_body
+
+    res_xlsx = client.get("/library/export?format=xlsx&domain=separator-coating")
+    assert res_xlsx.status_code == 200
+    assert res_xlsx.data[:2] == b"PK"
+
+    # fast mode skips auto-refine even when audit flags missed_candidates, and injects reference_hints
+    calls: list[str] = []
+
+    def _fast_runner(prompt: str, schema: dict, sandbox_setup, s: dict, *, stage: str = "agent"):
+        calls.append(stage)
+        wd = tmp_path / f"sb-{len(calls)}"
+        wd.mkdir(parents=True, exist_ok=True)
+        sandbox_setup(wd)
+        if stage == "material_extract":
+            assert (wd / "source" / "reference_hints.txt").exists()
+            return (
+                {
+                    "title": "Fast Mode Paper",
+                    "abstract_zh": "摘要",
+                    "study_units": [
+                        {
+                            "unit_id": "U1",
+                            "ordinal": 1,
+                            "question": "q",
+                            "design": "d",
+                            "summary": "s",
+                            "limit_text": "",
+                            "samples": [],
+                        }
+                    ],
+                    "measurements": [],
+                    "findings": [],
+                    "locators": [
+                        {
+                            "locator_id": "L1",
+                            "page": 1,
+                            "section": "S1",
+                            "quote": "q",
+                            "evidence_role": "supports",
+                        }
+                    ],
+                },
+                {"stage": stage},
+            )
+        return (
+            {
+                "precision_rate": 0.9,
+                "recall_rate": 0.5,
+                "summary": "fast audit",
+                "flagged_items": [],
+                "missed_candidates": [{"description": "d", "page": 1, "quote": "q"}],
+            },
+            {"stage": stage},
+        )
+
+    with db.connect() as conn:
+        dom = db.get_domain(conn, "separator-coating")
+        settings = db.load_model_settings(conn, include_secret=True)
+    _, audit_fast, _ = agent.run_material_pipeline(
+        updated_mat,
+        dom,
+        settings,
+        run_options={"refine_mode": "fast", "reference_hints": "样本 ACS-1 提示"},
+        runner=_fast_runner,
+    )
+    assert calls == ["material_extract", "material_audit"]
+    assert audit_fast["auto_refined_rounds"] == 0

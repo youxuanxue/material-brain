@@ -41,6 +41,14 @@
     <input type="text" name="q" value="{{ q }}" placeholder="检索指标、样品、数值、条件或结论…" style="width:260px;margin-top:0;">
     <button class="btn btn-sm">筛选</button>
     <a href="/library?view={{ view }}" class="meta">重置</a>
+    {% if view == 'measurements' %}
+    <span style="margin-left:auto;display:flex;gap:8px;">
+      <a class="btn btn-sm btn-secondary"
+         href="/library/export?format=csv&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&q={{ q|urlencode }}">导出宽表 CSV</a>
+      <a class="btn btn-sm btn-secondary"
+         href="/library/export?format=xlsx&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&q={{ q|urlencode }}">导出宽表 Excel</a>
+    </span>
+    {% endif %}
   </form>
 
   {% if view == 'measurements' and proj.top_metrics %}

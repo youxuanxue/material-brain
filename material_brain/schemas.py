@@ -89,6 +89,10 @@ THREE_LAYER_SCHEMA: dict = {
                                 "name": {"type": "string", "minLength": 1},
                                 "role": {"type": "string"},
                                 "composition": {"type": "string"},
+                                "attributes": {
+                                    "type": ["object", "null"],
+                                    "additionalProperties": {"type": "string"},
+                                },
                             },
                         },
                     },
@@ -383,6 +387,15 @@ def validate_three_layer(doc: object) -> list[str]:
                 sample_ids.add(sid)
             if not isinstance(sample.get("name"), str) or not sample["name"].strip():
                 errors.append(f"study_units[{idx}].samples[{s_idx}] 缺少 name")
+            attrs = sample.get("attributes")
+            if attrs is not None:
+                if not isinstance(attrs, dict) or any(
+                    not isinstance(k, str) or not k.strip() or not isinstance(v, str)
+                    for k, v in attrs.items()
+                ):
+                    errors.append(
+                        f"study_units[{idx}].samples[{s_idx}].attributes 须为字符串键值对对象"
+                    )
         unit_samples[uid] = sample_ids
         fig = unit.get("figure")
         if fig is not None and (
@@ -511,19 +524,25 @@ METRIC_ZH_MAP = {
     "thermal_shrinkage": "热收缩率",
     "ionic_conductivity": "离子电导率",
     "capacity_retention": "容量保持率",
-    "capacity_retention_lower_bound": "容量保持率下限",
+    "capacity_retention_lower_bound": "容量保持率",
     "electrolyte_uptake": "吸液率",
+    "电解液吸液率": "吸液率",
+    "浸润后离子电导率": "离子电导率",
     "mole_percent_uptake": "摩尔吸液率",
     "compression_set": "压缩永久变形",
     "swelling_ratio": "溶胀率",
     "crosslink_density": "交联密度",
     "elongation_at_break": "断裂伸长率",
+    "拉断伸长率": "断裂伸长率",
     "tensile_strength": "拉伸强度",
     "maximum_torque": "最大转矩",
     "delta_torque": "转矩差值",
     "optimal_cure_time": "正硫化时间",
     "eucar_level": "EUCAR 溶胀等级",
     "coring_incidence": "落屑发生率",
+    "穿刺落屑发生率": "落屑发生率",
+    "橡胶落屑发生率": "落屑发生率",
+    "橡胶落屑总体发生率": "落屑发生率",
     "particle_width": "平均颗粒宽度",
     "storage_modulus": "储能模量",
     "modulus": "模量",
@@ -531,9 +550,11 @@ METRIC_ZH_MAP = {
     "average_cell_size": "平均泡孔尺寸",
     "capacity": "比容量",
     "discharge_capacity": "放电比容量",
-    "rate_capacity_ratio": "倍率容量保持率",
-    "rate_capacity_relative_to_0_2C": "相对 0.2C 倍率容量",
-    "gurley_number": "透气度 (Gurley)",
+    "200次循环容量保持率": "容量保持率",
+    "rate_capacity_ratio": "高倍率相对容量",
+    "rate_capacity_relative_to_0_2C": "高倍率相对容量",
+    "gurley_number": "透气度",
+    "透气度 (Gurley)": "透气度",
     "lithium_transference_number": "锂离子迁移数",
     "melting_temperature": "熔融温度",
     "onset_temperature": "起始分解温度",
