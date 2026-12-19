@@ -1123,3 +1123,221 @@ def test_multi_endpoint_failover_and_two_round_auto_refine(temp_pg, monkeypatch)
     )
     rt_after = res_rt.get_data(as_text=True)
     assert "4 路并行 · 最多 5 次 · 修复 2 轮" in rt_after
+
+
+def test_heterogeneous_model_override_fallback_and_domain_standards(temp_pg, monkeypatch):
+    # 1. Adaptive fallback when agent model_override is unsupported on backup endpoint
+    monkeypatch.setattr(agent.shutil, "which", lambda _name: "/usr/bin/true")
+    seen_eps: list[tuple[str, str]] = []
+
+    def _fake_single(
+        executable,
+        prompt_builder,
+        schema,
+        sandbox_setup,
+        *,
+        model,
+        endpoint,
+        api_key,
+        proxy_url,
+        timeout,
+        budget,
+        tools,
+        effort,
+        system_prompt,
+    ):
+        seen_eps.append((endpoint, model))
+        if endpoint == "https://ep1.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "401 unauthorized: invalid_api_key")
+        if endpoint == "https://ep2.example" and model == "claude-opus-custom":
+            raise agent.AgentExecutionError(
+                "AGENT_FAILED", "model_not_found: 无可用渠道 claude-opus-custom"
+            )
+        return (
+            {"structured_output": {"ok": True}, "usage": {"input_tokens": 5}},
+            {"ok": True},
+            "prompt",
+            "exec-fb",
+            "2026-12-19T00:00:00+00:00",
+            15,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_single)
+    out, prov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: None,
+        {
+            "max_attempts": 4,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-1",
+                    "name": "主节点",
+                    "provider_base_url": "https://ep1.example",
+                    "api_key": "sk-1",
+                    "model": "claude-opus-custom",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-2",
+                    "name": "异构备用节点",
+                    "provider_base_url": "https://ep2.example",
+                    "api_key": "sk-2",
+                    "model": "gpt-backup",
+                    "enabled": True,
+                },
+            ],
+            "agent_profiles": {
+                "material_extract": {
+                    "prompt_template": "extract",
+                    "system_prompt": "",
+                    "allowed_tools": ["Read"],
+                    "effort": "",
+                    "model_override": "claude-opus-custom",
+                }
+            },
+        },
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"ok": True}
+    assert seen_eps == [
+        ("https://ep1.example", "claude-opus-custom"),
+        ("https://ep2.example", "claude-opus-custom"),
+        ("https://ep2.example", "gpt-backup"),
+    ]
+    assert prov["endpoint_id"] == "ep-2"
+    assert prov["model"] == "gpt-backup"
+    assert prov["requested_model_override"] == "claude-opus-custom"
+    assert prov["model_override_fallback"] is True
+
+    # Negative: without model_override, unrecognized_model blacklists ep-1 immediately and moves to ep-2
+    seen_eps.clear()
+
+    def _fake_unrec(
+        executable,
+        prompt_builder,
+        schema,
+        sandbox_setup,
+        *,
+        model,
+        endpoint,
+        api_key,
+        proxy_url,
+        timeout,
+        budget,
+        tools,
+        effort,
+        system_prompt,
+    ):
+        seen_eps.append((endpoint, model))
+        if endpoint == "https://ep1.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "unrecognized_model: bad-default")
+        return (
+            {"structured_output": {"ok": True}, "usage": {"input_tokens": 5}},
+            {"ok": True},
+            "prompt",
+            "exec-no-ov",
+            "2026-12-19T00:00:00+00:00",
+            12,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_unrec)
+    _, prov_no_ov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: None,
+        {
+            "max_attempts": 3,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-1",
+                    "name": "主节点",
+                    "provider_base_url": "https://ep1.example",
+                    "api_key": "sk-1",
+                    "model": "bad-default",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-2",
+                    "name": "备用节点",
+                    "provider_base_url": "https://ep2.example",
+                    "api_key": "sk-2",
+                    "model": "good-default",
+                    "enabled": True,
+                },
+            ],
+        },
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert seen_eps == [
+        ("https://ep1.example", "bad-default"),
+        ("https://ep2.example", "good-default"),
+    ]
+    assert prov_no_ov["endpoint_id"] == "ep-2"
+
+    # 2. Domain P1 standard_metrics & formulation_slots defaults, /settings/domains edit, and prompt injection
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    dom_html = client.get("/settings?tab=domains").get_data(as_text=True)
+    assert "基底厚度 (μm)" in dom_html
+    assert "穿刺落屑发生率 (%)" in dom_html
+
+    res_dom = client.post(
+        "/settings/domains",
+        data={
+            "_csrf": _csrf(dom_html),
+            "mode": "create",
+            "domain_code": "solid-electrolyte",
+            "name": "固态电解质",
+            "description": "硫化物固态电解质",
+            "focus_hints": "界面阻抗",
+            "standard_metrics": "室温离子电导率 (mS/cm)、临界电流密度 (mA/cm^2)",
+            "formulation_slots": "硫化物牌号、掺杂元素及比例、压实压力",
+        },
+        follow_redirects=True,
+    )
+    assert res_dom.status_code == 200
+    assert "固态电解质" in res_dom.get_data(as_text=True)
+
+    with db.connect() as conn:
+        dom = db.get_domain(conn, "solid-electrolyte")
+        mat = db.create_material(
+            conn,
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            origin_kind="upload",
+            title="固态电解质测试",
+            source_uri="",
+            file_name="se.md",
+            file_sha256="se1",
+            file_bytes=b"se",
+            parsed_markdown="## Page 1\n\nse",
+            created_by="researcher",
+            status="running",
+        )
+        task = db.create_rd_task(
+            conn,
+            domain_code="solid-electrolyte",
+            goal_input="提升临界电流密度",
+            created_by="researcher",
+        )
+        settings = db.load_model_settings(conn, include_secret=True)
+        conn.commit()
+
+    captured_prompts: dict[str, str] = {}
+
+    def _capture_runner(prompt: str, schema: dict, sandbox_setup, s: dict, *, stage: str = "agent"):
+        captured_prompts[stage] = prompt
+        return _fake_runner(prompt, schema, sandbox_setup, s, stage=stage)
+
+    agent.run_material_pipeline(mat, dom, settings, runner=_capture_runner)
+    agent.run_rd_plan_pipeline(task, dom, [], settings, runner=_capture_runner)
+    for st in ("material_extract", "material_audit", "rd_plan"):
+        assert "室温离子电导率 (mS/cm)" in captured_prompts[st]
+        assert "硫化物牌号、掺杂元素及比例" in captured_prompts[st]

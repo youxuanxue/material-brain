@@ -86,6 +86,8 @@ def init_schema(conn) -> None:
             name text NOT NULL,
             description text NOT NULL DEFAULT '',
             focus_hints text NOT NULL DEFAULT '',
+            standard_metrics text NOT NULL DEFAULT '',
+            formulation_slots text NOT NULL DEFAULT '',
             created_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
 
@@ -173,6 +175,8 @@ def init_schema(conn) -> None:
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS pre_delete_status text;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_by text;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+        ALTER TABLE domains ADD COLUMN IF NOT EXISTS standard_metrics text NOT NULL DEFAULT '';
+        ALTER TABLE domains ADD COLUMN IF NOT EXISTS formulation_slots text NOT NULL DEFAULT '';
         """
     )
     conn.execute(
@@ -213,22 +217,28 @@ def init_schema(conn) -> None:
             "隔膜涂层",
             "锂电池隔膜陶瓷/聚合物耐热涂层体系",
             "关注热收缩率（130–180°C）、离子电导率、涂覆配方、粘结剂与表面形貌",
+            "基底厚度 (μm)、隔膜总厚度 (μm)、涂层厚度 (μm，若原文仅给基底与总厚度可注明差值推算)、孔隙率 (%)、平均孔径 (nm 或 μm)、透气度/Gurley值 (s/100 mL)、接触角 (°)、电解液吸液率 (%)、浸润后离子电导率 (S cm^-1 或 mS cm^-1)、热收缩率 (%)、拉伸强度 (MPa)、穿刺强度 (N 或 gf)、初始放电容量 (mAh g^-1)、200次循环容量保持率 (%)、库仑效率 (%)、高倍率相对容量 (%)",
+            "基底材质与牌号/厚度/孔隙率；改性方式（双面涂覆/单面涂覆/复合）；功能填料化学名、粒径与质量比/含量；粘结剂化学名与质量比/含量（严禁颠倒填料与粘结剂比例）；浆料溶剂组成与比例；电池测试须写明正极活性物质与集流体（如 LiCoO2/铝箔）、负极具体活性材料与集流体（如 MCMB 介相碳微球/铜箔、石墨/铜箔、金属锂，勿笼统写碳负极）、电解液组分浓度及电极厚度/面容量",
         ),
         (
             "medical-rubber",
             "医药橡胶",
             "药用卤化丁基/硅橡胶/EPDM瓶塞与密封件体系",
             "关注穿刺落屑发生率、平均颗粒宽度、压缩永久变形、溶胀与硫化工艺",
+            "穿刺落屑发生率 (%)、落屑颗粒数 (个)、平均颗粒宽度/粒径 (μm)、穿刺力 (N)、邵氏A硬度 (Shore A)、拉伸强度 (MPa)、拉断伸长率 (%)、压缩永久变形 (%)、溶胀度/质量变化率 (%)、交联密度 (mol cm^-3)、储能模量 (MPa)、硫化温度 (°C)、正硫化时间 t90 (min)",
+            "基体橡胶牌号与卤素含量/门尼粘度（如 BIIR/CIIR/EPDM/硅橡胶）；补强填料种类、改性方式与份数（phr）；硫化体系（硫化剂、促进剂、活性剂种类与 phr）；增塑剂/操作油与防老剂份数；表面硅化或覆膜工艺；混炼与硫化温度/时间；穿刺针规（G）、穿刺角度、穿刺次数与药液介质",
         ),
     ]
-    for code, name, desc, hints in defaults:
+    for code, name, desc, hints, std_metrics, form_slots in defaults:
         conn.execute(
             """
-            INSERT INTO domains (domain_code, name, description, focus_hints)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT (domain_code) DO NOTHING
+            INSERT INTO domains (domain_code, name, description, focus_hints, standard_metrics, formulation_slots)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (domain_code) DO UPDATE
+               SET standard_metrics = CASE WHEN domains.standard_metrics = '' THEN EXCLUDED.standard_metrics ELSE domains.standard_metrics END,
+                   formulation_slots = CASE WHEN domains.formulation_slots = '' THEN EXCLUDED.formulation_slots ELSE domains.formulation_slots END
             """,
-            (code, name, desc, hints),
+            (code, name, desc, hints, std_metrics, form_slots),
         )
 
     for key, meta in DEFAULT_AGENT_PROFILES.items():
@@ -922,7 +932,13 @@ def get_domain(conn, domain_code: str) -> dict:
 
 
 def create_domain(
-    conn, domain_code: str, name: str, description: str = "", focus_hints: str = ""
+    conn,
+    domain_code: str,
+    name: str,
+    description: str = "",
+    focus_hints: str = "",
+    standard_metrics: str = "",
+    formulation_slots: str = "",
 ) -> dict:
     code = domain_code.strip().lower()
     if not code or not all(c.isalnum() or c in ("-", "_") for c in code):
@@ -931,16 +947,29 @@ def create_domain(
         raise ValueError("领域名称必填")
     conn.execute(
         """
-        INSERT INTO domains (domain_code, name, description, focus_hints)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO domains (domain_code, name, description, focus_hints, standard_metrics, formulation_slots)
+        VALUES (%s, %s, %s, %s, %s, %s)
         """,
-        (code, name.strip(), description.strip(), focus_hints.strip()),
+        (
+            code,
+            name.strip(),
+            description.strip(),
+            focus_hints.strip(),
+            standard_metrics.strip(),
+            formulation_slots.strip(),
+        ),
     )
     return get_domain(conn, code)
 
 
 def update_domain(
-    conn, domain_code: str, name: str, description: str = "", focus_hints: str = ""
+    conn,
+    domain_code: str,
+    name: str,
+    description: str = "",
+    focus_hints: str = "",
+    standard_metrics: str = "",
+    formulation_slots: str = "",
 ) -> dict:
     code = domain_code.strip().lower()
     if not name.strip():
@@ -948,10 +977,21 @@ def update_domain(
     cur = conn.execute(
         """
         UPDATE domains
-           SET name = %s, description = %s, focus_hints = %s
+           SET name = %s,
+               description = %s,
+               focus_hints = %s,
+               standard_metrics = %s,
+               formulation_slots = %s
          WHERE domain_code = %s
         """,
-        (name.strip(), description.strip(), focus_hints.strip(), code),
+        (
+            name.strip(),
+            description.strip(),
+            focus_hints.strip(),
+            standard_metrics.strip(),
+            formulation_slots.strip(),
+            code,
+        ),
     )
     if cur.rowcount != 1:
         raise LookupError(f"未找到领域: {code}")

@@ -134,6 +134,7 @@
               <div class="field-grid-2">
                 <label>指定模型（留空使用默认模型）
                   <input type="text" name="model_override" value="{{ active_profile.model_override }}" placeholder="默认：{{ cfg.model }}">
+                  <small class="meta" style="display:block;margin-top:4px;font-weight:400;">故障切换至异构备用服务且不支持该模型时，自动回退为备用服务默认模型</small>
                 </label>
                 <label>思考深度
                   <select name="effort">
@@ -353,6 +354,12 @@
             <label>领域名称<input type="text" name="name" placeholder="固态电解质" required></label>
             <label>简介<input type="text" name="description" placeholder="硫化物/氧化物固态电解质界面稳定性"></label>
             <label>关注重点<input type="text" name="focus_hints" placeholder="关注离子电导率、界面阻抗、临界电流密度"></label>
+            <label>标准指标与首选单位
+              <textarea name="standard_metrics" rows="2" placeholder="例如：离子电导率 (mS/cm)、界面阻抗 (Ω cm^2)、临界电流密度 (mA/cm^2)"></textarea>
+            </label>
+            <label>样品配方与体系要素
+              <textarea name="formulation_slots" rows="2" placeholder="例如：电解质牌号/掺杂比例、正负极材料与集流体、测试温度与压力"></textarea>
+            </label>
           </div>
           <div class="row-actions">
             <button class="btn btn-sm">保存新领域</button>
@@ -364,24 +371,32 @@
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th style="white-space:nowrap;min-width:110px;">领域名称</th><th>简介</th><th>关注重点</th><th style="width:120px;">操作</th></tr>
+            <tr><th style="white-space:nowrap;min-width:110px;">领域名称</th><th>简介与关注重点</th><th>标准指标与配方要素</th><th style="width:120px;">操作</th></tr>
           </thead>
           <tbody>
             {% for d in domains %}
             <tr>
               <td style="white-space:nowrap;"><strong>{{ d.name }}</strong></td>
-              <td>{{ d.description or '-' }}</td>
-              <td class="meta">{{ d.focus_hints or '-' }}</td>
+              <td>
+                <div>{{ d.description or '-' }}</div>
+                {% if d.focus_hints %}<div class="meta" style="margin-top:4px;font-size:12px;">关注：{{ d.focus_hints }}</div>{% endif %}
+              </td>
+              <td class="meta" style="font-size:12.5px;">
+                <div><strong>指标：</strong>{{ (d.standard_metrics[:88] + '…') if d.standard_metrics and d.standard_metrics|length > 88 else (d.standard_metrics or '-') }}</div>
+                <div style="margin-top:4px;"><strong>要素：</strong>{{ (d.formulation_slots[:88] + '…') if d.formulation_slots and d.formulation_slots|length > 88 else (d.formulation_slots or '-') }}</div>
+              </td>
               <td>
                 <details>
                   <summary>编辑</summary>
-                  <form method="post" action="/settings/domains" style="margin-top:8px;min-width:260px;">
+                  <form method="post" action="/settings/domains" style="margin-top:8px;min-width:300px;">
                     <input type="hidden" name="_csrf" value="{{ csrf }}">
                     <input type="hidden" name="mode" value="update">
                     <input type="hidden" name="domain_code" value="{{ d.domain_code }}">
                     <label>领域名称<input type="text" name="name" value="{{ d.name }}" required></label>
                     <label>简介<input type="text" name="description" value="{{ d.description }}"></label>
                     <label>关注重点<input type="text" name="focus_hints" value="{{ d.focus_hints }}"></label>
+                    <label>标准指标与首选单位<textarea name="standard_metrics" rows="2">{{ d.standard_metrics }}</textarea></label>
+                    <label>样品配方与体系要素<textarea name="formulation_slots" rows="2">{{ d.formulation_slots }}</textarea></label>
                     <button class="btn btn-secondary btn-sm">保存</button>
                   </form>
                 </details>

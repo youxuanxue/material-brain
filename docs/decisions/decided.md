@@ -24,6 +24,6 @@
 - **结论**：素材库采用软删除（`status = 'deleted'` + `pre_delete_status` 快照），界面操作统一命名为 **「删除」**（附带一键「撤销删除」），常规列表与科学库/研发检索自动隔离，支持按「已删除」筛选并一键恢复。
 
 ## 7. 多 Worker 动态并发、多模型 Failover、2 轮自主修复与研发空间知识检索演进
-- **结论**：后台 Worker 采用基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 的线程池多并发调度，默认并发 `3`，在【模型服务】支持 `1–8` 动态可配并实时生效；模型服务支持多节点优先级排序 Failover（`max_attempts` 1–8 可配，默认 3）。
-- **结论**：素材解析在独立核对检出存疑或漏项时，默认自动执行最多 **2 轮**核对驱动二次修复（`auto_refine_rounds` 0–3 可配）；PDF 沙箱提供页面 PNG 以支持图表读数（强制注明估算），并提取 `DOI / 年份 / 期刊 / 原文标题`。
+- **结论**：后台 Worker 采用基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 的线程池多并发调度，默认并发 `3`，在【模型服务】支持 `1–8` 动态可配并实时生效；模型服务支持多节点优先级排序 Failover（`max_attempts` 1–8 可配，默认 3），且当专家专属模型在异构备用节点不支持时自动降级回退为备用节点默认模型。
+- **结论**：素材解析在独立核对检出存疑或漏项时，默认自动执行最多 **2 轮**核对驱动二次修复（`auto_refine_rounds` 0–3 可配）；PDF 沙箱提供页面 PNG 对无表对比曲线图强制读数（标注估算）并提取 `DOI / 年份 / 期刊 / 原文标题`；【材料领域】提供可热编辑的 `standard_metrics` 与 `formulation_slots` 引导（P1），统一指标命名与配方细粒度，同时禁止外部提示词污染客观摘要。
 - **结论**：研发空间方案生成阶段严禁读取原 PDF 全文与全量合并 JSON，现阶段采用 **L0（`00_catalog.md`）/ L1（`measurements.tsv` & `findings.tsv`）/ L2（去引文精简 `materials/<id>.json`）** 三级轻量检索；未来突破千篇进入海量规模时，在 PostgreSQL 演进为「数值归一化区间索引 + 材料同义词表 + `pgvector`/BM25 混合检索 + Agent 只读查询工具」终极方案（详见 [docs/architecture.md](docs/architecture.md) §6）。

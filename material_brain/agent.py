@@ -80,7 +80,14 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "group": "核心专家（常用）",
         "short_desc": "提取研究问题、实测数据与结论",
         "description": "阅读论文、专利或实验记录，提取研究问题、样品设计、实测数据、结论及原文出处。",
-        "variables": ("{domain_name}", "{domain_description}", "{focus_hints}", "{material_type}"),
+        "variables": (
+            "{domain_name}",
+            "{domain_description}",
+            "{focus_hints}",
+            "{standard_metrics}",
+            "{formulation_slots}",
+            "{material_type}",
+        ),
         "schema_name": "THREE_LAYER_SCHEMA",
         "schema_label": "素材结构化数据格式",
         "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
@@ -88,18 +95,23 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_effort": "",
         "default_system_prompt": "",
         "default_prompt_template": (
-            "你是 MaterialBrain（MB）材料科学知识抽取专家。请查看 `source/metadata.json`、`source/fulltext.md`、`source/pages/page-*.md`；若存在 `source/page_images/page-*.png`，请用 `Read` 查看图表（曲线图、柱状图、显微照片说明）。\n"
-            "目标领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
+            "你是 MaterialBrain（MB）材料科学知识抽取专家。请查看 `source/metadata.json`、`source/fulltext.md`、`source/pages/page-*.md`；若存在 `source/page_images/page-*.png`，请用 `Read` 查看图表与图像。\n"
+            "目标领域：{domain_name}（{domain_description}）；检索关注重点：{focus_hints}。\n"
+            "领域推荐标准指标与单位：{standard_metrics}\n"
+            "领域样品配方与体系要素：{formulation_slots}\n"
             "素材类型：{material_type}。\n"
             "请抽取正交三层架构信息并严格满足 JSON Schema：\n"
             "1. `source_meta`：若为论文或专利，提取 `original_title`（原文标题）、`doi`、`year`（发表年份）、`venue`（期刊或专利局），无则填空串。\n"
-            "2. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition；role 用中文如 对照组/实验组/参比组，配方比例必须忠实原文严禁颠倒）。\n"
-            "3. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id。\n"
-            "   - metric 与 conditions 必须使用自然中文表述（如 `热收缩率`、`150 °C 保温 30 min`），严禁输出英文 snake_case 或 `key=value` 串；\n"
-            "   - 基础物性参数（如厚度、孔隙率、粒径、硬度等）除写入样品配方外，有明确数值的应同步抽取为 `measurements`；\n"
-            "   - 凡从图表/曲线图目测读取而非正文/表格明确写出的数值，必须在 `conditions` 注明 `（图表读数估算）`。\n"
-            "4. L2 `findings`：科学结论与判断，绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
-            "5. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值所在页（如表/图所在页）。\n"
+            "2. `abstract_zh`：仅客观概括原文的研究对象、方法、核心实测结果与结论，**严禁**将外部 `{focus_hints}` 中的未测目标温区或外部评价标准写入 `abstract_zh`。\n"
+            "3. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition；role 用中文如 对照组/实验组/参比组）。\n"
+            "   - **全对比样品建档**：凡参与表格或曲线图对比的样品（例如 ACS-1 至 ACS-4）均须在对应单元 `samples` 中完整列出，不得因无文字逐点数值而省略；\n"
+            "   - **具体化学名与防颠倒**：严格对照 `{formulation_slots}` 保留原文具体化学名、牌号、粒径、质量比及集流体/基材（例如写清 `MCMB（介相碳微球）/铜箔`、`LiCoO2/铝箔`，禁止笼统简写为“碳负极”；配方比例必须忠实原文严禁颠倒）。\n"
+            "4. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id。\n"
+            "   - metric 优先对齐 `{standard_metrics}` 中的标准中文名称与常用单位，conditions 使用自然中文表述，严禁输出英文 snake_case 或 `key=value` 串；\n"
+            "   - **基础物性与派生厚度同步**：基底厚度、隔膜总厚度（若可由总厚度与基底厚度直接相减得出涂层厚度，也可注明或同步提取）、孔隙率、粒径、电极厚度、面容量等有明确数值的参数，除写入配方外必须同步抽取为 `measurements`；\n"
+            "   - **无表必读图（强制多模态读图）**：若存在 `source/page_images/page-*.png`，当核心对比实验（如各对比样品的循环寿命终点放电容量/容量保持率曲线、最高倍率如 2.0C 下的相对容量对比图、多温度点热收缩曲线或柱状图）在正文与表格中未给出全部样品逐点数值时，**必须调用 `Read` 查看对应 `source/page_images/page-*.png`**，从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
+            "5. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
+            "6. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值或图表所在页。\n"
             "严禁产生孤立 L2 记录或悬空 locator_id，严禁推断原文未说明的测试条件（如未说明室温则不得擅自添加）。"
         ),
     },
@@ -108,7 +120,13 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "group": "核心专家（常用）",
         "short_desc": "按研发目标拟定标题与实验方案",
         "description": "参考同领域已有资料，根据研发目标拟定任务标题、配方对照表、测试规程与验收判据。",
-        "variables": ("{domain_name}", "{domain_description}", "{focus_hints}"),
+        "variables": (
+            "{domain_name}",
+            "{domain_description}",
+            "{focus_hints}",
+            "{standard_metrics}",
+            "{formulation_slots}",
+        ),
         "schema_name": "RD_PLAN_SCHEMA",
         "schema_label": "实验方案数据格式",
         "schema_preview": json.dumps(RD_PLAN_SCHEMA, ensure_ascii=False, indent=2),
@@ -117,6 +135,8 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）材料研发方案设计专家。目标领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
+            "领域推荐标准指标与单位：{standard_metrics}\n"
+            "领域样品配方与体系要素：{formulation_slots}\n"
             "请按 L0 / L1 / L2 三级轻量检索方式查阅同领域已确认知识（严禁猜测或编造未检索到的数据）：\n"
             "1. **L0 全局目录**：先用 `Read` 读取 `source/fulltext.md`（研发目标）与 `source/00_catalog.md`（同领域素材目录与高频指标）；\n"
             "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（实测数据表）与 `source/findings.tsv`（科学结论表）按目标指标、聚合物或填料关键词检索匹配记录；\n"
@@ -124,8 +144,8 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "完成以下输出：\n"
             "1. 根据研发目标自动提炼简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
             "2. 提出明确科学/工程假设 `hypothesis`，并在 `evidence_citations` 中准确引用 `material_id` 与 `item_id`（measurement_id 或 finding_id），严禁把文献特定条件下的数值直接外推为不同工况的预测值；\n"
-            "3. 在 `experimental_matrix` 给出对照与候选样品配方/工艺矩阵；\n"
-            "4. 明确 `test_protocol`、`success_criteria`（指标、目标值、单位、测试方法）与 `risk_boundaries`。"
+            "3. 在 `experimental_matrix` 给出对照与候选样品配方/工艺矩阵（尽量对齐 `{formulation_slots}` 中的各关键要素）；\n"
+            "4. 明确 `test_protocol`、`success_criteria`（对齐 `{standard_metrics}` 给出指标、目标值、单位、测试方法）与 `risk_boundaries`。"
         ),
     },
     "rd_feedback": {
@@ -153,7 +173,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "group": "核对与修正专家（少用）",
         "short_desc": "对照原文核查准确率与覆盖率",
         "description": "逐条对照原文核查提取结果，评估准确率与覆盖率，标出存疑数据或遗漏内容。",
-        "variables": ("{domain_name}",),
+        "variables": ("{domain_name}", "{standard_metrics}", "{formulation_slots}"),
         "schema_name": "AUDIT_REPORT_SCHEMA",
         "schema_label": "内容核对报告格式",
         "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
@@ -161,9 +181,10 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_effort": "",
         "default_system_prompt": "",
         "default_prompt_template": (
-            "你是独立的材料科学审校员（领域：{domain_name}）。请对照原素材 `source/fulltext.md`、`source/pages/page-*.md`（若有 `source/page_images/page-*.png` 请结合看图核查）与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
-            "1. 评估 precision_rate（0~1）：抽取出的测量数值、单位、条件、样品配方比例（核查粘结剂/填料比例有无颠倒）、样品归属与判断忠实于原文的比例；指出任何存疑项到 flagged_items。\n"
-            "2. 评估 recall_rate（0~1）：原素材核心实验结果（含基础物性、倍率/对比图实验与关键结论）被覆盖的比例；指出遗漏的重要实验或结论到 missed_candidates。\n"
+            "你是独立的材料科学审校员（领域：{domain_name}）。领域标准指标：{standard_metrics}；配方要素清单：{formulation_slots}。\n"
+            "请对照原素材 `source/fulltext.md`、`source/pages/page-*.md`（若有 `source/page_images/page-*.png` 请结合看图核查）与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
+            "1. 评估 precision_rate（0~1）：核查测量数值、单位、条件、样品配方比例（粘结剂/填料比例有无颠倒）、样品归属与判断忠实于原文的比例；检查 `abstract_zh` 是否混入了原文未提及的外部评价或未测温区（若有则写入 flagged_items）。对于 `conditions` 中明确标注 `（图表读数估算` 的测量项，请查看对应 `source/page_images/page-*.png` 核验其量级和曲线趋势是否合理吻合——**允许合理的目测读数误差，严禁仅因正文未印刷具体数字而误判为不忠实**。\n"
+            "2. 评估 recall_rate（0~1）：对照 `{standard_metrics}`、`{formulation_slots}` 与 `source/page_images/page-*.png`，检查是否遗漏了对比图中的样品清单、具体电极/基材牌号或关键机理解释；**当核心对比曲线图（如循环对比终点、高倍率相对容量点）在正文无表格但图像坐标清晰可读时，若草稿未读取各样品的图表估算值，须列入 missed_candidates 要求补抽**。\n"
             "3. 用中文给出简明 summary。"
         ),
     },
@@ -432,6 +453,27 @@ def _is_hard_failover_error(err: AgentExecutionError) -> bool:
     return any(tok in msg for tok in hard_tokens)
 
 
+def _is_unsupported_model_error(err: AgentExecutionError) -> bool:
+    """Detect errors indicating the current endpoint does not recognize or serve the requested model."""
+    msg = str(err).lower()
+    direct_tokens = (
+        "unrecognized_model",
+        "model_not_found",
+        "unknown_model",
+        "unknown model",
+        "invalid_model",
+        "invalid model",
+        "unsupported model",
+        "no available channel for model",
+        "无可用渠道",
+    )
+    if any(tok in msg for tok in direct_tokens):
+        return True
+    return "model" in msg and any(
+        hint in msg for hint in ("does not exist", "not supported", "not found")
+    )
+
+
 def _candidate_endpoints(settings: dict) -> list[dict]:
     raw_eps = settings.get("endpoints")
     candidates: list[dict] = []
@@ -644,6 +686,8 @@ def invoke_claude_sandbox(
         return prompt if tools else prompt + _inline_sandbox_context(work_dir)
 
     dead_ids: set[str] = set()
+    fallback_model_eps: set[str] = set()
+    pending_retry_ep: dict | None = None
     attempt_trace: list[dict] = []
     last_err: AgentExecutionError | None = None
     ep_idx = 0
@@ -652,10 +696,16 @@ def invoke_claude_sandbox(
         live_candidates = [ep for ep in candidates if ep["endpoint_id"] not in dead_ids]
         if not live_candidates:
             break
-        ep = live_candidates[ep_idx % len(live_candidates)]
-        ep_idx += 1
+        if pending_retry_ep is not None and pending_retry_ep["endpoint_id"] not in dead_ids:
+            ep = pending_retry_ep
+            pending_retry_ep = None
+        else:
+            ep = live_candidates[ep_idx % len(live_candidates)]
+            ep_idx += 1
 
-        chosen_model = model_override or ep["model"]
+        use_override = bool(model_override) and (ep["endpoint_id"] not in fallback_model_eps)
+        chosen_model = model_override if use_override else ep["model"]
+        is_model_fallback = bool(model_override and not use_override)
         if attempt_no > 1 and progress_cb:
             progress_cb(
                 f"切换至「{ep['name']}」({chosen_model}) 进行第 {attempt_no}/{max_attempts} 次尝试"
@@ -686,6 +736,7 @@ def invoke_claude_sandbox(
                     "endpoint_id": ep["endpoint_id"],
                     "endpoint_name": ep["name"],
                     "model": chosen_model,
+                    "model_override_fallback": is_model_fallback,
                     "status": "succeeded",
                     "duration_ms": duration_ms,
                 }
@@ -724,6 +775,9 @@ def invoke_claude_sandbox(
                 },
                 "total_cost_usd": envelope.get("total_cost_usd"),
             }
+            if model_override:
+                provenance["requested_model_override"] = model_override
+                provenance["model_override_fallback"] = is_model_fallback
             return output, provenance
         except AgentExecutionError as exc:
             last_err = exc
@@ -733,13 +787,17 @@ def invoke_claude_sandbox(
                     "endpoint_id": ep["endpoint_id"],
                     "endpoint_name": ep["name"],
                     "model": chosen_model,
+                    "model_override_fallback": is_model_fallback,
                     "status": "failed",
                     "error_code": exc.code,
                     "error": str(exc)[:200],
                     "duration_ms": round((time.monotonic() - t0) * 1000),
                 }
             )
-            if _is_hard_failover_error(exc):
+            if use_override and model_override != ep["model"] and _is_unsupported_model_error(exc):
+                fallback_model_eps.add(ep["endpoint_id"])
+                pending_retry_ep = ep
+            elif _is_hard_failover_error(exc):
                 dead_ids.add(ep["endpoint_id"])
             elif attempt_no < max_attempts and len(live_candidates) <= 1:
                 sleep_fn(min(5.0, 1.5 * attempt_no))
@@ -855,6 +913,13 @@ def run_material_pipeline(
     if instruction and material.get("three_layer_draft"):
         extra["current_draft.json"] = material["three_layer_draft"]
 
+    std_metrics = (
+        domain_info.get("standard_metrics") or ""
+    ).strip() or "按领域通用中文专业指标命名"
+    form_slots = (
+        domain_info.get("formulation_slots") or ""
+    ).strip() or "写明基材、各组分具体化学名/牌号/比例及测试载体"
+
     extract_tpl = _profile_for(settings, "material_extract")["prompt_template"]
     base_prompt = render_prompt_template(
         extract_tpl,
@@ -862,9 +927,21 @@ def run_material_pipeline(
             "domain_name": domain_info["name"],
             "domain_description": domain_info.get("description", ""),
             "focus_hints": domain_info.get("focus_hints", ""),
+            "standard_metrics": std_metrics,
+            "formulation_slots": form_slots,
             "material_type": material["material_type"],
         },
     )
+    if (
+        "{standard_metrics}" not in extract_tpl
+        and "{formulation_slots}" not in extract_tpl
+        and (domain_info.get("standard_metrics") or domain_info.get("formulation_slots"))
+    ):
+        base_prompt += (
+            "\n\n【领域标准指标与配方要素约束】\n"
+            f"- 推荐标准指标与单位：{std_metrics}\n"
+            f"- 样品配方必填要素：{form_slots}"
+        )
     extract_prompt = base_prompt
     if instruction:
         extract_prompt += (
@@ -897,7 +974,24 @@ def run_material_pipeline(
         progress_cb("正在对照原文逐条核对准确率与内容覆盖率")
 
     audit_tpl = _profile_for(settings, "material_audit")["prompt_template"]
-    audit_prompt = render_prompt_template(audit_tpl, {"domain_name": domain_info["name"]})
+    audit_prompt = render_prompt_template(
+        audit_tpl,
+        {
+            "domain_name": domain_info["name"],
+            "standard_metrics": std_metrics,
+            "formulation_slots": form_slots,
+        },
+    )
+    if (
+        "{standard_metrics}" not in audit_tpl
+        and "{formulation_slots}" not in audit_tpl
+        and (domain_info.get("standard_metrics") or domain_info.get("formulation_slots"))
+    ):
+        audit_prompt += (
+            "\n\n【领域标准指标与配方要素约束】\n"
+            f"- 推荐标准指标与单位：{std_metrics}\n"
+            f"- 样品配方必填要素：{form_slots}"
+        )
     audit_raw, prov2 = runner(
         audit_prompt,
         AUDIT_REPORT_SCHEMA,
@@ -933,9 +1027,9 @@ def run_material_pipeline(
             + "\n\n【核对驱动自主修复（第 "
             + str(round_no)
             + " 轮）】请先读取 `source/current_draft.json` 与 `source/last_audit_report.json`：\n"
-            "1. 逐条修正 `flagged_items` 指出的归属、条件、配方比例或页码锚点问题（严禁保留原文未说明的条件）；\n"
-            "2. 对照原文及 `source/page_images/page-*.png` 补抽 `missed_candidates` 遗漏的实验数据、图表读数（注明图表读数估算）或关键结论；\n"
-            "3. 保留已正确的结构，输出完整合法的修正后 JSON。"
+            "1. 逐条修正 `flagged_items` 指出的归属、条件、配方比例、样品清单或页码锚点问题（严禁保留原文未说明的条件或外部评价温区）；\n"
+            "2. 对照原文及 `source/page_images/page-*.png`，务必用 `Read` 打开对应页面图片补抽 `missed_candidates` 遗漏的实验数据、对比曲线图终点/代表点读数（在 `conditions` 注明 `（图表读数估算，约值）`）与关键机理解释；\n"
+            "3. 保留已正确的结构及已与曲线图吻合的图表估算记录，输出完整合法的修正后 JSON。"
         )
         draft, prov_ref = runner(
             refine_prompt,
@@ -1167,6 +1261,13 @@ def run_rd_plan_pipeline(
             extra_files=extra,
         )
 
+    std_metrics = (
+        domain_info.get("standard_metrics") or ""
+    ).strip() or "按领域通用中文专业指标命名"
+    form_slots = (
+        domain_info.get("formulation_slots") or ""
+    ).strip() or "写明基材、各组分具体化学名/牌号/比例及测试载体"
+
     plan_tpl = _profile_for(settings, "rd_plan")["prompt_template"]
     prompt = render_prompt_template(
         plan_tpl,
@@ -1174,8 +1275,20 @@ def run_rd_plan_pipeline(
             "domain_name": domain_info["name"],
             "domain_description": domain_info.get("description", ""),
             "focus_hints": domain_info.get("focus_hints", ""),
+            "standard_metrics": std_metrics,
+            "formulation_slots": form_slots,
         },
     )
+    if (
+        "{standard_metrics}" not in plan_tpl
+        and "{formulation_slots}" not in plan_tpl
+        and (domain_info.get("standard_metrics") or domain_info.get("formulation_slots"))
+    ):
+        prompt += (
+            "\n\n【领域标准指标与配方要素约束】\n"
+            f"- 推荐标准指标与单位：{std_metrics}\n"
+            f"- 样品配方必填要素：{form_slots}"
+        )
     if instruction:
         prompt += (
             "\n\n【人工修订要求】请先读取 `source/current_plan.json`，严格按以下人工意见修订方案：\n"

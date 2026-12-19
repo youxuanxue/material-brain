@@ -60,6 +60,8 @@ VAR_LABELS = {
     "{domain_name}": "领域名称",
     "{domain_description}": "领域简介",
     "{focus_hints}": "关注重点",
+    "{standard_metrics}": "标准指标词表",
+    "{formulation_slots}": "配方要素清单",
     "{material_type}": "素材类型",
     "{closure_errors}": "待修正项清单",
 }
@@ -934,6 +936,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("name", ""),
                 request.form.get("description", ""),
                 request.form.get("focus_hints", ""),
+                request.form.get("standard_metrics", ""),
+                request.form.get("formulation_slots", ""),
             )
         else:
             db.create_domain(
@@ -942,6 +946,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("name", ""),
                 request.form.get("description", ""),
                 request.form.get("focus_hints", ""),
+                request.form.get("standard_metrics", ""),
+                request.form.get("formulation_slots", ""),
             )
         return redirect("/settings?tab=domains&domain_saved=1", code=303)
 

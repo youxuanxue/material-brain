@@ -36,9 +36,10 @@
 
 - **异步多 Worker 动态并发调度**：后台任务队列（`agent_runs`）基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 实现无锁竞争抢单，每次执行在独立临时沙箱中进行，回写阶段通过 `revision` 乐观版本栅栏防止并发覆盖。`AgentWorker` 采用“单调度循环 + `ThreadPoolExecutor`”模型，默认并发数为 `3`；运维人员可在【系统配置 → 模型服务】动态调整 `worker_concurrency`（范围 `1–8`），无需重启服务即可在下一轮调度周期生效。
 - **多模型服务 Failover 与核对后自主修复**：
-  - `model_endpoints` 支持配置多个有序模型服务节点，Agent 调用按 `max_attempts`（1–8，默认 `3`）依次尝试：认证/额度/模型不支持等硬故障立即切下一启用节点，超时/429/5xx 等软故障切换或退避重试，并在 `provenance.attempt_trace` 记录完整切换轨迹；
+  - `model_endpoints` 支持配置多个有序模型服务节点，Agent 调用按 `max_attempts`（1–8，默认 `3`）依次尝试：认证/额度/模型不支持等硬故障立即切下一启用节点，超时/429/5xx 等软故障切换或退避重试，并在 `provenance.attempt_trace` 记录完整切换轨迹；若某专家单独配置了专属模型（`model_override`）且备用异构节点不支持该模型名，系统自动在该备用节点上降级回退为节点自身默认模型重试（不误杀健康备用节点）。
   - `run_material_pipeline` 在首轮抽取与独立核对后，若检出 `flagged_items`、`missed_candidates` 或准确率/覆盖率未达阈值，自动将核对意见反馈给解析专家执行最多 `auto_refine_rounds` 轮（0–3 可配，默认 `2` 轮）定向补抽与纠偏。
-  - 针对 PDF 原文，只读沙箱同步渲染每页 PNG（`page_images/`）支持图表曲线多模态读数，并提取轻量文献元数据 `source_meta`（`original_title`、`doi`、`year`、`venue`）；内联预览自动消除 PDF `/PageMode /UseOutlines` 避免大纲栏遮挡正文。
+  - 针对 PDF 原文，只读沙箱同步渲染每页 PNG（`page_images/`）并强制无表对比曲线图读图估算（标注 `（图表读数估算，约值）`），同时提取轻量文献元数据 `source_meta`（`original_title`、`doi`、`year`、`venue`）；内联预览自动消除 PDF `/PageMode /UseOutlines` 避免大纲栏遮挡正文。
+- **材料领域标准指标词表与配方要素清单（P1）**：`domains` 表扩展 `standard_metrics` 与 `formulation_slots`（在【系统配置 → 材料领域】可热编辑），随领域动态注入素材解析、核对与方案设计专家的上下文，在不写死跨领域宽表列的前提下统一指标命名、首选单位与配方/电极要素颗粒度。
 
 ## 6. 研发空间知识检索与海量科学库长期演进路线
 
