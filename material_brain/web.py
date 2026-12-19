@@ -6,6 +6,7 @@ import copy
 import hmac
 import json
 import os
+import re
 import secrets
 from datetime import timedelta
 from pathlib import Path
@@ -569,7 +570,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             metric=metric_filter,
             query=q,
         )
-        suffix = f"-{domain_filter}" if domain_filter else ""
+        safe_domain = re.sub(r"[^A-Za-z0-9_-]+", "", domain_filter)[:40]
+        suffix = f"-{safe_domain}" if safe_domain else ""
         if fmt == "xlsx":
             payload = export.render_xlsx_bytes(headers, rows)
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

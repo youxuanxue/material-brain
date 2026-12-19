@@ -14,6 +14,7 @@ from . import db, schemas
 _SCI_RE = re.compile(
     r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:[×xX*]\s*10\s*\^?\s*([+-]?\d+)|[eE]([+-]?\d+))?\s*$"
 )
+_XML_INVALID_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 _UNIT_MAP = {
     "s cm^-1": "S/cm",
@@ -250,7 +251,7 @@ def render_xlsx_bytes(
         cells_xml: list[str] = []
         for c_idx, val in enumerate(r_vals, start=1):
             ref = f"{_col_letter(c_idx)}{r_idx}"
-            text = escape(_safe_spreadsheet_text(val))
+            text = escape(_XML_INVALID_RE.sub("", _safe_spreadsheet_text(val)))
             cells_xml.append(
                 f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>'
             )

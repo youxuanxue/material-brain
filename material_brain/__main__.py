@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import sys
 from pathlib import Path
 
 from . import db, legacy_import, parser, schemas, seed
@@ -140,10 +141,12 @@ def _run_batch_import(args) -> dict[str, int]:
                     run_options={"refine_mode": args.mode},
                 )
                 existing_shas.add(sha)
+                conn.commit()
                 stats["queued"] += 1
-            except Exception:
+            except Exception as exc:
+                conn.rollback()
+                print(f"batch-import failed ({pdf_path.name}): {exc}", file=sys.stderr)
                 stats["failed"] += 1
-        conn.commit()
     return stats
 
 

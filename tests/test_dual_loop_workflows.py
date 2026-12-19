@@ -1647,6 +1647,13 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
     assert res_xlsx.status_code == 200
     assert res_xlsx.data[:2] == b"PK"
 
+    res_evil = client.get("/library/export?format=csv&domain=sep%22;evil%0d%0a")
+    assert res_evil.status_code == 200
+    assert (
+        res_evil.headers["Content-Disposition"]
+        == 'attachment; filename="material-brain-library-sepevil.csv"'
+    )
+
     # fast mode skips auto-refine even when audit flags missed_candidates, and metadata.json exposes page_images
     calls: list[str] = []
 
@@ -1711,3 +1718,41 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
     )
     assert calls == ["material_extract", "material_audit"]
     assert audit_fast["auto_refined_rounds"] == 0
+
+    # batch-import: dedup by sha256 + per-file transaction isolation
+    import argparse
+    import io as _io
+
+    import pypdfium2 as pdfium
+
+    from material_brain import __main__ as cli_main
+
+    pdf_doc = pdfium.PdfDocument.new()
+    pdf_doc.new_page(200, 200)
+    pdf_buf = _io.BytesIO()
+    pdf_doc.save(pdf_buf)
+    valid_pdf_bytes = pdf_buf.getvalue()
+
+    batch_dir = tmp_path / "batch_pdfs"
+    batch_dir.mkdir()
+    (batch_dir / "a_good.pdf").write_bytes(valid_pdf_bytes)
+    (batch_dir / "b_bad.pdf").write_bytes(b"not-a-pdf")
+    (batch_dir / "c_dup.pdf").write_bytes(valid_pdf_bytes)
+
+    batch_stats = cli_main._run_batch_import(
+        argparse.Namespace(
+            source_dir=str(batch_dir),
+            domain_code="separator-coating",
+            material_type="paper",
+            mode="fast",
+            limit=0,
+            actor="researcher",
+        )
+    )
+    assert batch_stats == {"queued": 1, "skipped_dup": 1, "failed": 1}
+    with db.connect() as conn:
+        run_row = conn.execute(
+            "SELECT r.run_options FROM agent_runs r JOIN materials m ON m.material_id = r.target_id WHERE m.file_name = 'a_good.pdf'"
+        ).fetchone()
+        assert run_row is not None
+        assert run_row["run_options"] == {"refine_mode": "fast"}
