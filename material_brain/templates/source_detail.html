@@ -23,6 +23,17 @@
         <textarea data-autosize class="plan-prose-input" name="abstract_zh" rows="2">{{ mat.three_layer_draft.abstract_zh or '' }}</textarea>
       </label>
     </div>
+    {% set sm = mat.three_layer_draft.get('source_meta') or {} %}
+    <div class="field-grid-2" style="margin-bottom:14px;">
+      <label>原文标题（选填）
+        <input type="text" name="meta_original_title" value="{{ sm.get('original_title', '') }}">
+      </label>
+      <div class="form-grid-3" style="gap:10px;">
+        <label style="margin-bottom:0;">期刊 / 来源<input type="text" name="meta_venue" value="{{ sm.get('venue', '') }}"></label>
+        <label style="margin-bottom:0;">发表年份<input type="text" name="meta_year" value="{{ sm.get('year', '') }}"></label>
+        <label style="margin-bottom:0;">DOI<input type="text" name="meta_doi" value="{{ sm.get('doi', '') }}"></label>
+      </div>
+    </div>
 
     {% for unit in mat.three_layer_draft.study_units %}
     <div class="panel" style="background:var(--surface-sub);margin-bottom:12px;padding:14px 16px;">
@@ -205,6 +216,15 @@
     </div>
   </div>
   <h1 style="margin-top:10px;">{{ mat.title }}</h1>
+  {% set sm_top = (mat.three_layer_draft or {}).get('source_meta') or {} %}
+  {% if sm_top.get('original_title') or sm_top.get('doi') or sm_top.get('venue') %}
+  <p class="meta" style="margin:4px 0 6px;">
+    {% if sm_top.get('original_title') %}<span>{{ sm_top.get('original_title') }}</span>{% endif %}
+    {% if sm_top.get('venue') %} · <span>{{ sm_top.get('venue') }}</span>{% endif %}
+    {% if sm_top.get('year') %}（{{ sm_top.get('year') }}）{% endif %}
+    {% if sm_top.get('doi') %} · <span class="mono">{{ sm_top.get('doi') }}</span>{% endif %}
+  </p>
+  {% endif %}
   {% if mat.origin_task_id %}
   <p class="meta">由研发任务 <a class="mono" href="/tasks/{{ mat.origin_task_id }}">{{ mat.origin_task_id }}</a> 实验结果自动整理生成。</p>
   {% endif %}
@@ -249,6 +269,9 @@
         </span>
         <span class="badge mono">核对准确率 {{ "%.0f"|format((mat.audit_report.precision_rate or 0) * 100) }}%</span>
         <span class="badge mono">内容覆盖率 {{ "%.0f"|format((mat.audit_report.recall_rate or 0) * 100) }}%</span>
+        {% if mat.audit_report.auto_refined_rounds %}
+        <span class="badge badge-confirmed">已完成 {{ mat.audit_report.auto_refined_rounds }} 轮自主修复</span>
+        {% endif %}
       </div>
       <p>{{ mat.audit_report.summary }}</p>
       {% if mat.audit_report.flagged_items %}
@@ -382,15 +405,29 @@
   </div>
 
   <aside class="panel" style="position:sticky;top:16px;">
-    <h2>原文对照预览</h2>
+    <div class="row-actions" style="justify-content:space-between;margin-bottom:8px;">
+      <h2 style="margin:0;">原文对照预览</h2>
+      {% if is_pdf %}
+      <button type="button" id="btn-toggle-wide-pdf" class="btn btn-secondary btn-sm">⇔ 宽屏阅读</button>
+      {% endif %}
+    </div>
     {% if is_pdf %}
     <p class="meta">点击左侧原文出处的「跳至第 N 页」按钮可快速翻页核对原文。</p>
-    <iframe id="pdf-viewer" class="pdf-frame" src="/sources/{{ mat.material_id }}/file#page=1" title="原版 PDF 阅读器"></iframe>
+    <iframe id="pdf-viewer" class="pdf-frame" src="/sources/{{ mat.material_id }}/file#page=1&pagemode=none&navpanes=0&view=FitH" title="原版 PDF 阅读器"></iframe>
     <script>
       function jumpPdf(page) {
         const frame = document.getElementById('pdf-viewer');
-        if (frame) frame.src = '/sources/{{ mat.material_id }}/file#page=' + page;
+        if (frame) frame.src = '/sources/{{ mat.material_id }}/file#page=' + page + '&pagemode=none&navpanes=0&view=FitH';
       }
+      (function () {
+        const btn = document.getElementById('btn-toggle-wide-pdf');
+        const grid = document.querySelector('.split-view');
+        if (!btn || !grid) return;
+        btn.addEventListener('click', () => {
+          const wide = grid.classList.toggle('split-view-wide-pdf');
+          btn.textContent = wide ? '⇔ 恢复分栏' : '⇔ 宽屏阅读';
+        });
+      })();
     </script>
     {% else %}
     <p class="meta">文档原文内容（{{ mat.file_name or '文本素材' }}）：</p>

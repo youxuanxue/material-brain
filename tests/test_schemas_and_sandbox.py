@@ -333,3 +333,11 @@ def test_humanize_helpers_translate_machine_tokens():
         == "0.5C 充放 · 200 次循环 · 3.0–4.2 V"
     )
     assert schemas.humanize_conditions("150°C 保温 30 min") == "150°C 保温 30 min"
+
+
+def test_neutralize_pdf_outline_pagemode_preserves_byte_length():
+    raw = b"%PDF-1.4\n1 0 obj\n<< /PageMode /UseOutlines /Names 2 0 R >>\nendobj\n"
+    cleaned = parser.neutralize_pdf_outline_pagemode(raw)
+    assert len(cleaned) == len(raw)
+    assert b"/UseOutlines" not in cleaned
+    assert b"/PageMode /UseNone" in cleaned

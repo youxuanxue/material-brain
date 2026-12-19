@@ -940,3 +940,186 @@ def test_dynamic_worker_concurrency_and_lightweight_rd_sandbox(temp_pg):
     assert mat_card_key in observed_files
     assert "SUPER_VERBOSE_RAW_QUOTE_SHOULD_NOT_BE_IN_L2" not in observed_files[mat_card_key]
     assert "SUPER_VERBOSE_RAW_QUOTE_SHOULD_NOT_BE_IN_L2" not in observed_files["measurements.tsv"]
+
+
+def test_multi_endpoint_failover_and_two_round_auto_refine(temp_pg, monkeypatch):
+    # 1. Failover across ordered endpoints: ep-1 fails with 401 hard error -> ep-2 succeeds immediately
+    monkeypatch.setattr(agent.shutil, "which", lambda _name: "/usr/bin/true")
+    seen_eps: list[tuple[str, str, str]] = []
+
+    def _fake_single(
+        executable,
+        prompt_builder,
+        schema,
+        sandbox_setup,
+        *,
+        model,
+        endpoint,
+        api_key,
+        proxy_url,
+        timeout,
+        budget,
+        tools,
+        effort,
+        system_prompt,
+    ):
+        seen_eps.append((endpoint, model, api_key))
+        if endpoint == "https://bad-primary.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "401 unauthorized: invalid_api_key")
+        return (
+            {"structured_output": {"ok": True}, "usage": {"input_tokens": 10}},
+            {"ok": True},
+            "prompt",
+            "exec-1",
+            "2026-12-19T00:00:00+00:00",
+            42,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_single)
+    out, prov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: None,
+        {
+            "max_attempts": 3,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-1",
+                    "name": "主节点",
+                    "provider_base_url": "https://bad-primary.example",
+                    "api_key": "sk-bad",
+                    "model": "m-1",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-2",
+                    "name": "备用节点",
+                    "provider_base_url": "https://good-backup.example",
+                    "api_key": "sk-good",
+                    "model": "m-2",
+                    "enabled": True,
+                },
+            ],
+        },
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"ok": True}
+    assert prov["endpoint_id"] == "ep-2"
+    assert prov["model"] == "m-2"
+    assert prov["attempt_count"] == 2
+    assert len(prov["attempt_trace"]) == 2
+    assert seen_eps == [
+        ("https://bad-primary.example", "m-1", "sk-bad"),
+        ("https://good-backup.example", "m-2", "sk-good"),
+    ]
+
+    # 2. 2-round auto-refine: audit flags issues on round 0 and round 1, passes on round 2
+    with db.connect() as conn:
+        dom = db.get_domain(conn, "separator-coating")
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="自主修复测试",
+            source_uri="",
+            file_name="refine.md",
+            file_sha256="ref1",
+            file_bytes=b"data",
+            parsed_markdown="## Page 1\n\ndata",
+            created_by="researcher",
+            status="running",
+        )
+        settings = db.load_model_settings(conn, include_secret=True)
+        conn.commit()
+
+    audit_calls = 0
+
+    def _refine_runner(prompt: str, schema: dict, sandbox_setup, s: dict, *, stage: str = "agent"):
+        nonlocal audit_calls
+        if stage == "material_extract":
+            doc = sample_three_layer("自主修复测试")
+            doc["source_meta"] = {
+                "original_title": "Original Paper",
+                "doi": "10.1016/test",
+                "year": "2024",
+                "venue": "JPS",
+            }
+            return doc, {"stage": stage, "model": "m"}
+        if stage == "material_audit":
+            audit_calls += 1
+            if audit_calls < 3:
+                return {
+                    "precision_rate": 0.90,
+                    "recall_rate": 0.80,
+                    "summary": f"第 {audit_calls} 次核对仍有漏项",
+                    "flagged_items": [
+                        {"target_id": "m1", "issue": "待核对", "page": 1, "suggested_fix": "修正"}
+                    ],
+                    "missed_candidates": [],
+                }, {"stage": stage, "model": "m"}
+            return {
+                "precision_rate": 0.98,
+                "recall_rate": 0.95,
+                "summary": "2 轮自主修复后达标",
+                "flagged_items": [],
+                "missed_candidates": [],
+            }, {"stage": stage, "model": "m"}
+        return _fake_runner(prompt, schema, sandbox_setup, s, stage=stage)
+
+    settings["auto_refine_rounds"] = 2
+    draft2, audit2, provs2 = agent.run_material_pipeline(mat, dom, settings, runner=_refine_runner)
+    assert audit_calls == 3  # initial + 2 auto-refine rounds
+    assert audit2["auto_refined_rounds"] == 2
+    assert draft2["source_meta"]["doi"] == "10.1016/test"
+    assert len(provs2) == 6
+
+    # auto_refine_rounds=0 disables post-audit auto-refine
+    audit_calls = 0
+    settings["auto_refine_rounds"] = 0
+    _, audit0, provs0 = agent.run_material_pipeline(mat, dom, settings, runner=_refine_runner)
+    assert audit_calls == 1
+    assert audit0["auto_refined_rounds"] == 0
+    assert len(provs0) == 2
+
+    # 3. WebUI endpoint management routes: add backup, move up, toggle, delete, save runtime globals
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    rt_html = client.get("/settings?tab=runtime").get_data(as_text=True)
+    res_add = client.post(
+        "/settings/endpoints",
+        data={
+            "_csrf": _csrf(rt_html),
+            "name": "备用服务 #2",
+            "provider_base_url": "https://backup.example",
+            "model": "gpt-6.3-backup",
+            "api_key": "sk-backup-9999",
+            "proxy_url": "",
+            "enabled": "1",
+        },
+        follow_redirects=True,
+    )
+    body_ep = res_add.get_data(as_text=True)
+    assert "备用服务 #2" in body_ep
+    assert "sk-b****9999" in body_ep
+    assert "2 节点主备" in body_ep
+
+    res_rt = client.post(
+        "/settings/runtime",
+        data={
+            "_csrf": _csrf(body_ep),
+            "version": "1",
+            "worker_concurrency": "4",
+            "max_attempts": "5",
+            "auto_refine_rounds": "2",
+            "timeout_seconds": "600",
+            "max_budget_usd": "2.0",
+        },
+        follow_redirects=True,
+    )
+    rt_after = res_rt.get_data(as_text=True)
+    assert "4 路并行 · 最多 5 次 · 修复 2 轮" in rt_after

@@ -45,6 +45,17 @@ THREE_LAYER_SCHEMA: dict = {
     "properties": {
         "title": {"type": "string", "minLength": 1},
         "abstract_zh": {"type": "string", "minLength": 1},
+        "source_meta": {
+            "type": ["object", "null"],
+            "additionalProperties": False,
+            "required": ["original_title", "doi", "year", "venue"],
+            "properties": {
+                "original_title": {"type": "string"},
+                "doi": {"type": "string"},
+                "year": {"type": "string"},
+                "venue": {"type": "string"},
+            },
+        },
         "study_units": {
             "type": "array",
             "minItems": 1,

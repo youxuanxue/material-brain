@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .parser import build_readonly_sandbox, parse_source_bytes
+from .parser import build_readonly_sandbox, parse_source_bytes, render_pdf_page_images
 from .schemas import (
     AUDIT_REPORT_SCHEMA,
     RD_FEEDBACK_EVAL_SCHEMA,
@@ -41,6 +41,12 @@ DEFAULT_MAX_BUDGET_USD = 2.0
 DEFAULT_WORKER_CONCURRENCY = 3
 MIN_WORKER_CONCURRENCY = 1
 MAX_WORKER_CONCURRENCY = 8
+DEFAULT_MAX_ATTEMPTS = 3
+MIN_MAX_ATTEMPTS = 1
+MAX_MAX_ATTEMPTS = 8
+DEFAULT_AUTO_REFINE_ROUNDS = 2
+MIN_AUTO_REFINE_ROUNDS = 0
+MAX_AUTO_REFINE_ROUNDS = 3
 
 ALLOWED_SANDBOX_TOOLS = ("Read", "Grep", "Glob")
 ALLOWED_EFFORTS = ("", "low", "medium", "high")
@@ -82,15 +88,19 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_effort": "",
         "default_system_prompt": "",
         "default_prompt_template": (
-            "你是 MaterialBrain（MB）材料科学知识抽取专家。请查看 `source/metadata.json`、`source/fulltext.md` 与 `source/pages/page-*.md`。\n"
+            "你是 MaterialBrain（MB）材料科学知识抽取专家。请查看 `source/metadata.json`、`source/fulltext.md`、`source/pages/page-*.md`；若存在 `source/page_images/page-*.png`，请用 `Read` 查看图表（曲线图、柱状图、显微照片说明）。\n"
             "目标领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
             "素材类型：{material_type}。\n"
             "请抽取正交三层架构信息并严格满足 JSON Schema：\n"
-            "1. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition；其中 role 请用中文如 对照组/实验组/参比组）。\n"
-            "2. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id；其中 metric 与 conditions 必须使用自然中文表述（如 `热收缩率`、`150 °C 保温 30 min`），严禁输出英文 snake_case 或 `key=value` 串。\n"
-            "3. L2 `findings`：科学结论与判断，绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
-            "4. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role）。\n"
-            "严禁产生孤立 L2 记录或悬空 locator_id。"
+            "1. `source_meta`：若为论文或专利，提取 `original_title`（原文标题）、`doi`、`year`（发表年份）、`venue`（期刊或专利局），无则填空串。\n"
+            "2. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition；role 用中文如 对照组/实验组/参比组，配方比例必须忠实原文严禁颠倒）。\n"
+            "3. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id。\n"
+            "   - metric 与 conditions 必须使用自然中文表述（如 `热收缩率`、`150 °C 保温 30 min`），严禁输出英文 snake_case 或 `key=value` 串；\n"
+            "   - 基础物性参数（如厚度、孔隙率、粒径、硬度等）除写入样品配方外，有明确数值的应同步抽取为 `measurements`；\n"
+            "   - 凡从图表/曲线图目测读取而非正文/表格明确写出的数值，必须在 `conditions` 注明 `（图表读数估算）`。\n"
+            "4. L2 `findings`：科学结论与判断，绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
+            "5. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值所在页（如表/图所在页）。\n"
+            "严禁产生孤立 L2 记录或悬空 locator_id，严禁推断原文未说明的测试条件（如未说明室温则不得擅自添加）。"
         ),
     },
     "rd_plan": {
@@ -151,9 +161,9 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_effort": "",
         "default_system_prompt": "",
         "default_prompt_template": (
-            "你是独立的材料科学审校员（领域：{domain_name}）。请对照原素材 `source/fulltext.md`、`source/pages/page-*.md` 与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
-            "1. 评估 precision_rate（0~1）：抽取出的测量数值、单位、条件、样品归属与判断忠实于原文的比例；指出任何存疑项到 flagged_items。\n"
-            "2. 评估 recall_rate（0~1）：原素材核心实验结果与关键结论被覆盖的比例；指出遗漏的重要实验或结论到 missed_candidates。\n"
+            "你是独立的材料科学审校员（领域：{domain_name}）。请对照原素材 `source/fulltext.md`、`source/pages/page-*.md`（若有 `source/page_images/page-*.png` 请结合看图核查）与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
+            "1. 评估 precision_rate（0~1）：抽取出的测量数值、单位、条件、样品配方比例（核查粘结剂/填料比例有无颠倒）、样品归属与判断忠实于原文的比例；指出任何存疑项到 flagged_items。\n"
+            "2. 评估 recall_rate（0~1）：原素材核心实验结果（含基础物性、倍率/对比图实验与关键结论）被覆盖的比例；指出遗漏的重要实验或结论到 missed_candidates。\n"
             "3. 用中文给出简明 summary。"
         ),
     },
@@ -365,7 +375,11 @@ def _inline_sandbox_context(work_dir: Path) -> str:
     parts: list[str] = []
     total = 0
     for path in sorted(source_dir.rglob("*")):
-        if not path.is_file() or path.parent.name == "pages":
+        if (
+            not path.is_file()
+            or path.parent.name in ("pages", "page_images")
+            or path.suffix.lower() == ".png"
+        ):
             continue
         rel = path.relative_to(work_dir)
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -399,45 +413,81 @@ def _profile_for(settings: dict, stage: str) -> dict:
     }
 
 
-def invoke_claude_sandbox(
-    prompt: str,
+def _is_hard_failover_error(err: AgentExecutionError) -> bool:
+    if err.code == "AGENT_CONFIG":
+        return True
+    msg = str(err).lower()
+    hard_tokens = (
+        "401",
+        "403",
+        "unauthorized",
+        "invalid_api_key",
+        "authentication",
+        "insufficient_quota",
+        "quota",
+        "billing",
+        "unrecognized_model",
+        "model_not_found",
+    )
+    return any(tok in msg for tok in hard_tokens)
+
+
+def _candidate_endpoints(settings: dict) -> list[dict]:
+    raw_eps = settings.get("endpoints")
+    candidates: list[dict] = []
+    if isinstance(raw_eps, list) and raw_eps:
+        for idx, ep in enumerate(raw_eps, start=1):
+            if not isinstance(ep, dict) or not ep.get("enabled", True):
+                continue
+            url = str(ep.get("provider_base_url") or "").strip().rstrip("/")
+            key = str(ep.get("api_key") or "").strip()
+            model = str(ep.get("model") or DEFAULT_MODEL).strip()
+            if not key or not _valid_https_url(url) or not model or model.startswith("-"):
+                continue
+            candidates.append(
+                {
+                    "endpoint_id": str(ep.get("endpoint_id") or f"ep-{idx}"),
+                    "name": str(ep.get("name") or f"节点 #{idx}"),
+                    "provider_base_url": url,
+                    "api_key": key,
+                    "model": model,
+                    "proxy_url": str(ep.get("proxy_url") or "").strip(),
+                }
+            )
+    else:
+        url = str(settings.get("provider_base_url") or DEFAULT_BASE_URL).strip().rstrip("/")
+        key = str(settings.get("api_key") or "").strip()
+        model = str(settings.get("model") or DEFAULT_MODEL).strip()
+        if key and _valid_https_url(url) and model and not model.startswith("-"):
+            candidates.append(
+                {
+                    "endpoint_id": "ep-default",
+                    "name": "主模型服务",
+                    "provider_base_url": url,
+                    "api_key": key,
+                    "model": model,
+                    "proxy_url": str(settings.get("proxy_url") or "").strip(),
+                }
+            )
+    return candidates
+
+
+def _invoke_single_endpoint(
+    executable: str,
+    final_prompt_builder: Callable[[Path], str],
     schema: dict,
     sandbox_setup: Callable[[Path], None],
-    settings: dict,
     *,
-    stage: str = "agent",
-) -> tuple[dict, dict]:
-    """Run claude -p inside an isolated 0700 read-only sandbox and return (output, provenance)."""
-    executable = shutil.which(os.environ.get("MB_AGENT_EXECUTABLE", "claude"))
-    if not executable:
-        raise AgentExecutionError("AGENT_CLI_MISSING", "未找到 claude CLI 可执行文件")
-
-    profile = _profile_for(settings, stage)
-    model = str(profile.get("model_override") or settings.get("model") or DEFAULT_MODEL).strip()
-    if not model or model.startswith("-"):
-        raise AgentExecutionError("AGENT_CONFIG", "模型名称无效")
-
-    endpoint = str(settings.get("provider_base_url") or DEFAULT_BASE_URL).strip().rstrip("/")
-    api_key = str(settings.get("api_key") or "").strip()
-    if not api_key or not _valid_https_url(endpoint):
-        raise AgentExecutionError(
-            "AGENT_CONFIG", "请先在「系统配置」设置有效的 HTTPS 地址与 API Key"
-        )
-
-    timeout = float(
-        profile.get("timeout_override")
-        or settings.get("timeout_seconds")
-        or DEFAULT_TIMEOUT_SECONDS
-    )
-    budget = float(
-        profile.get("max_budget_override")
-        or settings.get("max_budget_usd")
-        or DEFAULT_MAX_BUDGET_USD
-    )
-    tools = validate_agent_tools(profile.get("allowed_tools", ALLOWED_SANDBOX_TOOLS))
-    effort = str(profile.get("effort") or "")
-    system_prompt = str(profile.get("system_prompt") or "")
-
+    model: str,
+    endpoint: str,
+    api_key: str,
+    proxy_url: str,
+    timeout: float,
+    budget: float,
+    tools: list[str],
+    effort: str,
+    system_prompt: str,
+) -> tuple[dict, dict, str, str, str, int]:
     command = build_claude_command(
         executable,
         model,
@@ -447,7 +497,6 @@ def invoke_claude_sandbox(
         system_prompt=system_prompt,
         effort=effort,
     )
-
     execution_id = str(uuid4())
     started_at = datetime.now(UTC).isoformat()
     started = time.monotonic()
@@ -460,12 +509,12 @@ def invoke_claude_sandbox(
         work_dir = root / "workspace"
         work_dir.mkdir(mode=0o755)
         sandbox_setup(work_dir)
-        final_prompt = prompt if tools else prompt + _inline_sandbox_context(work_dir)
+        final_prompt = final_prompt_builder(work_dir)
         child_env = build_child_env(
             api_key,
             endpoint,
             config_dir,
-            proxy_url=str(settings.get("proxy_url") or ""),
+            proxy_url=proxy_url,
         )
 
         with (
@@ -541,49 +590,181 @@ def invoke_claude_sandbox(
             "AGENT_INVALID_JSON", f"Agent 未返回合法 JSON 结构化结果: {exc}"
         ) from None
 
-    usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
-    provenance = {
-        "stage": stage,
-        "agent": "claude",
-        "model": model,
-        "tools": tools,
-        "effort": effort,
-        "is_customized": bool(profile.get("is_customized")),
-        "provider_endpoint": endpoint,
-        "execution_id": execution_id,
-        "started_at": started_at,
-        "completed_at": datetime.now(UTC).isoformat(),
-        "duration_ms": round((time.monotonic() - started) * 1000),
-        "input_hash": _hash({"prompt": final_prompt, "stage": stage}),
-        "schema_hash": _hash(schema),
-        "output_hash": _hash(output),
-        "usage": {
-            k: v
-            for k, v in usage.items()
-            if k
-            in {
-                "input_tokens",
-                "output_tokens",
-                "cache_read_input_tokens",
-                "cache_creation_input_tokens",
+    duration_ms = round((time.monotonic() - started) * 1000)
+    return envelope, output, final_prompt, execution_id, started_at, duration_ms
+
+
+def invoke_claude_sandbox(
+    prompt: str,
+    schema: dict,
+    sandbox_setup: Callable[[Path], None],
+    settings: dict,
+    *,
+    stage: str = "agent",
+    progress_cb: Callable[[str], None] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[dict, dict]:
+    """Run claude -p inside an isolated 0700 read-only sandbox with ordered endpoint failover."""
+    executable = shutil.which(os.environ.get("MB_AGENT_EXECUTABLE", "claude"))
+    if not executable:
+        raise AgentExecutionError("AGENT_CLI_MISSING", "未找到 claude CLI 可执行文件")
+
+    candidates = _candidate_endpoints(settings)
+    if not candidates:
+        raise AgentExecutionError(
+            "AGENT_CONFIG", "请先在「系统配置 → 模型服务」设置有效的 HTTPS 地址与 API Key"
+        )
+
+    profile = _profile_for(settings, stage)
+    model_override = str(profile.get("model_override") or "").strip()
+    if model_override.startswith("-"):
+        raise AgentExecutionError("AGENT_CONFIG", "模型名称无效")
+
+    timeout = float(
+        profile.get("timeout_override")
+        or settings.get("timeout_seconds")
+        or DEFAULT_TIMEOUT_SECONDS
+    )
+    budget = float(
+        profile.get("max_budget_override")
+        or settings.get("max_budget_usd")
+        or DEFAULT_MAX_BUDGET_USD
+    )
+    tools = validate_agent_tools(profile.get("allowed_tools", ALLOWED_SANDBOX_TOOLS))
+    effort = str(profile.get("effort") or "")
+    system_prompt = str(profile.get("system_prompt") or "")
+
+    raw_attempts = settings.get("max_attempts")
+    max_attempts = max(
+        MIN_MAX_ATTEMPTS,
+        min(MAX_MAX_ATTEMPTS, int(DEFAULT_MAX_ATTEMPTS if raw_attempts is None else raw_attempts)),
+    )
+
+    def _prompt_builder(work_dir: Path) -> str:
+        return prompt if tools else prompt + _inline_sandbox_context(work_dir)
+
+    dead_ids: set[str] = set()
+    attempt_trace: list[dict] = []
+    last_err: AgentExecutionError | None = None
+    ep_idx = 0
+
+    for attempt_no in range(1, max_attempts + 1):
+        live_candidates = [ep for ep in candidates if ep["endpoint_id"] not in dead_ids]
+        if not live_candidates:
+            break
+        ep = live_candidates[ep_idx % len(live_candidates)]
+        ep_idx += 1
+
+        chosen_model = model_override or ep["model"]
+        if attempt_no > 1 and progress_cb:
+            progress_cb(
+                f"切换至「{ep['name']}」({chosen_model}) 进行第 {attempt_no}/{max_attempts} 次尝试"
+            )
+
+        t0 = time.monotonic()
+        try:
+            envelope, output, final_prompt, execution_id, started_at, duration_ms = (
+                _invoke_single_endpoint(
+                    executable,
+                    _prompt_builder,
+                    schema,
+                    sandbox_setup,
+                    model=chosen_model,
+                    endpoint=ep["provider_base_url"],
+                    api_key=ep["api_key"],
+                    proxy_url=ep["proxy_url"],
+                    timeout=timeout,
+                    budget=budget,
+                    tools=tools,
+                    effort=effort,
+                    system_prompt=system_prompt,
+                )
+            )
+            attempt_trace.append(
+                {
+                    "attempt": attempt_no,
+                    "endpoint_id": ep["endpoint_id"],
+                    "endpoint_name": ep["name"],
+                    "model": chosen_model,
+                    "status": "succeeded",
+                    "duration_ms": duration_ms,
+                }
+            )
+            usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
+            provenance = {
+                "stage": stage,
+                "agent": "claude",
+                "model": chosen_model,
+                "endpoint_id": ep["endpoint_id"],
+                "endpoint_name": ep["name"],
+                "attempt_count": attempt_no,
+                "attempt_trace": attempt_trace,
+                "tools": tools,
+                "effort": effort,
+                "is_customized": bool(profile.get("is_customized")),
+                "provider_endpoint": ep["provider_base_url"],
+                "execution_id": execution_id,
+                "started_at": started_at,
+                "completed_at": datetime.now(UTC).isoformat(),
+                "duration_ms": duration_ms,
+                "input_hash": _hash({"prompt": final_prompt, "stage": stage}),
+                "schema_hash": _hash(schema),
+                "output_hash": _hash(output),
+                "usage": {
+                    k: v
+                    for k, v in usage.items()
+                    if k
+                    in {
+                        "input_tokens",
+                        "output_tokens",
+                        "cache_read_input_tokens",
+                        "cache_creation_input_tokens",
+                    }
+                    and isinstance(v, int)
+                },
+                "total_cost_usd": envelope.get("total_cost_usd"),
             }
-            and isinstance(v, int)
-        },
-        "total_cost_usd": envelope.get("total_cost_usd"),
-    }
-    return output, provenance
+            return output, provenance
+        except AgentExecutionError as exc:
+            last_err = exc
+            attempt_trace.append(
+                {
+                    "attempt": attempt_no,
+                    "endpoint_id": ep["endpoint_id"],
+                    "endpoint_name": ep["name"],
+                    "model": chosen_model,
+                    "status": "failed",
+                    "error_code": exc.code,
+                    "error": str(exc)[:200],
+                    "duration_ms": round((time.monotonic() - t0) * 1000),
+                }
+            )
+            if _is_hard_failover_error(exc):
+                dead_ids.add(ep["endpoint_id"])
+            elif attempt_no < max_attempts and len(live_candidates) <= 1:
+                sleep_fn(min(5.0, 1.5 * attempt_no))
+
+    if last_err is not None:
+        raise AgentExecutionError(
+            last_err.code,
+            f"{str(last_err).split(': ', 1)[-1]}（已尝试 {len(attempt_trace)} 次）",
+        )
+    raise AgentExecutionError("AGENT_FAILED", "所有模型服务节点均不可用")
 
 
 def _material_sandbox_setup(
     material: dict, extra: dict[str, object] | None = None
 ) -> Callable[[Path], None]:
     fulltext = material.get("parsed_markdown") or ""
+    page_images: dict[str, bytes] = {}
     if material.get("file_bytes"):
-        pages, parsed = parse_source_bytes(
-            material.get("file_name") or "source.txt", bytes(material["file_bytes"])
-        )
+        raw_bytes = bytes(material["file_bytes"])
+        fname = material.get("file_name") or "source.txt"
+        pages, parsed = parse_source_bytes(fname, raw_bytes)
         if not fulltext:
             fulltext = parsed
+        if fname.lower().endswith(".pdf") or raw_bytes[:5] == b"%PDF-":
+            page_images = render_pdf_page_images(raw_bytes)
     else:
         pages = None
     metadata = {
@@ -596,10 +777,62 @@ def _material_sandbox_setup(
 
     def _setup(work_dir: Path) -> None:
         build_readonly_sandbox(
-            work_dir, metadata=metadata, fulltext=fulltext, pages=pages, extra_files=extra
+            work_dir,
+            metadata=metadata,
+            fulltext=fulltext,
+            pages=pages,
+            extra_files=extra,
+            binary_files=page_images,
         )
 
     return _setup
+
+
+def _needs_auto_refine(audit_raw: dict) -> bool:
+    return bool(
+        audit_raw.get("flagged_items")
+        or audit_raw.get("missed_candidates")
+        or float(audit_raw.get("precision_rate") or 0) < 0.95
+        or float(audit_raw.get("recall_rate") or 0) < 0.90
+    )
+
+
+def _ensure_closure(
+    draft: dict,
+    *,
+    sandbox_setup_fn: Callable[[dict[str, object] | None], Callable[[Path], None]],
+    extra: dict[str, object],
+    settings: dict,
+    runner: Callable[..., tuple[dict, dict]],
+    provenances: list[dict],
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict:
+    closure_errors = validate_three_layer(draft)
+    if not closure_errors:
+        return draft
+    if progress_cb:
+        progress_cb("正在自动补齐与修正数据关联")
+    repair_extra = {**extra, "invalid_draft.json": draft}
+    error_bullets = "\n".join(f"- {e}" for e in closure_errors)
+    repair_tpl = _profile_for(settings, "material_closure_repair")["prompt_template"]
+    if "{closure_errors}" in repair_tpl:
+        repair_prompt = render_prompt_template(repair_tpl, {"closure_errors": error_bullets})
+    else:
+        repair_prompt = repair_tpl + "\n\n【闭合校验错误】\n" + error_bullets
+    draft, prov_fix = runner(
+        repair_prompt,
+        THREE_LAYER_SCHEMA,
+        sandbox_setup_fn(repair_extra),
+        settings,
+        stage="material_closure_repair",
+    )
+    provenances.append(prov_fix)
+    closure_errors = validate_three_layer(draft)
+    if closure_errors:
+        raise AgentExecutionError(
+            "CLOSURE_INVALID", "三层结构校验未通过: " + "；".join(closure_errors[:3])
+        )
+    return draft
 
 
 def run_material_pipeline(
@@ -611,7 +844,7 @@ def run_material_pipeline(
     runner: Callable[..., tuple[dict, dict]] = invoke_claude_sandbox,
     progress_cb: Callable[[str], None] | None = None,
 ) -> tuple[dict, dict, list[dict]]:
-    """Extract/revise orthogonal 3-layer asset and run independent precision/recall audit."""
+    """Extract/revise orthogonal 3-layer asset, audit, and run configurable auto-refine rounds."""
     provenances: list[dict] = []
     if progress_cb:
         progress_cb(
@@ -632,45 +865,33 @@ def run_material_pipeline(
             "material_type": material["material_type"],
         },
     )
+    extract_prompt = base_prompt
     if instruction:
-        base_prompt += (
+        extract_prompt += (
             "\n\n【人工修订要求】请先读取 `source/current_draft.json`，保留未受影响且正确的结构，严格按以下人工意见进行修订：\n"
             + instruction.strip()
         )
 
+    def _mk_setup(x: dict[str, object] | None) -> Callable[[Path], None]:
+        return _material_sandbox_setup(material, x)
+
     draft, prov1 = runner(
-        base_prompt,
+        extract_prompt,
         THREE_LAYER_SCHEMA,
-        _material_sandbox_setup(material, extra),
+        _mk_setup(extra),
         settings,
         stage="material_extract",
     )
     provenances.append(prov1)
-
-    closure_errors = validate_three_layer(draft)
-    if closure_errors:
-        if progress_cb:
-            progress_cb("正在自动补齐与修正数据关联")
-        repair_extra = {**extra, "invalid_draft.json": draft}
-        error_bullets = "\n".join(f"- {e}" for e in closure_errors)
-        repair_tpl = _profile_for(settings, "material_closure_repair")["prompt_template"]
-        if "{closure_errors}" in repair_tpl:
-            repair_prompt = render_prompt_template(repair_tpl, {"closure_errors": error_bullets})
-        else:
-            repair_prompt = repair_tpl + "\n\n【闭合校验错误】\n" + error_bullets
-        draft, prov_fix = runner(
-            repair_prompt,
-            THREE_LAYER_SCHEMA,
-            _material_sandbox_setup(material, repair_extra),
-            settings,
-            stage="material_closure_repair",
-        )
-        provenances.append(prov_fix)
-        closure_errors = validate_three_layer(draft)
-        if closure_errors:
-            raise AgentExecutionError(
-                "CLOSURE_INVALID", "三层结构校验未通过: " + "；".join(closure_errors[:3])
-            )
+    draft = _ensure_closure(
+        draft,
+        sandbox_setup_fn=_mk_setup,
+        extra=extra,
+        settings=settings,
+        runner=runner,
+        provenances=provenances,
+        progress_cb=progress_cb,
+    )
 
     if progress_cb:
         progress_cb("正在对照原文逐条核对准确率与内容覆盖率")
@@ -680,7 +901,7 @@ def run_material_pipeline(
     audit_raw, prov2 = runner(
         audit_prompt,
         AUDIT_REPORT_SCHEMA,
-        _material_sandbox_setup(material, {"extracted_draft.json": draft}),
+        _mk_setup({"extracted_draft.json": draft}),
         settings,
         stage="material_audit",
     )
@@ -691,7 +912,72 @@ def run_material_pipeline(
             "AUDIT_INVALID", "核验报告格式无效: " + "；".join(audit_errors[:3])
         )
 
-    audit_report = {"schema_valid": True, "closure_errors": [], **audit_raw}
+    raw_rounds = settings.get("auto_refine_rounds")
+    max_refine_rounds = (
+        DEFAULT_AUTO_REFINE_ROUNDS
+        if raw_rounds is None
+        else max(MIN_AUTO_REFINE_ROUNDS, min(MAX_AUTO_REFINE_ROUNDS, int(raw_rounds)))
+    )
+    auto_refined_rounds = 0
+    for round_no in range(1, max_refine_rounds + 1):
+        if not _needs_auto_refine(audit_raw):
+            break
+        if progress_cb:
+            progress_cb(f"正在根据核对报告自主修复与补抽（第 {round_no}/{max_refine_rounds} 轮）")
+        refine_extra: dict[str, object] = {
+            "current_draft.json": draft,
+            "last_audit_report.json": audit_raw,
+        }
+        refine_prompt = (
+            base_prompt
+            + "\n\n【核对驱动自主修复（第 "
+            + str(round_no)
+            + " 轮）】请先读取 `source/current_draft.json` 与 `source/last_audit_report.json`：\n"
+            "1. 逐条修正 `flagged_items` 指出的归属、条件、配方比例或页码锚点问题（严禁保留原文未说明的条件）；\n"
+            "2. 对照原文及 `source/page_images/page-*.png` 补抽 `missed_candidates` 遗漏的实验数据、图表读数（注明图表读数估算）或关键结论；\n"
+            "3. 保留已正确的结构，输出完整合法的修正后 JSON。"
+        )
+        draft, prov_ref = runner(
+            refine_prompt,
+            THREE_LAYER_SCHEMA,
+            _mk_setup(refine_extra),
+            settings,
+            stage="material_extract",
+        )
+        provenances.append(prov_ref)
+        draft = _ensure_closure(
+            draft,
+            sandbox_setup_fn=_mk_setup,
+            extra=refine_extra,
+            settings=settings,
+            runner=runner,
+            provenances=provenances,
+            progress_cb=progress_cb,
+        )
+        auto_refined_rounds += 1
+
+        if progress_cb:
+            progress_cb(f"正在复核第 {round_no} 轮自主修复结果")
+        audit_raw, prov_re = runner(
+            audit_prompt,
+            AUDIT_REPORT_SCHEMA,
+            _mk_setup({"extracted_draft.json": draft}),
+            settings,
+            stage="material_audit",
+        )
+        provenances.append(prov_re)
+        audit_errors = validate_audit_report(audit_raw)
+        if audit_errors:
+            raise AgentExecutionError(
+                "AUDIT_INVALID", "核验报告格式无效: " + "；".join(audit_errors[:3])
+            )
+
+    audit_report = {
+        "schema_valid": True,
+        "closure_errors": [],
+        "auto_refined_rounds": auto_refined_rounds,
+        **audit_raw,
+    }
     return draft, audit_report, provenances
 
 

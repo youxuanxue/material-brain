@@ -102,8 +102,10 @@ a:hover { text-decoration: underline; }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .split-view { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(300px, 0.85fr); gap: 16px; align-items: start; }
 .split-view-text { grid-template-columns: minmax(0, 1.65fr) minmax(260px, 0.65fr); }
+.split-view-wide-pdf { grid-template-columns: minmax(0, 0.9fr) minmax(440px, 1.35fr); }
+.split-view-wide-pdf .pdf-frame { height: 820px; }
 .split-view > * { min-width: 0; }
-@media (max-width: 960px) { .split-view, .split-view-text { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 960px) { .split-view, .split-view-text, .split-view-wide-pdf { grid-template-columns: minmax(0, 1fr); } }
 
 .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; }
 .card {

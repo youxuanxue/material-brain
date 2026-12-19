@@ -2,18 +2,18 @@
 {% block content %}
 <div class="settings-statusbar" aria-label="系统概览">
   <div class="status-metric">
-    <span class="label">当前模型</span>
-    <span class="val mono">{{ cfg.model }}</span>
+    <span class="label">当前主模型</span>
+    <span class="val mono">{{ cfg.model }} <small style="color:#94a3b8;font-weight:400;">({{ cfg.enabled_endpoint_count }} 节点主备)</small></span>
   </div>
   <div class="status-metric">
-    <span class="label">访问密钥</span>
+    <span class="label">主节点密钥</span>
     <span class="val mono {% if cfg.api_key_configured %}ok{% endif %}">
       {{ "已就绪 · " + cfg.api_key_masked if cfg.api_key_configured else "未配置" }}
     </span>
   </div>
   <div class="status-metric">
-    <span class="label">并发任务</span>
-    <span class="val mono">{{ cfg.worker_concurrency }} 路并行</span>
+    <span class="label">并发 / 容错</span>
+    <span class="val mono">{{ cfg.worker_concurrency }} 路并行 · 最多 {{ cfg.max_attempts }} 次 · 修复 {{ cfg.auto_refine_rounds }} 轮</span>
   </div>
   <div class="status-metric">
     <span class="label">Agent 专家</span>
@@ -178,39 +178,133 @@
     </script>
 
     {% elif tab == 'runtime' %}
+    <div class="panel settings-panel" style="margin-bottom:16px;">
+      <div class="agent-header" style="margin-bottom:16px;padding-bottom:14px;">
+        <div>
+          <h2 style="margin:0;">模型服务列表（按排序自动故障切换）</h2>
+          <p class="meta" style="margin:6px 0 0;">从上到下依次尝试启用中的模型服务；密钥加密保存，仅显示首尾各 4 位供核对。</p>
+        </div>
+        <button type="button" id="btn-toggle-new-endpoint" class="btn btn-sm" aria-expanded="false" aria-controls="new-endpoint-drawer" style="flex-shrink:0;">+ 新增备用服务</button>
+      </div>
+
+      <section id="new-endpoint-drawer" hidden style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border);">
+        <form method="post" action="/settings/endpoints">
+          <input type="hidden" name="_csrf" value="{{ csrf }}">
+          <input type="hidden" name="enabled" value="1">
+          <div class="field-grid-2" style="margin-bottom:12px;">
+            <label>服务名称<input type="text" name="name" placeholder="例如：备用通道 #2" required></label>
+            <label>默认模型<input type="text" name="model" placeholder="例如：gpt-6.3-astra" required></label>
+            <label>服务地址（HTTPS）<input type="url" name="provider_base_url" placeholder="https://api.example.com" required></label>
+            <label>访问密钥（API Key）<input type="password" name="api_key" placeholder="输入新的访问密钥" required></label>
+            <label>网络代理（可选）<input type="url" name="proxy_url" placeholder="如 http://127.0.0.1:7890，直连留空"></label>
+          </div>
+          <div class="row-actions">
+            <button class="btn btn-sm">保存备用服务</button>
+            <button type="button" id="btn-close-new-endpoint" class="btn btn-secondary btn-sm">收起</button>
+          </div>
+        </form>
+      </section>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:72px;">优先级</th>
+              <th>名称与状态</th>
+              <th>服务地址与模型</th>
+              <th>密钥与代理</th>
+              <th style="width:220px;">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for ep in cfg.endpoints %}
+            <tr>
+              <td class="mono"><strong>#{{ ep.ordinal }}</strong></td>
+              <td>
+                <strong>{{ ep.name }}</strong><br>
+                <span class="badge {% if ep.enabled %}badge-confirmed{% else %}badge-deleted{% endif %}">{{ "已启用" if ep.enabled else "已停用" }}</span>
+              </td>
+              <td>
+                <div class="mono" style="font-size:12.5px;">{{ ep.provider_base_url }}</div>
+                <span class="badge mono" style="margin-top:4px;">{{ ep.model }}</span>
+              </td>
+              <td>
+                <div class="mono" style="font-size:12.5px;">{{ ep.api_key_masked if ep.api_key_configured else "未配置密钥" }}</div>
+                {% if ep.proxy_url %}<div class="meta mono" style="font-size:11.5px;">代理：{{ ep.proxy_url }}</div>{% endif %}
+              </td>
+              <td>
+                <div class="row-actions" style="margin-bottom:6px;">
+                  {% if not loop.first %}
+                  <form method="post" action="/settings/endpoints/{{ ep.endpoint_id }}/move" style="margin:0;">
+                    <input type="hidden" name="_csrf" value="{{ csrf }}">
+                    <input type="hidden" name="direction" value="up">
+                    <button class="btn btn-secondary btn-sm" title="提高优先级">↑ 上移</button>
+                  </form>
+                  {% endif %}
+                  {% if not loop.last %}
+                  <form method="post" action="/settings/endpoints/{{ ep.endpoint_id }}/move" style="margin:0;">
+                    <input type="hidden" name="_csrf" value="{{ csrf }}">
+                    <input type="hidden" name="direction" value="down">
+                    <button class="btn btn-secondary btn-sm" title="降低优先级">↓ 下移</button>
+                  </form>
+                  {% endif %}
+                  <form method="post" action="/settings/endpoints/{{ ep.endpoint_id }}/toggle" style="margin:0;">
+                    <input type="hidden" name="_csrf" value="{{ csrf }}">
+                    <button class="btn btn-secondary btn-sm">{{ "停用" if ep.enabled else "启用" }}</button>
+                  </form>
+                  {% if cfg.endpoints|length > 1 %}
+                  <form method="post" action="/settings/endpoints/{{ ep.endpoint_id }}/delete" style="margin:0;">
+                    <input type="hidden" name="_csrf" value="{{ csrf }}">
+                    <button class="btn btn-secondary btn-sm">删除</button>
+                  </form>
+                  {% endif %}
+                </div>
+                <details>
+                  <summary>编辑参数</summary>
+                  <form method="post" action="/settings/endpoints" style="margin-top:8px;min-width:260px;">
+                    <input type="hidden" name="_csrf" value="{{ csrf }}">
+                    <input type="hidden" name="endpoint_id" value="{{ ep.endpoint_id }}">
+                    <input type="hidden" name="enabled" value="{{ '1' if ep.enabled else '0' }}">
+                    <label>名称<input type="text" name="name" value="{{ ep.name }}" required></label>
+                    <label>服务地址<input type="url" name="provider_base_url" value="{{ ep.provider_base_url }}" required></label>
+                    <label>默认模型<input type="text" name="model" value="{{ ep.model }}" required></label>
+                    <label>访问密钥（留空不修改）<input type="password" name="api_key" value="" placeholder="{{ ep.api_key_masked or '输入密钥' }}"></label>
+                    <label>网络代理（可选）<input type="url" name="proxy_url" value="{{ ep.proxy_url }}"></label>
+                    <button class="btn btn-sm">保存节点</button>
+                  </form>
+                </details>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="panel settings-panel">
       <div class="agent-header" style="margin-bottom:18px;padding-bottom:14px;">
         <div>
-          <h2 style="margin:0;">模型服务</h2>
-          <p class="meta" style="margin:6px 0 0;">配置全局默认的大模型服务与访问密钥；密钥加密保存，仅显示首尾各 4 位供核对。</p>
+          <h2 style="margin:0;">运行与容错策略</h2>
+          <p class="meta" style="margin:6px 0 0;">控制任务并发度、失败故障切换次数、素材核对后自主修复轮数及单次超时预算。</p>
         </div>
       </div>
-      <form method="post" action="/settings">
+      <form method="post" action="/settings/runtime">
         <input type="hidden" name="_csrf" value="{{ csrf }}">
         <input type="hidden" name="version" value="{{ cfg.version }}">
 
-        <div class="field-grid-2" style="margin-bottom:16px;">
-          <label>服务地址
-            <input type="url" name="provider_base_url" value="{{ cfg.provider_base_url }}" required>
-          </label>
-          <label>默认模型
-            <input type="text" name="model" value="{{ cfg.model }}" required>
-          </label>
-        </div>
-
-        <div class="field-grid-2" style="margin-bottom:16px;">
-          <label>访问密钥（API Key）
-            <input type="password" name="api_key" value="" placeholder="{{ '当前：' + cfg.api_key_masked + '，留空不修改' if cfg.api_key_configured else '输入新的访问密钥' }}">
-          </label>
-          <label>网络代理（可选）
-            <input type="url" name="proxy_url" value="{{ cfg.proxy_url }}" placeholder="如 http://127.0.0.1:7890，直连留空">
-          </label>
-        </div>
-
-        <div class="form-grid-3" style="margin-bottom:18px;">
+        <div class="form-grid-3" style="margin-bottom:16px;">
           <label>并发任务数（1–8）
             <input type="number" name="worker_concurrency" value="{{ cfg.worker_concurrency }}" min="1" max="8" required>
           </label>
+          <label>最大尝试次数（1–8，含切换）
+            <input type="number" name="max_attempts" value="{{ cfg.max_attempts }}" min="1" max="8" required>
+          </label>
+          <label>核对后自主修复轮数（0–3）
+            <input type="number" name="auto_refine_rounds" value="{{ cfg.auto_refine_rounds }}" min="0" max="3" required>
+          </label>
+        </div>
+
+        <div class="field-grid-2" style="margin-bottom:18px;">
           <label>超时上限（秒）
             <input type="number" name="timeout_seconds" value="{{ cfg.timeout_seconds }}" min="10" max="1800" required>
           </label>
@@ -220,11 +314,25 @@
         </div>
 
         <div class="agent-save-bar">
-          <span class="meta">保存后立即生效（并发调整不中断运行中任务）；未单独指定模型的 Agent 专家均使用此配置</span>
+          <span class="meta">保存后立即生效（并发调整不中断运行中任务）；核对后自主修复设为 0 则直接交由人工核对</span>
           <button class="btn">保存设置</button>
         </div>
       </form>
     </div>
+    <script>
+      (function () {
+        const btn = document.getElementById("btn-toggle-new-endpoint");
+        const closeBtn = document.getElementById("btn-close-new-endpoint");
+        const drawer = document.getElementById("new-endpoint-drawer");
+        if (!btn || !drawer) return;
+        const setOpen = (open) => {
+          drawer.hidden = !open;
+          btn.setAttribute("aria-expanded", open ? "true" : "false");
+        };
+        btn.addEventListener("click", () => setOpen(drawer.hidden));
+        if (closeBtn) closeBtn.addEventListener("click", () => setOpen(false));
+      })();
+    </script>
 
     {% else %}
     <div class="panel settings-panel">

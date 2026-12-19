@@ -34,8 +34,11 @@
 
 ## 5. 异步多 Worker 动态并发调度
 
-- 后台任务队列（`agent_runs`）基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 实现无锁竞争抢单，每次执行在独立临时沙箱中进行，回写阶段通过 `revision` 乐观版本栅栏防止并发覆盖。
-- `AgentWorker` 采用“单调度循环 + `ThreadPoolExecutor`”模型，默认并发数为 `3`；运维人员可在【系统配置 → 模型服务】动态调整 `worker_concurrency`（范围 `1–8`），无需重启服务即可在下一轮调度周期生效，调小并发时已在途任务会自然执行完成而不被强杀。
+- **异步多 Worker 动态并发调度**：后台任务队列（`agent_runs`）基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 实现无锁竞争抢单，每次执行在独立临时沙箱中进行，回写阶段通过 `revision` 乐观版本栅栏防止并发覆盖。`AgentWorker` 采用“单调度循环 + `ThreadPoolExecutor`”模型，默认并发数为 `3`；运维人员可在【系统配置 → 模型服务】动态调整 `worker_concurrency`（范围 `1–8`），无需重启服务即可在下一轮调度周期生效。
+- **多模型服务 Failover 与核对后自主修复**：
+  - `model_endpoints` 支持配置多个有序模型服务节点，Agent 调用按 `max_attempts`（1–8，默认 `3`）依次尝试：认证/额度/模型不支持等硬故障立即切下一启用节点，超时/429/5xx 等软故障切换或退避重试，并在 `provenance.attempt_trace` 记录完整切换轨迹；
+  - `run_material_pipeline` 在首轮抽取与独立核对后，若检出 `flagged_items`、`missed_candidates` 或准确率/覆盖率未达阈值，自动将核对意见反馈给解析专家执行最多 `auto_refine_rounds` 轮（0–3 可配，默认 `2` 轮）定向补抽与纠偏。
+  - 针对 PDF 原文，只读沙箱同步渲染每页 PNG（`page_images/`）支持图表曲线多模态读数，并提取轻量文献元数据 `source_meta`（`original_title`、`doi`、`year`、`venue`）；内联预览自动消除 PDF `/PageMode /UseOutlines` 避免大纲栏遮挡正文。
 
 ## 6. 研发空间知识检索与海量科学库长期演进路线
 

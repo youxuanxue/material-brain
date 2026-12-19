@@ -309,6 +309,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             abort(404, "该素材未附带原始二进制文件")
         data = bytes(raw)
         is_pdf = str(mat.get("file_name", "")).lower().endswith(".pdf") or data[:5] == b"%PDF-"
+        if is_pdf and request.args.get("raw") != "1":
+            data = parser.neutralize_pdf_outline_pagemode(data)
         ctype = "application/pdf" if is_pdf else "text/plain; charset=utf-8"
         return Response(data, mimetype=ctype, headers={"Content-Disposition": "inline"})
 
@@ -346,6 +348,18 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 raise ValueError("缺少三层结构化草稿，无法执行结构化直编")
             edited = copy.deepcopy(mat["three_layer_draft"])
             edited["abstract_zh"] = form.get("abstract_zh", edited.get("abstract_zh", "")).strip()
+            if any(
+                k in form for k in ("meta_original_title", "meta_doi", "meta_year", "meta_venue")
+            ):
+                prev_meta = edited.get("source_meta") or {}
+                edited["source_meta"] = {
+                    "original_title": form.get(
+                        "meta_original_title", prev_meta.get("original_title", "")
+                    ).strip(),
+                    "doi": form.get("meta_doi", prev_meta.get("doi", "")).strip(),
+                    "year": form.get("meta_year", prev_meta.get("year", "")).strip(),
+                    "venue": form.get("meta_venue", prev_meta.get("venue", "")).strip(),
+                }
             for i, unit in enumerate(edited.get("study_units", [])):
                 unit["question"] = form.get(f"unit_{i}_question", unit.get("question", "")).strip()
                 unit["design"] = form.get(f"unit_{i}_design", unit.get("design", "")).strip()
@@ -789,6 +803,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 timeout_seconds=int(request.form.get("timeout_seconds", "600")),
                 max_budget_usd=float(request.form.get("max_budget_usd", "2.0")),
                 worker_concurrency=int(request.form.get("worker_concurrency", "3")),
+                max_attempts=int(request.form.get("max_attempts", "3")),
+                auto_refine_rounds=int(request.form.get("auto_refine_rounds", "2")),
                 expected_version=int(request.form.get("version", "1")),
                 actor=current_actor(),
             )
@@ -809,7 +825,13 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         saved_msg = ""
         if request.args.get("saved") == "1":
             masked = cfg["api_key_masked"] or "未配置"
-            saved_msg = f"模型服务已保存（当前密钥：{masked}）"
+            saved_msg = f"模型服务已保存（主节点密钥：{masked}）"
+        elif request.args.get("runtime_saved") == "1":
+            saved_msg = "运行与容错策略已保存并立即生效"
+        elif request.args.get("endpoint_saved") == "1":
+            saved_msg = "模型服务节点已保存，故障切换顺序已更新"
+        elif request.args.get("endpoint_deleted") == "1":
+            saved_msg = "已移除该备用模型服务节点"
         elif request.args.get("agent_saved") == "1":
             saved_msg = f"「{profiles[selected_agent]['name']}」已保存，新任务将立即使用新指令"
         elif request.args.get("agent_reset") == "1":
@@ -831,6 +853,51 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             domains=domains,
             saved_msg=saved_msg,
         )
+
+    @app.post("/settings/runtime")
+    def settings_runtime_save():
+        db.save_runtime_globals(
+            conn(),
+            timeout_seconds=int(request.form.get("timeout_seconds", "600")),
+            max_budget_usd=float(request.form.get("max_budget_usd", "2.0")),
+            worker_concurrency=int(request.form.get("worker_concurrency", "3")),
+            max_attempts=int(request.form.get("max_attempts", "3")),
+            auto_refine_rounds=int(request.form.get("auto_refine_rounds", "2")),
+            expected_version=int(request.form.get("version", "1")),
+            actor=current_actor(),
+        )
+        return redirect("/settings?tab=runtime&runtime_saved=1", code=303)
+
+    @app.post("/settings/endpoints")
+    def settings_endpoint_upsert():
+        db.upsert_model_endpoint(
+            conn(),
+            endpoint_id=request.form.get("endpoint_id", ""),
+            name=request.form.get("name", ""),
+            provider_base_url=request.form.get("provider_base_url", ""),
+            api_key=request.form.get("api_key", ""),
+            model=request.form.get("model", ""),
+            proxy_url=request.form.get("proxy_url", ""),
+            enabled=request.form.get("enabled", "1") == "1",
+            actor=current_actor(),
+        )
+        return redirect("/settings?tab=runtime&endpoint_saved=1", code=303)
+
+    @app.post("/settings/endpoints/<endpoint_id>/move")
+    def settings_endpoint_move(endpoint_id: str):
+        direction = request.form.get("direction", "up").strip()
+        db.move_model_endpoint(conn(), endpoint_id, direction)
+        return redirect("/settings?tab=runtime&endpoint_saved=1", code=303)
+
+    @app.post("/settings/endpoints/<endpoint_id>/toggle")
+    def settings_endpoint_toggle(endpoint_id: str):
+        db.toggle_model_endpoint(conn(), endpoint_id, actor=current_actor())
+        return redirect("/settings?tab=runtime&endpoint_saved=1", code=303)
+
+    @app.post("/settings/endpoints/<endpoint_id>/delete")
+    def settings_endpoint_delete(endpoint_id: str):
+        db.delete_model_endpoint(conn(), endpoint_id)
+        return redirect("/settings?tab=runtime&endpoint_deleted=1", code=303)
 
     @app.post("/settings/agents/<agent_key>")
     def settings_agent_save(agent_key: str):
