@@ -163,12 +163,6 @@ def build_library_wide_table(
                         if lid in locators:
                             pages.add(int(locators[lid]["page"]))
 
-                attrs = sample.get("attributes") or {}
-                attr_text = (
-                    "；".join(f"{k}: {v}" for k, v in attrs.items())
-                    if isinstance(attrs, dict) and attrs
-                    else ""
-                )
                 sample_records.append(
                     {
                         "material_id": row["material_id"],
@@ -184,7 +178,6 @@ def build_library_wide_table(
                         "sample_name": str(sample.get("name", sid)),
                         "sample_role": schemas.humanize_role(str(sample.get("role", ""))),
                         "sample_composition": str(sample.get("composition", "")),
-                        "sample_attributes": attr_text,
                         "cells": {k: "；".join(v) for k, v in cells.items()},
                         "pages": "、".join(str(p) for p in sorted(pages)),
                     }
@@ -203,7 +196,6 @@ def build_library_wide_table(
         "样品名称",
         "样品角色",
         "样品配方",
-        "配方属性",
     ]
     headers = fixed_headers + ordered_metrics + ["页码溯源"]
 
@@ -221,7 +213,6 @@ def build_library_wide_table(
             rec["sample_name"],
             rec["sample_role"],
             rec["sample_composition"],
-            rec["sample_attributes"],
         ]
         row_vals.extend(rec["cells"].get(m_name, "") for m_name in ordered_metrics)
         row_vals.append(rec["pages"])

@@ -103,12 +103,12 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "请抽取正交三层架构信息并严格满足 JSON Schema：\n"
             "1. `source_meta`：若为论文或专利，提取 `original_title`（原文标题）、`doi`、`year`（发表年份）、`venue`（期刊或专利局），无则填空串。\n"
             "2. `abstract_zh`：仅客观概括原文的研究对象、方法、核心实测结果与结论，**严禁**将外部 `{focus_hints}` 中的未测目标温区或外部评价标准写入 `abstract_zh`。\n"
-            "3. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition 及可选结构化键值对 attributes；role 用中文如 对照组/实验组/参比组）。\n"
+            "3. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition；role 用中文如 对照组/实验组/参比组）。\n"
             "   - **全对比样品建档**：凡参与表格或曲线图对比的样品（例如 ACS-1 至 ACS-4）均须在对应单元 `samples` 中完整列出，不得因无文字逐点数值而省略；\n"
-            '   - **具体化学名、防颠倒与配方槽位结构化**：严格对照 `{formulation_slots}` 保留原文具体化学名、牌号、粒径、质量比及集流体/基材（例如写清 `MCMB（介相碳微球）/铜箔`、`LiCoO2/铝箔`，禁止笼统简写为“碳负极”；配方比例必须忠实原文严禁颠倒）。建议同时将填料/粘结剂比例、粒径、溶剂比例、固液比、正负极与电解液体系等配方工艺要素写入 `samples[].attributes`（如 `{"Al2O3与PLSS质量比": "1:2", "粒径": "2-4 nm", "浆料溶剂": "水/DMAC=5/95 (v/v)"}`）。\n'
+            "   - **具体化学名、防颠倒与配方要素收口**：严格对照 `{formulation_slots}` 保留原文具体化学名、牌号、粒径、质量比及集流体/基材（例如写清 `MCMB（介相碳微球）/铜箔`、`LiCoO2/铝箔`，禁止笼统简写为“碳负极”；配方比例必须忠实原文严禁颠倒）。填料/粘结剂比例、粒径、溶剂比例、固液比、正负极与电解液体系等配方工艺要素统一用分号清晰写入 `samples[].composition`。\n"
             "4. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id。\n"
             "   - metric 优先对齐 `{standard_metrics}` 中的标准中文名称与常用单位（如 `吸液率`、`离子电导率`、`容量保持率`、`热收缩率`，循环圈数如“200次循环”写入 `conditions` 而非写进 `metric`），conditions 使用自然中文表述，严禁输出英文 snake_case 或 `key=value` 串；\n"
-            "   - **配方与性能解耦**：`measurements` 仅保留可横向对比的物化/电化学实测性能与关键几何尺寸（如基底厚度、隔膜总厚度、涂层厚度、孔隙率、吸液率、离子电导率、热收缩率、放电容量、容量保持率、库仑效率、高倍率相对容量）；**严禁将纯配方配比（如“Al2O3与PLSS质量比”、“浆料溶剂组成与比例”）或测试体系描述（如“电极厚度”、“面容量”）塞入 `measurements`**，这些信息应归入 `samples[].composition` 与 `samples[].attributes`；\n"
+            "   - **配方与性能解耦**：`measurements` 仅保留可横向对比的物化/电化学实测性能与关键几何尺寸（如基底厚度、隔膜总厚度、涂层厚度、孔隙率、吸液率、离子电导率、热收缩率、放电容量、容量保持率、库仑效率、高倍率相对容量）；**严禁将纯配方配比（如“Al2O3与PLSS质量比”、“浆料溶剂组成与比例”）或测试体系描述（如“电极厚度”、“面容量”）塞入 `measurements`**，这些信息应归入 `samples[].composition`；\n"
             "   - **无表必读图（强制多模态读图）**：若存在 `source/page_images/page-*.png`，当核心对比实验（如各对比样品的循环寿命终点放电容量/容量保持率曲线、最高倍率如 2.0C 下的相对容量对比图、多温度点热收缩曲线或柱状图）在正文与表格中未给出全部样品逐点数值时，**必须调用 `Read` 查看对应 `source/page_images/page-*.png`**，从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
             "5. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
             "6. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值或图表所在页。\n"
@@ -184,7 +184,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "你是独立的材料科学审校员（领域：{domain_name}）。领域标准指标：{standard_metrics}；配方要素清单：{formulation_slots}。\n"
             "请对照原素材 `source/fulltext.md`、`source/pages/page-*.md`（若有 `source/page_images/page-*.png` 请结合看图核查）与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
             "1. 评估 precision_rate（0~1）：核查测量数值、单位、条件、样品配方比例（粘结剂/填料比例有无颠倒）、样品归属与判断忠实于原文的比例；检查 `abstract_zh` 是否混入了原文未提及的外部评价或未测温区（若有则写入 flagged_items）。对于 `conditions` 中明确标注 `（图表读数估算` 的测量项，请查看对应 `source/page_images/page-*.png` 核验其量级和曲线趋势是否合理吻合——**允许合理的目测读数误差，严禁仅因正文未印刷具体数字而误判为不忠实**。\n"
-            "2. 评估 recall_rate（0~1）：对照 `{standard_metrics}`、`{formulation_slots}` 与 `source/page_images/page-*.png`，检查是否遗漏了对比图中的样品清单、具体电极/基材牌号、配方要素（应记录在 `samples[].composition` / `attributes`）或关键机理解释；**当核心对比曲线图（如循环对比终点、高倍率相对容量点）在正文无表格但图像坐标清晰可读时，若草稿未读取各样品的图表估算值，须列入 missed_candidates 要求补抽**。\n"
+            "2. 评估 recall_rate（0~1）：对照 `{standard_metrics}`、`{formulation_slots}` 与 `source/page_images/page-*.png`，检查是否遗漏了对比图中的样品清单、具体电极/基材牌号、配方要素（应记录在 `samples[].composition`）或关键机理解释；**当核心对比曲线图（如循环对比终点、高倍率相对容量点）在正文无表格但图像坐标清晰可读时，若草稿未读取各样品的图表估算值，须列入 missed_candidates 要求补抽**。\n"
             "3. 用中文给出简明 summary。"
         ),
     },
@@ -551,6 +551,8 @@ def _invoke_single_endpoint(
         work_dir = root / "workspace"
         work_dir.mkdir(mode=0o755)
         sandbox_setup(work_dir)
+        img_dir = work_dir / "source" / "page_images"
+        page_image_count = len(list(img_dir.glob("*.png"))) if img_dir.is_dir() else 0
         final_prompt = final_prompt_builder(work_dir)
         child_env = build_child_env(
             api_key,
@@ -633,6 +635,7 @@ def _invoke_single_endpoint(
         ) from None
 
     duration_ms = round((time.monotonic() - started) * 1000)
+    envelope["_page_image_count"] = page_image_count
     return envelope, output, final_prompt, execution_id, started_at, duration_ms
 
 
@@ -783,6 +786,8 @@ def invoke_claude_sandbox(
                 },
                 "total_cost_usd": envelope.get("total_cost_usd"),
             }
+            if "_page_image_count" in envelope:
+                provenance["page_image_count"] = envelope["_page_image_count"]
             if model_override:
                 provenance["requested_model_override"] = model_override
                 provenance["model_override_fallback"] = is_model_fallback
@@ -839,6 +844,7 @@ def _material_sandbox_setup(
         "material_type": material["material_type"],
         "title": material.get("title") or "",
         "source_uri": material.get("source_uri") or "",
+        "page_images": sorted(f"source/{k}" for k in page_images),
     }
 
     def _setup(work_dir: Path) -> None:
@@ -915,7 +921,6 @@ def run_material_pipeline(
     opts = run_options or {}
     refine_mode = str(opts.get("refine_mode") or "thorough").strip().lower()
     is_fast = refine_mode == "fast"
-    reference_hints = str(opts.get("reference_hints") or "").strip()
 
     provenances: list[dict] = []
     if progress_cb:
@@ -926,8 +931,6 @@ def run_material_pipeline(
     extra: dict[str, object] = {}
     if instruction and material.get("three_layer_draft"):
         extra["current_draft.json"] = material["three_layer_draft"]
-    if reference_hints:
-        extra["reference_hints.txt"] = reference_hints
 
     std_metrics = (
         domain_info.get("standard_metrics") or ""
@@ -959,12 +962,6 @@ def run_material_pipeline(
             f"- 样品配方必填要素：{form_slots}"
         )
     extract_prompt = base_prompt
-    if reference_hints:
-        extract_prompt += (
-            "\n\n【外部历史表格弱线索（仅供参考对账，严禁盲信）】\n"
-            "沙箱 `source/reference_hints.txt` 列出了历史表格记录的样品与指标摘要，可用于自查是否遗漏样品或关键指标。"
-            "但历史表格**可能存在填料/粘结剂比例颠倒、单位混杂或数值录入错误**，一切数值、比例与归属必须严格以原文为准。"
-        )
     if instruction:
         extract_prompt += (
             "\n\n【人工修订要求】请先读取 `source/current_draft.json`，保留未受影响且正确的结构，严格按以下人工意见进行修订：\n"

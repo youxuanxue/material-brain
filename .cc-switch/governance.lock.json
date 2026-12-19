@@ -1,9 +1,9 @@
 {
-  "version": "2026-12-18-production.3",
-  "digest": "550ee486c83464160c3477e1d1354d9440683dcdab610ca78213eabe3891b987",
+  "version": "2026-12-18-production.6",
+  "digest": "c5375ebdd282c42529f4cd84ba838aaddaf7c016ba3f9d373f6538b6de2fb463",
   "generator_contract": {
-    "name": "cc-switch-platform-generator",
+    "id": "platform-generator",
     "version": "1",
-    "mode": "offline-only"
+    "contract_digest": "b66d675f7a976fd1e88e0f61ac57f7c15e9c8d716ee6bdc5ce5cfc917648fde0"
   }
 }

@@ -391,63 +391,6 @@ def test_validate_three_layer_rejects_invalid_source_meta():
     assert any("未知字段" in e for e in schemas.validate_three_layer(bad_key))
 
 
-def test_validate_three_layer_sample_attributes():
-    doc = {
-        "title": "测试文献",
-        "abstract_zh": "摘要",
-        "study_units": [
-            {
-                "unit_id": "u1",
-                "ordinal": 1,
-                "question": "q",
-                "design": "d",
-                "summary": "s",
-                "limit_text": "",
-                "samples": [
-                    {
-                        "sample_id": "s1",
-                        "name": "ACS-2",
-                        "role": "实验组",
-                        "composition": "Al2O3/PLSS 涂覆 PE",
-                        "attributes": {"Al2O3与PLSS质量比": "1:2", "粒径": "2-4 nm"},
-                    }
-                ],
-            }
-        ],
-        "measurements": [],
-        "findings": [],
-        "locators": [
-            {
-                "locator_id": "l1",
-                "page": 1,
-                "section": "sec",
-                "quote": "quote",
-                "evidence_role": "supports",
-            }
-        ],
-    }
-    assert schemas.validate_three_layer(doc) == []
-
-    bad_doc = {
-        **doc,
-        "study_units": [
-            {
-                **doc["study_units"][0],
-                "samples": [
-                    {
-                        "sample_id": "s1",
-                        "name": "ACS-2",
-                        "role": "实验组",
-                        "composition": "Al2O3/PLSS",
-                        "attributes": {"ratio": 123},
-                    }
-                ],
-            }
-        ],
-    }
-    assert any("attributes" in e for e in schemas.validate_three_layer(bad_doc))
-
-
 def test_export_normalize_numeric_and_render_csv_xlsx():
     from material_brain import export
 

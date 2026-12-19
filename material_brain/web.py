@@ -247,16 +247,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 created_by=current_actor(),
                 status="running",
             )
-            refine_mode = request.form.get("refine_mode", "thorough").strip().lower()
-            if refine_mode not in ("thorough", "fast"):
-                refine_mode = "thorough"
             db.enqueue_run(
-                c,
-                "material_extract",
-                mat["material_id"],
-                mat["revision"],
-                current_actor(),
-                run_options={"refine_mode": refine_mode},
+                c, "material_extract", mat["material_id"], mat["revision"], current_actor()
             )
             return redirect(f"/sources/{mat['material_id']}", code=303)
 

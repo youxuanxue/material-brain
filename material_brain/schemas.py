@@ -89,10 +89,6 @@ THREE_LAYER_SCHEMA: dict = {
                                 "name": {"type": "string", "minLength": 1},
                                 "role": {"type": "string"},
                                 "composition": {"type": "string"},
-                                "attributes": {
-                                    "type": ["object", "null"],
-                                    "additionalProperties": {"type": "string"},
-                                },
                             },
                         },
                     },
@@ -387,15 +383,6 @@ def validate_three_layer(doc: object) -> list[str]:
                 sample_ids.add(sid)
             if not isinstance(sample.get("name"), str) or not sample["name"].strip():
                 errors.append(f"study_units[{idx}].samples[{s_idx}] 缺少 name")
-            attrs = sample.get("attributes")
-            if attrs is not None:
-                if not isinstance(attrs, dict) or any(
-                    not isinstance(k, str) or not k.strip() or not isinstance(v, str)
-                    for k, v in attrs.items()
-                ):
-                    errors.append(
-                        f"study_units[{idx}].samples[{s_idx}].attributes 须为字符串键值对对象"
-                    )
         unit_samples[uid] = sample_ids
         fig = unit.get("figure")
         if fig is not None and (

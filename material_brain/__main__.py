@@ -5,8 +5,6 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
-import xml.etree.ElementTree as ET
-import zipfile
 from pathlib import Path
 
 from . import db, legacy_import, parser, schemas, seed
@@ -34,7 +32,6 @@ def main() -> None:
     batch_cmd.add_argument("--domain", required=True, dest="domain_code")
     batch_cmd.add_argument("--material-type", default="paper", choices=list(schemas.MATERIAL_TYPES))
     batch_cmd.add_argument("--mode", default="fast", choices=["fast", "thorough"])
-    batch_cmd.add_argument("--excel-hints", default="")
     batch_cmd.add_argument("--limit", type=int, default=0)
     batch_cmd.add_argument("--actor", default="researcher")
     serve = commands.add_parser("serve", help="启动 MB Web 服务与后台 Agent Worker")
@@ -95,71 +92,10 @@ def main() -> None:
             worker.stop()
 
 
-def _load_excel_hints(xlsx_path: Path) -> dict[str, str]:
-    """Load per-filename sample/metric hints from an Excel workbook via stdlib zipfile."""
-    if not xlsx_path.is_file():
-        return {}
-    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-    with zipfile.ZipFile(xlsx_path) as zf:
-        strings: list[str] = []
-        if "xl/sharedStrings.xml" in zf.namelist():
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-            strings = [
-                "".join(t.text or "" for t in si.findall(".//m:t", ns))
-                for si in ss_root.findall("m:si", ns)
-            ]
-        sheet_names = sorted(
-            n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
-        )
-        if not sheet_names:
-            return {}
-        sheet = ET.fromstring(zf.read(sheet_names[0]))
-        rows: list[dict[str, str]] = []
-        for row in sheet.findall(".//m:sheetData/m:row", ns):
-            r_dict: dict[str, str] = {}
-            for c in row.findall("m:c", ns):
-                col = "".join(ch for ch in c.attrib["r"] if ch.isalpha())
-                t = c.attrib.get("t")
-                v_el = c.find("m:v", ns)
-                is_el = c.find("m:is", ns)
-                if t == "s" and v_el is not None:
-                    val = strings[int(v_el.text or 0)]
-                elif t == "inlineStr" and is_el is not None:
-                    val = "".join(x.text or "" for x in is_el.findall(".//m:t", ns))
-                elif v_el is not None:
-                    val = v_el.text or ""
-                else:
-                    val = ""
-                r_dict[col] = val.strip()
-            rows.append(r_dict)
-    if len(rows) < 2:
-        return {}
-    headers = rows[0]
-    fname_col = next((k for k, v in headers.items() if "file name" in v.lower()), "A")
-    grouped: dict[str, list[str]] = {}
-    for r in rows[1:]:
-        fname = r.get(fname_col, "").strip()
-        if not fname:
-            continue
-        items = [
-            f"{headers.get(k, k)}={v}"
-            for k, v in r.items()
-            if k != fname_col and v not in ("", "/", "N/A", "NA", "-")
-        ]
-        if items:
-            grouped.setdefault(fname, []).append("; ".join(items[:14]))
-    return {
-        fn: "历史表格线索（可能存在录入错误，仅作漏项参考，一切以原文为准）：\n"
-        + "\n".join(f"- 行 {idx}: {line}" for idx, line in enumerate(lines[:10], start=1))
-        for fn, lines in grouped.items()
-    }
-
-
 def _run_batch_import(args) -> dict[str, int]:
     src_dir = Path(args.source_dir).expanduser()
     if not src_dir.is_dir():
         raise SystemExit(f"目录不存在: {src_dir}")
-    hints_map = _load_excel_hints(Path(args.excel_hints).expanduser()) if args.excel_hints else {}
     pdfs = sorted(p for p in src_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pdf")
     if args.limit and args.limit > 0:
         pdfs = pdfs[: args.limit]
@@ -195,16 +131,13 @@ def _run_batch_import(args) -> dict[str, int]:
                     created_by=args.actor,
                     status="running",
                 )
-                run_opts: dict[str, str] = {"refine_mode": args.mode}
-                if pdf_path.name in hints_map:
-                    run_opts["reference_hints"] = hints_map[pdf_path.name]
                 db.enqueue_run(
                     conn,
                     "material_extract",
                     mat["material_id"],
                     mat["revision"],
                     args.actor,
-                    run_options=run_opts,
+                    run_options={"refine_mode": args.mode},
                 )
                 existing_shas.add(sha)
                 stats["queued"] += 1

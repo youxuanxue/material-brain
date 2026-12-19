@@ -1556,7 +1556,6 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
                             "name": "ACS-2",
                             "role": "treatment",
                             "composition": "Al2O3/PLSS 1:2",
-                            "attributes": {"Al2O3与PLSS质量比": "1:2"},
                         }
                     ],
                 }
@@ -1641,14 +1640,14 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
     assert res_csv.status_code == 200
     csv_body = res_csv.data.decode("utf-8-sig")
     assert "ACS-2" in csv_body
-    assert "Al2O3与PLSS质量比: 1:2" in csv_body
+    assert "Al2O3/PLSS 1:2" in csv_body
     assert "10.1016/j.jpowsour.2009.11.020" in csv_body
 
     res_xlsx = client.get("/library/export?format=xlsx&domain=separator-coating")
     assert res_xlsx.status_code == 200
     assert res_xlsx.data[:2] == b"PK"
 
-    # fast mode skips auto-refine even when audit flags missed_candidates, and injects reference_hints
+    # fast mode skips auto-refine even when audit flags missed_candidates, and metadata.json exposes page_images
     calls: list[str] = []
 
     def _fast_runner(prompt: str, schema: dict, sandbox_setup, s: dict, *, stage: str = "agent"):
@@ -1657,7 +1656,9 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
         wd.mkdir(parents=True, exist_ok=True)
         sandbox_setup(wd)
         if stage == "material_extract":
-            assert (wd / "source" / "reference_hints.txt").exists()
+            meta = json.loads((wd / "source" / "metadata.json").read_text(encoding="utf-8"))
+            assert "page_images" in meta
+            assert meta["page_images"] == []
             return (
                 {
                     "title": "Fast Mode Paper",
@@ -1705,7 +1706,7 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
         updated_mat,
         dom,
         settings,
-        run_options={"refine_mode": "fast", "reference_hints": "样本 ACS-1 提示"},
+        run_options={"refine_mode": "fast"},
         runner=_fast_runner,
     )
     assert calls == ["material_extract", "material_audit"]
