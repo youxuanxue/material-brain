@@ -690,7 +690,7 @@ def invoke_claude_sandbox(
     pending_retry_ep: dict | None = None
     attempt_trace: list[dict] = []
     last_err: AgentExecutionError | None = None
-    ep_idx = 0
+    cursor = 0
 
     for attempt_no in range(1, max_attempts + 1):
         live_candidates = [ep for ep in candidates if ep["endpoint_id"] not in dead_ids]
@@ -700,8 +700,16 @@ def invoke_claude_sandbox(
             ep = pending_retry_ep
             pending_retry_ep = None
         else:
-            ep = live_candidates[ep_idx % len(live_candidates)]
-            ep_idx += 1
+            ep = None
+            for offset in range(len(candidates)):
+                idx = (cursor + offset) % len(candidates)
+                cand = candidates[idx]
+                if cand["endpoint_id"] not in dead_ids:
+                    ep = cand
+                    cursor = (idx + 1) % len(candidates)
+                    break
+            if ep is None:
+                break
 
         use_override = bool(model_override) and (ep["endpoint_id"] not in fallback_model_eps)
         chosen_model = model_override if use_override else ep["model"]

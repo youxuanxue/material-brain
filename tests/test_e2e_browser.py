@@ -173,7 +173,7 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
 
             # 6. Settings: verify masked API key preview, worker_concurrency & mobile 390px no horizontal overflow
             page.goto(f"{live_server}/settings?tab=runtime", wait_until="networkidle")
-            assert "sk-e****ummy" in page.content()
+            assert "sk-d****mmy1" in page.content()
             assert page.input_value('input[name="worker_concurrency"]') == "3"
             assert page.input_value('input[name="max_attempts"]') == "3"
             assert page.input_value('input[name="auto_refine_rounds"]') == "2"

@@ -15,14 +15,23 @@ from . import agent, db
 logger = logging.getLogger(__name__)
 
 
-def _claim_next_run(conn_factory: Callable = db.connect) -> dict | None:
+def _claim_next_run(
+    conn_factory: Callable = db.connect,
+    *,
+    exclude_run_ids: set[str] | tuple[str, ...] | list[str] = (),
+) -> dict | None:
     """Recover stale runs and atomically claim one queued agent_run via SKIP LOCKED."""
     with conn_factory() as conn:
-        db.recover_stale_runs(conn, stale_seconds=2100)
+        cfg = db.load_model_settings(conn, include_secret=False)
+        stale_sec = max(2100, int(cfg["timeout_seconds"]) * int(cfg["max_attempts"]) + 300)
+        db.recover_stale_runs(conn, stale_seconds=stale_sec, exclude_run_ids=exclude_run_ids)
         run = conn.execute(
             """
             UPDATE agent_runs
-               SET state = 'running', started_at = clock_timestamp(), stage_detail = '正在准备执行环境'
+               SET state = 'running',
+                   started_at = clock_timestamp(),
+                   heartbeat_at = clock_timestamp(),
+                   stage_detail = '正在准备执行环境'
              WHERE run_id = (
                 SELECT run_id FROM agent_runs
                  WHERE state = 'queued'
@@ -48,7 +57,8 @@ def _execute_claimed_run(
     def _update_stage(text: str) -> None:
         with conn_factory() as c:
             c.execute(
-                "UPDATE agent_runs SET stage_detail = %s WHERE run_id = %s", (text, run["run_id"])
+                "UPDATE agent_runs SET stage_detail = %s, heartbeat_at = clock_timestamp() WHERE run_id = %s",
+                (text, run["run_id"]),
             )
             c.commit()
 
@@ -108,6 +118,7 @@ def _execute_claimed_run(
                     """
                     UPDATE agent_runs
                        SET state = 'succeeded', stage_detail = '已完成内容提取与核对，等待人工确认',
+                           error_code = '', error_message = '',
                            provenance = %s, completed_at = clock_timestamp()
                      WHERE run_id = %s
                     """,
@@ -152,6 +163,7 @@ def _execute_claimed_run(
                     """
                     UPDATE agent_runs
                        SET state = 'succeeded', stage_detail = '已生成实验方案，等待人工确认锁定',
+                           error_code = '', error_message = '',
                            provenance = %s, completed_at = clock_timestamp()
                      WHERE run_id = %s
                     """,
@@ -221,6 +233,7 @@ def _execute_claimed_run(
                     """
                     UPDATE agent_runs
                        SET state = 'succeeded', stage_detail = '已完成实验结果分析并整理新素材，等待人工确认入库',
+                           error_code = '', error_message = '',
                            provenance = %s, completed_at = clock_timestamp()
                      WHERE run_id = %s
                     """,
@@ -291,6 +304,7 @@ class AgentWorker:
         self._thread: threading.Thread | None = None
         self._executor: ThreadPoolExecutor | None = None
         self._active: set[Future] = set()
+        self._active_run_ids: dict[Future, str] = {}
         self._cached_concurrency = agent.DEFAULT_WORKER_CONCURRENCY
         self._concurrency_checked_at = 0.0
 
@@ -319,6 +333,7 @@ class AgentWorker:
             conn.commit()
         self._stop.clear()
         self._active.clear()
+        self._active_run_ids.clear()
         self._concurrency_checked_at = 0.0
         self._executor = ThreadPoolExecutor(
             max_workers=agent.MAX_WORKER_CONCURRENCY, thread_name_prefix="mb-worker"
@@ -339,6 +354,7 @@ class AgentWorker:
         done = {fut for fut in self._active if fut.done()}
         for fut in done:
             self._active.discard(fut)
+            self._active_run_ids.pop(fut, None)
             try:
                 fut.result()
             except Exception:
@@ -350,13 +366,17 @@ class AgentWorker:
                 self._reap_finished()
                 target = self._desired_concurrency()
                 while not self._stop.is_set() and len(self._active) < target:
-                    run = _claim_next_run(self.conn_factory)
+                    run = _claim_next_run(
+                        self.conn_factory,
+                        exclude_run_ids=set(self._active_run_ids.values()),
+                    )
                     if not run or self._executor is None:
                         break
                     fut = self._executor.submit(
                         _execute_claimed_run, run, self.conn_factory, runner=self.runner
                     )
                     self._active.add(fut)
+                    self._active_run_ids[fut] = run["run_id"]
             except Exception:
                 logger.exception("Worker dispatcher loop error")
             self._stop.wait(min(self.poll_interval, 0.25) if self._active else self.poll_interval)

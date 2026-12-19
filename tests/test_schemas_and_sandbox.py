@@ -341,3 +341,51 @@ def test_neutralize_pdf_outline_pagemode_preserves_byte_length():
     assert len(cleaned) == len(raw)
     assert b"/UseOutlines" not in cleaned
     assert b"/PageMode /UseNone" in cleaned
+
+
+def test_validate_three_layer_rejects_invalid_source_meta():
+    valid_doc = {
+        "title": "测试文献",
+        "abstract_zh": "摘要",
+        "source_meta": {
+            "original_title": "Original",
+            "doi": "10.1000/test",
+            "year": "2024",
+            "venue": "JPS",
+        },
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "q",
+                "design": "d",
+                "summary": "s",
+                "limit_text": "",
+                "samples": [],
+            }
+        ],
+        "measurements": [],
+        "findings": [],
+        "locators": [
+            {
+                "locator_id": "l1",
+                "page": 1,
+                "section": "sec",
+                "quote": "quote",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+    assert schemas.validate_three_layer(valid_doc) == []
+
+    bad_type = {**valid_doc, "source_meta": "not-a-dict"}
+    assert any("source_meta 必须是对象" in e for e in schemas.validate_three_layer(bad_type))
+
+    bad_field = {
+        **valid_doc,
+        "source_meta": {"original_title": "T", "doi": 123, "year": "2024", "venue": "JPS"},
+    }
+    assert any("source_meta.doi" in e for e in schemas.validate_three_layer(bad_field))
+
+    bad_key = {**valid_doc, "source_meta": {"extra": "x"}}
+    assert any("未知字段" in e for e in schemas.validate_three_layer(bad_key))

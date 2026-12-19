@@ -15,11 +15,11 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 2. **研发空间闭环**：输入领域与研究问题/产品目标 → 自动生成唯一 `MB-RD-XXXX` 编号 → Agent 检索同领域已确认素材设计对照方案与 `generated_title` → 人工直编/修订并锁定方案 → 登记实验回流数据/附件 → Agent 评估目标达成度并直接产出新的 `experiment_record` 三层素材 → 独立核验后回到素材库确认入库。
 
 ## 2. 数据模型（PostgreSQL）
-- `domains`：动态研发领域字典（`domain_code`、`name`、`description`、`focus_hints`）。
+- `domains`：动态研发领域字典（`domain_code`、`name`、`description`、`focus_hints`、`standard_metrics`、`formulation_slots`）。
 - `materials`：素材资产与三层草稿（`material_id`、`domain_code`、`material_type`、`origin_kind`、`origin_task_id`、`title`、`parsed_markdown`、`file_bytes`、`three_layer_draft` JSONB、`audit_report` JSONB、`status`、`revision`）。
 - `rd_tasks`：研发任务与方案（`task_id` `MB-RD-XXXX`、`domain_code`、`goal_input`、`title`、`title_customized`、`plan_draft` JSONB、`plan_status`、`feedback_input` JSONB、`iteration_summary` JSONB、`produced_material_id`、`revision`）。
 - `agent_runs`：异步任务队列与版本栅栏（`run_id`、`target_kind`、`target_id`、`expected_revision`、`instruction`、`state`、`stage_detail`、`provenance` JSONB、`error_code`、`error_message`）。
-- `instance_config` / `model_settings` / `model_endpoints` / `agent_profiles` / `accounts`：单例 Fernet 密钥、多节点排序 Failover 模型服务、运行容错策略（`worker_concurrency` `1–8`、`max_attempts` `1–8`、`auto_refine_rounds` `0–3`）与全产品 6 位 Agent 专家热配置。
+- `instance_config` / `model_settings` / `model_endpoints` / `agent_profiles` / `accounts`：单例 Fernet 密钥、多节点排序 Failover 模型服务（支持专家专属模型异构节点自适应降级）、运行容错策略（`worker_concurrency` `1–8`、`max_attempts` `1–8`、`auto_refine_rounds` `0–3`）与全产品 6 位 Agent 专家热配置。
 
 ## 3. 正交三层契约与确定性校验
 所有抽取、自动修复、回流生成与人工直编均必须通过 `material_brain/schemas.py` 的 `validate_three_layer`：
@@ -32,7 +32,7 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 - **乐观版本栅栏（Revision Fencing）**：Worker 抢单时记录 `expected_revision`，提交结果时带 `WHERE revision = expected_revision`；若期间人工已先修改，则拒绝覆盖并将该次后台 run 标记为 `STALE_REVISION` 失败。
 - **僵尸任务自愈（`recover_stale_runs`）**：
   - `AgentWorker.start()` 启动时自动回收上次进程异常退出遗留的全部 `state = 'running'` 任务；
-  - `process_next_run` / `_claim_next_run` 每次抢单前轻量巡检超时超过 `2100s` 的陈旧 `running` 任务；
+  - `process_next_run` / `_claim_next_run` 每次抢单前基于阶段心跳 `heartbeat_at` 巡检超过动态闲置阈值（`max(2100, timeout_seconds * max_attempts + 300)`）且不在当前进程活跃池中的僵死 `running` 任务；
   - 回收时统一置 `agent_runs.state = 'failed'`（`WORKER_RECOVERED`），并同步恢复关联 `materials.status = 'failed'`、`rd_tasks.plan_status = 'failed'`（`rd_feedback` 回退为 `locked`），确保页面永远出现可点击的「重试」入口而不永久卡死。
 - **动态多 Worker 并发与研发空间三级轻量检索**：
   - `AgentWorker` 使用单调度线程 + 线程池（默认 `3` 路并发，可在【模型服务】动态调整 `1–8` 实时生效）；
@@ -42,6 +42,6 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 - **只读沙箱**：`claude -p` 运行于 `0700` 临时目录，输入文件只读 `0444`，启用 `--bare --safe-mode --restricted --permission-mode dontAsk --permission-prompts none --strict-mcp-config`，工具白名单硬性限制为 `("Read", "Grep", "Glob")` 子集。
 - **SSRF 逐跳防护**：公开 URL 抓取禁止内网/保留/回环地址与 URL 凭据，且通过自定义 `_SafeRedirectHandler` 限制最多 5 跳并在每一跳重定向目标上重新执行 DNS 解析与私有 IP 拦截。
 - **离线文档解析防线**：`.docx` / `.xlsx` 基于标准库 `zipfile` + `xml.etree.ElementTree` 解析，限制压缩包条目数与解压总字节上限（防 zip bomb），并在 XML 解析前显式拒绝 `<!DOCTYPE` / `<!ENTITY`（防 XXE / 实体扩展）。
-- **凭证安全与脱敏核对**：API Key 经 Fernet 加密存库，仅注入最小化白名单子进程环境变量；界面与状态栏仅脱敏展示前 4 位与后 4 位（如 `sk-s****t-mb`）供运营核对，永不回显完整明文或写入日志。
+- **凭证安全与脱敏核对**：API Key 经 Fernet 加密存库（不隐性回退读取环境变量密钥），仅注入最小化白名单子进程环境变量；界面与状态栏仅脱敏展示前 4 位与后 4 位（如 `sk-s****t-mb`）供运营核对，永不回显完整明文或写入日志。
 - **素材软删除与恢复**：`materials` 支持 `status = 'deleted'`（记录 `pre_delete_status`、`deleted_by`、`deleted_at`）；常规列表、科学库投影与研发空间同领域知识检索自动排除已删除素材，`running` 状态素材不可直接删除，已删除素材可从「已删除（回收站）」筛选中一键恢复至原状态。
 - **沙箱网络代理隔离**：`build_child_env` 自动剔除 `claude` CLI 不兼容的 `socks*://` 环境代理，并支持在系统配置 `model_settings.proxy_url` 中配置经校验的 `http://` / `https://` 代理。

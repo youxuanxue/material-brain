@@ -149,6 +149,7 @@ def init_schema(conn) -> None:
             error_message text NOT NULL DEFAULT '',
             created_by text NOT NULL,
             started_at timestamptz,
+            heartbeat_at timestamptz,
             completed_at timestamptz
         );
         CREATE INDEX IF NOT EXISTS idx_agent_runs_state ON agent_runs(state, target_kind, target_id);
@@ -177,6 +178,7 @@ def init_schema(conn) -> None:
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS standard_metrics text NOT NULL DEFAULT '';
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS formulation_slots text NOT NULL DEFAULT '';
+        ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
         """
     )
     conn.execute(
@@ -289,17 +291,6 @@ def mask_api_key(secret: str) -> str:
     return "****"
 
 
-def _http_proxy_from_env() -> str:
-    for var in ("MB_PROXY_URL", "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
-        raw = os.environ.get(var, "").strip()
-        if not raw:
-            continue
-        parsed = urlsplit(raw)
-        if parsed.scheme in ("http", "https") and parsed.hostname:
-            return raw
-    return ""
-
-
 def _decrypt_cipher(conn, cipher) -> str:
     if not cipher:
         return ""
@@ -343,38 +334,17 @@ def _validate_endpoint_fields(
 
 def load_model_settings(conn, *, include_secret: bool = False) -> dict:
     row = conn.execute("SELECT * FROM model_settings WHERE singleton = true").fetchone() or {}
-    env_key = (
-        os.environ.get("MB_API_KEY")
-        or os.environ.get("MATERIALSPACE_API_KEY")
-        or os.environ.get("TOKENKEY_API_KEY")
-        or os.environ.get("ANTHROPIC_API_KEY")
-        or ""
-    ).strip()
-    env_url = (
-        os.environ.get("MB_BASE_URL")
-        or os.environ.get("MATERIALSPACE_BASE_URL")
-        or os.environ.get("TOKENKEY_BASE_URL")
-        or os.environ.get("ANTHROPIC_BASE_URL")
-        or ""
-    ).strip()
-    env_model = (os.environ.get("MB_MODEL") or os.environ.get("MATERIALSPACE_MODEL") or "").strip()
-    env_proxy = _http_proxy_from_env()
 
     ep_rows = conn.execute(
         "SELECT * FROM model_endpoints ORDER BY ordinal ASC, endpoint_id ASC"
     ).fetchall()
     endpoints: list[dict] = []
-    for idx, ep in enumerate(ep_rows, start=1):
-        ep_db_key = _decrypt_cipher(conn, ep.get("api_key_ciphertext"))
-        is_primary_slot = idx == 1
-        eff_key = ep_db_key or (env_key if is_primary_slot else "")
-        key_src = "db" if ep_db_key else ("env" if (is_primary_slot and env_key) else "unset")
-        raw_url = (ep.get("provider_base_url") or "").strip()
-        eff_url = raw_url or (env_url if is_primary_slot else "") or DEFAULT_BASE_URL
-        raw_model = (ep.get("model") or "").strip()
-        eff_model = raw_model or (env_model if is_primary_slot else "") or DEFAULT_MODEL
-        raw_proxy = (ep.get("proxy_url") or "").strip()
-        eff_proxy = raw_proxy or (env_proxy if is_primary_slot else "")
+    for ep in ep_rows:
+        eff_key = _decrypt_cipher(conn, ep.get("api_key_ciphertext"))
+        key_src = "db" if eff_key else "unset"
+        eff_url = (ep.get("provider_base_url") or "").strip() or DEFAULT_BASE_URL
+        eff_model = (ep.get("model") or "").strip() or DEFAULT_MODEL
+        eff_proxy = (ep.get("proxy_url") or "").strip()
         item = {
             "endpoint_id": ep["endpoint_id"],
             "ordinal": int(ep["ordinal"]),
@@ -407,18 +377,16 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
         key_masked = primary_ep["api_key_masked"]
         key_source = primary_ep["api_key_source"]
     else:
-        db_key = _decrypt_cipher(conn, row.get("api_key_ciphertext"))
-        effective_key = db_key or env_key
+        effective_key = _decrypt_cipher(conn, row.get("api_key_ciphertext"))
         key_configured = bool(effective_key)
         key_masked = mask_api_key(effective_key)
-        key_source = "db" if db_key else ("env" if env_key else "unset")
-        effective_url = (row.get("provider_base_url") or "").strip() or env_url or DEFAULT_BASE_URL
-        url_source = "db" if row.get("provider_base_url") else ("env" if env_url else "default")
-        effective_model = (row.get("model") or "").strip() or env_model or DEFAULT_MODEL
-        model_source = "db" if row.get("model") else ("env" if env_model else "default")
-        db_proxy = (row.get("proxy_url") or "").strip()
-        effective_proxy = db_proxy or env_proxy
-        proxy_source = "db" if db_proxy else ("env" if env_proxy else "unset")
+        key_source = "db" if effective_key else "unset"
+        effective_url = (row.get("provider_base_url") or "").strip() or DEFAULT_BASE_URL
+        url_source = "db" if row.get("provider_base_url") else "default"
+        effective_model = (row.get("model") or "").strip() or DEFAULT_MODEL
+        model_source = "db" if row.get("model") else "default"
+        effective_proxy = (row.get("proxy_url") or "").strip()
+        proxy_source = "db" if effective_proxy else "unset"
 
     raw_attempts = row.get("max_attempts")
     raw_refine = row.get("auto_refine_rounds")
@@ -715,6 +683,8 @@ def upsert_model_endpoint(
                 (clean_name, url, model_name, proxy, enabled, actor, eid),
             )
     else:
+        if cipher is None:
+            raise ValueError("新增模型服务必须填写访问密钥")
         eid = f"ep-{uuid4().hex[:8]}"
         max_ord = conn.execute(
             "SELECT COALESCE(MAX(ordinal), 0) AS m FROM model_endpoints"
@@ -894,7 +864,7 @@ def save_model_settings(
         raise ValueError("配置版本冲突，请刷新页面后重试")
 
     first_ep = conn.execute(
-        "SELECT endpoint_id FROM model_endpoints ORDER BY ordinal ASC, endpoint_id ASC LIMIT 1"
+        "SELECT endpoint_id FROM model_endpoints ORDER BY enabled DESC, ordinal ASC, endpoint_id ASC LIMIT 1"
     ).fetchone()
     if first_ep:
         if cipher_param is not None:
@@ -1441,38 +1411,77 @@ def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
     ).fetchall()
 
 
-def recover_stale_runs(conn, *, stale_seconds: int | None = None) -> int:
-    """Recover orphaned or timed-out running agent_runs so users can retry cleanly."""
+def recover_stale_runs(
+    conn,
+    *,
+    stale_seconds: int | None = None,
+    exclude_run_ids: tuple[str, ...] | list[str] | set[str] = (),
+) -> int:
+    """Recover orphaned or heartbeat-timed-out running agent_runs so users can retry cleanly."""
     msg = "后台任务中断或超时，已自动回收，请点击重试"
+    excluded = [str(r) for r in exclude_run_ids if str(r).strip()]
     if stale_seconds is None:
-        rows = conn.execute(
-            """
-            UPDATE agent_runs
-               SET state = 'failed',
-                   stage_detail = '任务中断已自动回收',
-                   error_code = 'WORKER_RECOVERED',
-                   error_message = %s,
-                   completed_at = clock_timestamp()
-             WHERE state = 'running'
-            RETURNING run_id, target_kind, target_id, expected_revision
-            """,
-            (msg,),
-        ).fetchall()
+        if excluded:
+            rows = conn.execute(
+                """
+                UPDATE agent_runs
+                   SET state = 'failed',
+                       stage_detail = '任务中断已自动回收',
+                       error_code = 'WORKER_RECOVERED',
+                       error_message = %s,
+                       completed_at = clock_timestamp()
+                 WHERE state = 'running'
+                   AND NOT (run_id = ANY(%s))
+                RETURNING run_id, target_kind, target_id, expected_revision
+                """,
+                (msg, excluded),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                UPDATE agent_runs
+                   SET state = 'failed',
+                       stage_detail = '任务中断已自动回收',
+                       error_code = 'WORKER_RECOVERED',
+                       error_message = %s,
+                       completed_at = clock_timestamp()
+                 WHERE state = 'running'
+                RETURNING run_id, target_kind, target_id, expected_revision
+                """,
+                (msg,),
+            ).fetchall()
     else:
-        rows = conn.execute(
-            """
-            UPDATE agent_runs
-               SET state = 'failed',
-                   stage_detail = '任务超时已自动回收',
-                   error_code = 'WORKER_RECOVERED',
-                   error_message = %s,
-                   completed_at = clock_timestamp()
-             WHERE state = 'running'
-               AND started_at < clock_timestamp() - make_interval(secs => %s)
-            RETURNING run_id, target_kind, target_id, expected_revision
-            """,
-            (msg, int(stale_seconds)),
-        ).fetchall()
+        if excluded:
+            rows = conn.execute(
+                """
+                UPDATE agent_runs
+                   SET state = 'failed',
+                       stage_detail = '任务超时已自动回收',
+                       error_code = 'WORKER_RECOVERED',
+                       error_message = %s,
+                       completed_at = clock_timestamp()
+                 WHERE state = 'running'
+                   AND COALESCE(heartbeat_at, started_at) < clock_timestamp() - make_interval(secs => %s)
+                   AND NOT (run_id = ANY(%s))
+                RETURNING run_id, target_kind, target_id, expected_revision
+                """,
+                (msg, int(stale_seconds), excluded),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                UPDATE agent_runs
+                   SET state = 'failed',
+                       stage_detail = '任务超时已自动回收',
+                       error_code = 'WORKER_RECOVERED',
+                       error_message = %s,
+                       completed_at = clock_timestamp()
+                 WHERE state = 'running'
+                   AND COALESCE(heartbeat_at, started_at) < clock_timestamp() - make_interval(secs => %s)
+                RETURNING run_id, target_kind, target_id, expected_revision
+                """,
+                (msg, int(stale_seconds)),
+            ).fetchall()
 
     for row in rows:
         kind = row["target_kind"]

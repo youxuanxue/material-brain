@@ -74,10 +74,18 @@ def temp_pg(tmp_path: Path, monkeypatch):
         )
         dsn = f"host={sock_dir} dbname=postgres user=postgres"
         monkeypatch.setenv("MATERIALSPACE_DSN", dsn)
-        monkeypatch.setenv("MB_API_KEY", "sk-env-dummy")
         try:
             with db.connect() as conn:
                 db.init_schema(conn)
+                db.upsert_model_endpoint(
+                    conn,
+                    endpoint_id="ep-primary",
+                    name="主模型服务",
+                    provider_base_url="https://api.tokenkey.dev",
+                    api_key="sk-db-dummy1",
+                    model="gpt-6.3-astra",
+                    actor="system",
+                )
                 db.upsert_account(conn, "researcher", "pw-test")
                 seed.seed_demo(conn, actor="researcher")
                 conn.commit()
@@ -1341,3 +1349,185 @@ def test_heterogeneous_model_override_fallback_and_domain_standards(temp_pg, mon
     for st in ("material_extract", "material_audit", "rd_plan"):
         assert "室温离子电导率 (mS/cm)" in captured_prompts[st]
         assert "硫化物牌号、掺杂元素及比例" in captured_prompts[st]
+
+
+def test_review_fixes_no_env_fallback_three_ep_order_and_heartbeat(temp_pg, monkeypatch):
+    # 1. No implicit env fallback for API keys / URLs, and creating a new endpoint without key fails
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env-should-be-ignored")
+    monkeypatch.setenv("MB_API_KEY", "sk-env-should-be-ignored")
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE model_endpoints SET api_key_ciphertext = NULL WHERE endpoint_id = 'ep-primary'"
+        )
+        conn.commit()
+        cfg = db.load_model_settings(conn, include_secret=True)
+        assert cfg["api_key_configured"] is False
+        assert cfg["api_key"] == ""
+        assert cfg["endpoints"][0]["api_key_source"] == "unset"
+        with pytest.raises(ValueError, match="必须填写访问密钥"):
+            db.upsert_model_endpoint(
+                conn,
+                name="无密钥节点",
+                provider_base_url="https://backup.example",
+                api_key="",
+                model="m-2",
+                actor="researcher",
+            )
+        # Restore primary key for remaining assertions
+        db.upsert_model_endpoint(
+            conn,
+            endpoint_id="ep-primary",
+            name="主模型服务",
+            provider_base_url="https://api.tokenkey.dev",
+            api_key="sk-db-dummy1",
+            model="gpt-6.3-astra",
+            actor="researcher",
+        )
+        conn.commit()
+
+    # 2. 3-endpoint Failover strictly visits ep-1 -> ep-2 -> ep-3 (never skips ep-2 when ep-1 fails hard)
+    monkeypatch.setattr(agent.shutil, "which", lambda _name: "/usr/bin/true")
+    visited: list[str] = []
+
+    def _three_ep_single(
+        executable,
+        prompt_builder,
+        schema,
+        sandbox_setup,
+        *,
+        model,
+        endpoint,
+        api_key,
+        proxy_url,
+        timeout,
+        budget,
+        tools,
+        effort,
+        system_prompt,
+    ):
+        visited.append(endpoint)
+        if endpoint == "https://ep1.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "401 unauthorized")
+        if endpoint == "https://ep2.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "403 forbidden")
+        return (
+            {"structured_output": {"ok": True}, "usage": {"input_tokens": 3}},
+            {"ok": True},
+            "prompt",
+            "exec-3",
+            "2026-12-19T00:00:00+00:00",
+            10,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _three_ep_single)
+    out, prov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: None,
+        {
+            "max_attempts": 3,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-1",
+                    "name": "节点1",
+                    "provider_base_url": "https://ep1.example",
+                    "api_key": "sk-1",
+                    "model": "m-1",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-2",
+                    "name": "节点2",
+                    "provider_base_url": "https://ep2.example",
+                    "api_key": "sk-2",
+                    "model": "m-2",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-3",
+                    "name": "节点3",
+                    "provider_base_url": "https://ep3.example",
+                    "api_key": "sk-3",
+                    "model": "m-3",
+                    "enabled": True,
+                },
+            ],
+        },
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"ok": True}
+    assert visited == ["https://ep1.example", "https://ep2.example", "https://ep3.example"]
+    assert prov["endpoint_id"] == "ep-3"
+
+    # 3. recover_stale_runs respects fresh heartbeat_at and exclude_run_ids, while recovering truly stale runs
+    with db.connect() as conn:
+        m_alive = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="心跳保活素材",
+            source_uri="",
+            file_name="alive.md",
+            file_sha256="alive1",
+            file_bytes=b"alive",
+            parsed_markdown="## Page 1\n\nalive",
+            created_by="researcher",
+            status="running",
+        )
+        m_excl = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="活跃池排除素材",
+            source_uri="",
+            file_name="excl.md",
+            file_sha256="excl1",
+            file_bytes=b"excl",
+            parsed_markdown="## Page 1\n\nexcl",
+            created_by="researcher",
+            status="running",
+        )
+        m_dead = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="真超时僵尸素材",
+            source_uri="",
+            file_name="dead.md",
+            file_sha256="dead1",
+            file_bytes=b"dead",
+            parsed_markdown="## Page 1\n\ndead",
+            created_by="researcher",
+            status="running",
+        )
+        r_alive = db.enqueue_run(
+            conn, "material_extract", m_alive["material_id"], m_alive["revision"], "researcher"
+        )
+        r_excl = db.enqueue_run(
+            conn, "material_extract", m_excl["material_id"], m_excl["revision"], "researcher"
+        )
+        r_dead = db.enqueue_run(
+            conn, "material_extract", m_dead["material_id"], m_dead["revision"], "researcher"
+        )
+        conn.execute(
+            "UPDATE agent_runs SET state = 'running', started_at = clock_timestamp() - interval '2 hours', heartbeat_at = clock_timestamp() WHERE run_id = %s",
+            (r_alive,),
+        )
+        conn.execute(
+            "UPDATE agent_runs SET state = 'running', started_at = clock_timestamp() - interval '2 hours', heartbeat_at = clock_timestamp() - interval '2 hours' WHERE run_id IN (%s, %s)",
+            (r_excl, r_dead),
+        )
+        recovered = db.recover_stale_runs(conn, stale_seconds=1800, exclude_run_ids={r_excl})
+        assert recovered == 1
+        states = {
+            r["run_id"]: r["state"]
+            for r in conn.execute(
+                "SELECT run_id, state FROM agent_runs WHERE run_id = ANY(%s)",
+                ([r_alive, r_excl, r_dead],),
+            ).fetchall()
+        }
+        assert states == {r_alive: "running", r_excl: "running", r_dead: "failed"}
+        conn.commit()

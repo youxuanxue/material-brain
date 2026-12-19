@@ -307,6 +307,18 @@ def validate_three_layer(doc: object) -> list[str]:
         errors.append("缺少有效的 title")
     if not isinstance(doc.get("abstract_zh"), str) or not doc["abstract_zh"].strip():
         errors.append("缺少有效的 abstract_zh")
+    source_meta = doc.get("source_meta")
+    if source_meta is not None:
+        if not isinstance(source_meta, dict):
+            errors.append("source_meta 必须是对象或 null")
+        else:
+            allowed_meta = {"original_title", "doi", "year", "venue"}
+            extra_keys = set(source_meta.keys()) - allowed_meta
+            if extra_keys:
+                errors.append(f"source_meta 包含未知字段: {', '.join(sorted(extra_keys))}")
+            for mk, mv in source_meta.items():
+                if mk in allowed_meta and not isinstance(mv, str):
+                    errors.append(f"source_meta.{mk} 必须是字符串")
 
     locators = doc.get("locators")
     if not isinstance(locators, list) or not locators:
