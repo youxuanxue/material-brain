@@ -1,10 +1,22 @@
 {% extends "shell.html" %}
 {% block content %}
+{% if msg == 'deleted' %}
+<div class="alert alert-ok row-actions" style="justify-content:space-between;">
+  <span>素材已删除，不再参与科学库汇总与研发方案参考（可在状态筛选中选择「已删除」找回）。</span>
+  {% if deleted_id %}
+  <form method="post" action="/sources/{{ deleted_id }}/restore" style="margin:0;">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button class="btn btn-secondary btn-sm">撤销删除</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+
 <div class="panel">
   <div class="row-actions" style="justify-content:space-between;">
     <div>
       <h1 style="margin:0;">素材库（<span class="mono">{{ materials|length }}</span> 份）</h1>
-      <p class="meta" style="margin:2px 0 0;">统一承载论文、专利、实验记录、书籍与链接的三层结构化资产。</p>
+      <p class="meta" style="margin:2px 0 0;">集中管理论文、专利、实验记录、书籍与网页资料，自动提取关键实验数据与研究结论。</p>
     </div>
     <button
       type="button"
@@ -29,13 +41,15 @@
       {% endfor %}
     </select>
     <select name="status" style="width:auto;" aria-label="按状态筛选">
-      <option value="">全部状态</option>
+      <option value="">全部有效状态</option>
       <option value="waiting_human" {% if status_filter == 'waiting_human' %}selected{% endif %}>待人工核对</option>
       <option value="confirmed" {% if status_filter == 'confirmed' %}selected{% endif %}>已确认入库</option>
-      <option value="running" {% if status_filter == 'running' %}selected{% endif %}>Agent 运行中</option>
-      <option value="failed" {% if status_filter == 'failed' %}selected{% endif %}>执行失败</option>
+      <option value="running" {% if status_filter == 'running' %}selected{% endif %}>正在处理中</option>
+      <option value="failed" {% if status_filter == 'failed' %}selected{% endif %}>处理失败</option>
+      <option value="deleted" {% if status_filter == 'deleted' %}selected{% endif %}>已删除</option>
     </select>
-    <button class="btn btn-secondary btn-sm">筛选</button>
+    <input type="text" name="q" value="{{ q }}" placeholder="搜索标题、摘要或正文关键词…" style="width:240px;margin-top:0;">
+    <button class="btn btn-sm">筛选</button>
     <a href="/sources" class="meta">重置</a>
   </form>
 </div>
@@ -43,18 +57,18 @@
 <section id="new-source-drawer" class="panel" {% if not open_new %}hidden{% endif %}>
   <div class="row-actions" style="justify-content:space-between;margin-bottom:8px;">
     <div>
-      <h2 style="margin:0;">提交新素材（Agent 抽取 + 独立核验）</h2>
-      <p class="meta" style="margin:2px 0 0;">支持上传文件（PDF/DOCX/XLSX/MD/TXT/HTML）、输入公开链接或粘贴文本，由受限只读沙箱 Agent 抽取正交三层资产并核验准确率与召回率。</p>
+      <h2 style="margin:0;">添加新素材</h2>
+      <p class="meta" style="margin:2px 0 0;">支持上传文档（PDF、Word、Excel、TXT、Markdown 等）、填写网页链接或直接粘贴文本，系统将自动提取实验数据与结论并核对准确性。</p>
     </div>
     <button type="button" id="btn-close-new-source" class="btn btn-secondary btn-sm">收起</button>
   </div>
   <form method="post" action="/sources" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
     <div class="grid-2">
-      <label>领域（<a href="/settings?tab=domains">在系统配置中管理领域 →</a>）
+      <label>材料领域（<a href="/settings?tab=domains">管理材料领域 →</a>）
         <select name="domain_code" required>
           {% for d in domains %}
-          <option value="{{ d.domain_code }}">{{ d.name }}（{{ d.domain_code }}）</option>
+          <option value="{{ d.domain_code }}">{{ d.name }}</option>
           {% endfor %}
         </select>
       </label>
@@ -66,13 +80,13 @@
         </select>
       </label>
     </div>
-    <label>标题（留空则自动识别或由 Agent 提取）<input type="text" name="title" placeholder="例如：高耐热陶瓷涂覆隔膜试验报告"></label>
+    <label>素材标题（选填，留空将从文档自动提取）<input type="text" name="title" placeholder="例如：高耐热陶瓷涂覆隔膜试验报告"></label>
     <div class="grid-2">
       <label>方式 A · 上传文件<input type="file" name="file" accept=".pdf,.docx,.xlsx,.md,.markdown,.txt,.html,.htm,.csv"></label>
       <label>方式 B · 公开链接（URL）<input type="url" name="source_url" placeholder="https://example.com/paper-or-patent.html"></label>
     </div>
     <label>方式 C · 直接粘贴正文<textarea name="raw_text" placeholder="可在此直接粘贴论文摘要、专利权利要求或实验记录…"></textarea></label>
-    <button class="btn">提交并启动 Agent 抽取与核验</button>
+    <button class="btn">提交并开始智能解析</button>
   </form>
 </section>
 
@@ -93,7 +107,7 @@
 
 <div class="card-grid">
   {% for m in materials %}
-  <article class="card">
+  <article class="card {% if m.status == 'deleted' %}card-deleted{% endif %}">
     <div class="row-actions" style="justify-content:space-between;">
       <span class="badge">{{ m.domain_name }} · {{ material_types.get(m.material_type, m.material_type) }}</span>
       <span class="badge badge-{{ m.status }}">{{ status_labels.get(m.status, m.status) }}</span>
@@ -101,17 +115,31 @@
     <h3><a href="/sources/{{ m.material_id }}">{{ m.title }}</a></h3>
     {% if m.audit_report %}
     <div class="meta">
-      准确率 {{ "%.0f"|format((m.audit_report.precision_rate or 0) * 100) }}% ·
-      召回率 {{ "%.0f"|format((m.audit_report.recall_rate or 0) * 100) }}%
+      核对准确率 {{ "%.0f"|format((m.audit_report.precision_rate or 0) * 100) }}% ·
+      内容覆盖率 {{ "%.0f"|format((m.audit_report.recall_rate or 0) * 100) }}%
       {% if m.three_layer_draft %}
-        · {{ m.three_layer_draft.measurements|length }} 实测 / {{ m.three_layer_draft.findings|length }} 结论
+        · {{ m.three_layer_draft.measurements|length }} 条实测 / {{ m.three_layer_draft.findings|length }} 条结论
       {% endif %}
       {% if m.has_file %} · 含原件{% endif %}
     </div>
     {% endif %}
     {% if m.origin_task_id %}
-    <div class="meta">来源：研发回流闭环（<a class="mono" href="/tasks/{{ m.origin_task_id }}">{{ m.origin_task_id }}</a>）</div>
+    <div class="meta">来源：研发任务 <a class="mono" href="/tasks/{{ m.origin_task_id }}">{{ m.origin_task_id }}</a></div>
     {% endif %}
+    <div class="row-actions" style="justify-content:space-between;margin-top:10px;">
+      <span class="meta">{{ m.file_name or '在线 / 文本资料' }}</span>
+      {% if m.status == 'deleted' %}
+      <form method="post" action="/sources/{{ m.material_id }}/restore" style="margin:0;">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <button class="btn btn-secondary btn-sm">恢复素材</button>
+      </form>
+      {% elif m.status != 'running' %}
+      <form method="post" action="/sources/{{ m.material_id }}/delete" style="margin:0;">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <button class="btn btn-secondary btn-sm">删除</button>
+      </form>
+      {% endif %}
+    </div>
   </article>
   {% else %}
   <div class="panel meta">暂无符合条件的素材。</div>

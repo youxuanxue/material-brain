@@ -73,6 +73,51 @@ def _format_table(rows: list[list[str | None]]) -> str:
     return "\n".join([header, sep, *body])
 
 
+def neutralize_pdf_outline_pagemode(raw: bytes) -> bytes:
+    """Replace /PageMode /UseOutlines or /UseThumbs with /UseNone using identical byte length."""
+    if not raw:
+        return raw
+    out = raw
+    for pat in (
+        rb"/PageMode\s*/UseOutlines",
+        rb"/PageMode\s*/UseThumbs",
+        rb"/PageMode\s*/FullScreen",
+    ):
+        out = re.sub(
+            pat,
+            lambda m: (
+                b"/PageMode /UseNone".ljust(len(m.group(0)), b" ")
+                if len(m.group(0)) >= len(b"/PageMode /UseNone")
+                else b"/PageMode/UseNone".ljust(len(m.group(0)), b" ")
+            ),
+            out,
+        )
+    return out
+
+
+def render_pdf_page_images(
+    raw: bytes, *, max_pages: int = 20, scale: float = 1.5
+) -> dict[str, bytes]:
+    """Render PDF pages to PNG bytes for multimodal chart/figure reading inside sandbox."""
+    if not raw:
+        return {}
+    images: dict[str, bytes] = {}
+    try:
+        import pypdfium2 as pdfium
+
+        doc = pdfium.PdfDocument(raw)
+        count = min(len(doc), max_pages)
+        for idx in range(count):
+            bmp = doc[idx].render(scale=scale)
+            pil_img = bmp.to_pil()
+            buf = io.BytesIO()
+            pil_img.save(buf, format="PNG", optimize=True)
+            images[f"page_images/page-{idx + 1:03d}.png"] = buf.getvalue()
+    except Exception:
+        return {}
+    return images
+
+
 def parse_pdf_bytes(raw: bytes) -> list[str]:
     pages: list[str] = []
     try:
@@ -363,6 +408,7 @@ def build_readonly_sandbox(
     fulltext: str,
     pages: list[str] | None = None,
     extra_files: dict[str, object] | None = None,
+    binary_files: dict[str, bytes] | None = None,
 ) -> Path:
     """Populate a read-only source/ directory inside the agent sandbox."""
     source_dir = root / "source"
@@ -390,6 +436,12 @@ def build_readonly_sandbox(
             else json.dumps(content, ensure_ascii=False, indent=2)
         )
         target.write_text(text, encoding="utf-8")
+        os.chmod(target, 0o444)
+
+    for rel, raw_bytes in (binary_files or {}).items():
+        target = source_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw_bytes)
         os.chmod(target, 0o444)
 
     os.chmod(meta_file, 0o444)

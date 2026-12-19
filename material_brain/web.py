@@ -28,26 +28,53 @@ SECTIONS = (
 
 STATUS_LABELS = {
     "draft": "草稿",
-    "running": "Agent 运行中",
-    "waiting_human": "待人工核对/修订",
+    "running": "正在处理中",
+    "waiting_human": "待人工核对",
     "confirmed": "已确认入库",
     "locked": "方案已锁定",
-    "failed": "执行失败",
+    "failed": "处理失败",
+    "deleted": "已删除",
+}
+
+SOURCE_LABELS = {
+    "db": "页面配置",
+    "env": "环境变量",
+    "default": "系统默认",
+    "unset": "未设置",
+}
+
+EFFORT_LABELS = {
+    "": "自动",
+    "low": "快速",
+    "medium": "均衡",
+    "high": "深度",
+}
+
+GOAL_ACHIEVED_LABELS = {
+    "achieved": "已达成目标",
+    "partial": "部分达成",
+    "not_achieved": "未达成目标",
+}
+
+VAR_LABELS = {
+    "{domain_name}": "领域名称",
+    "{domain_description}": "领域简介",
+    "{focus_hints}": "关注重点",
+    "{standard_metrics}": "标准指标词表",
+    "{formulation_slots}": "配方要素清单",
+    "{material_type}": "素材类型",
+    "{closure_errors}": "待修正项清单",
 }
 
 
 def create_app(*, conn_factory=db.connect) -> Flask:
     app = Flask(__name__)
     with conn_factory() as conn:
+        db.init_schema(conn)
+        conn.commit()
         row = conn.execute(
             "SELECT signing_key FROM instance_config WHERE singleton = true"
         ).fetchone()
-        if not row:
-            db.init_schema(conn)
-            conn.commit()
-            row = conn.execute(
-                "SELECT signing_key FROM instance_config WHERE singleton = true"
-            ).fetchone()
         app.secret_key = row["signing_key"]
 
     app.config.update(
@@ -76,6 +103,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             title=title,
             actor=session.get("actor"),
             status_labels=STATUS_LABELS,
+            source_labels=SOURCE_LABELS,
+            effort_labels=EFFORT_LABELS,
+            goal_achieved_labels=GOAL_ACHIEVED_LABELS,
+            var_labels=VAR_LABELS,
             material_types=schemas.MATERIAL_TYPES,
             relation_labels=schemas.RELATION_LABELS,
             assessment_labels=schemas.ASSESSMENT_LABELS,
@@ -224,6 +255,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         domain_filter = request.args.get("domain", "").strip()
         type_filter = request.args.get("type", "").strip()
         status_filter = request.args.get("status", "").strip()
+        q = request.args.get("q", "").strip()
         open_new = request.args.get("new", "").strip() == "1"
         return render_page(
             "sources.html",
@@ -231,12 +263,19 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             title="素材库",
             domains=db.list_domains(c),
             materials=db.list_materials(
-                c, domain_code=domain_filter, material_type=type_filter, status=status_filter
+                c,
+                domain_code=domain_filter,
+                material_type=type_filter,
+                status=status_filter,
+                query=q,
             ),
             domain_filter=domain_filter,
             type_filter=type_filter,
             status_filter=status_filter,
+            q=q,
             open_new=open_new,
+            msg=request.args.get("msg", "").strip(),
+            deleted_id=request.args.get("deleted_id", "").strip(),
         )
 
     @app.get("/sources/<material_id>")
@@ -244,11 +283,6 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         c = conn()
         mat = db.get_material(c, material_id)
         run = db.latest_run(c, "material_extract", material_id)
-        draft_json = (
-            json.dumps(mat["three_layer_draft"], ensure_ascii=False, indent=2)
-            if mat["three_layer_draft"]
-            else ""
-        )
         is_pdf = bool(mat.get("file_bytes")) and (
             str(mat.get("file_name", "")).lower().endswith(".pdf")
             or bytes(mat["file_bytes"])[:5] == b"%PDF-"
@@ -264,9 +298,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             title=mat["title"],
             mat=mat,
             run=run,
-            draft_json=draft_json,
             is_pdf=is_pdf,
             sample_names=sample_names,
+            msg=request.args.get("msg", "").strip(),
         )
 
     @app.get("/sources/<material_id>/file")
@@ -277,6 +311,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             abort(404, "该素材未附带原始二进制文件")
         data = bytes(raw)
         is_pdf = str(mat.get("file_name", "")).lower().endswith(".pdf") or data[:5] == b"%PDF-"
+        if is_pdf and request.args.get("raw") != "1":
+            data = parser.neutralize_pdf_outline_pagemode(data)
         ctype = "application/pdf" if is_pdf else "text/plain; charset=utf-8"
         return Response(data, mimetype=ctype, headers={"Content-Disposition": "inline"})
 
@@ -307,65 +343,62 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         return redirect(f"/sources/{material_id}", code=303)
 
-    @app.post("/sources/<material_id>/edit")
-    def source_edit(material_id: str):
-        c = conn()
-        mat = db.get_material(c, material_id)
-        if mat["status"] not in ("waiting_human", "confirmed"):
-            raise ValueError("请等待 Agent 完成后再人工编辑")
-        edit_mode = request.form.get("edit_mode", "").strip()
+    def _parse_material_edit_form(mat: dict, form) -> tuple[str, dict, dict]:
+        edit_mode = form.get("edit_mode", "").strip()
         if edit_mode == "structured":
             if not isinstance(mat.get("three_layer_draft"), dict):
                 raise ValueError("缺少三层结构化草稿，无法执行结构化直编")
             edited = copy.deepcopy(mat["three_layer_draft"])
-            edited["abstract_zh"] = request.form.get(
-                "abstract_zh", edited.get("abstract_zh", "")
-            ).strip()
+            edited["abstract_zh"] = form.get("abstract_zh", edited.get("abstract_zh", "")).strip()
+            if any(
+                k in form for k in ("meta_original_title", "meta_doi", "meta_year", "meta_venue")
+            ):
+                prev_meta = edited.get("source_meta") or {}
+                edited["source_meta"] = {
+                    "original_title": form.get(
+                        "meta_original_title", prev_meta.get("original_title", "")
+                    ).strip(),
+                    "doi": form.get("meta_doi", prev_meta.get("doi", "")).strip(),
+                    "year": form.get("meta_year", prev_meta.get("year", "")).strip(),
+                    "venue": form.get("meta_venue", prev_meta.get("venue", "")).strip(),
+                }
             for i, unit in enumerate(edited.get("study_units", [])):
-                unit["question"] = request.form.get(
-                    f"unit_{i}_question", unit.get("question", "")
-                ).strip()
-                unit["design"] = request.form.get(
-                    f"unit_{i}_design", unit.get("design", "")
-                ).strip()
-                unit["summary"] = request.form.get(
-                    f"unit_{i}_summary", unit.get("summary", "")
-                ).strip()
-                unit["limit_text"] = request.form.get(
+                unit["question"] = form.get(f"unit_{i}_question", unit.get("question", "")).strip()
+                unit["design"] = form.get(f"unit_{i}_design", unit.get("design", "")).strip()
+                unit["summary"] = form.get(f"unit_{i}_summary", unit.get("summary", "")).strip()
+                unit["limit_text"] = form.get(
                     f"unit_{i}_limit_text", unit.get("limit_text", "")
                 ).strip()
             for i, meas in enumerate(edited.get("measurements", [])):
-                meas["metric"] = request.form.get(
-                    f"meas_{i}_metric", meas.get("metric", "")
-                ).strip()
-                meas["value_text"] = request.form.get(
+                meas["metric"] = form.get(f"meas_{i}_metric", meas.get("metric", "")).strip()
+                meas["value_text"] = form.get(
                     f"meas_{i}_value_text", meas.get("value_text", "")
                 ).strip()
-                meas["unit"] = request.form.get(f"meas_{i}_unit", meas.get("unit", "")).strip()
-                meas["baseline_delta"] = request.form.get(
+                meas["unit"] = form.get(f"meas_{i}_unit", meas.get("unit", "")).strip()
+                meas["baseline_delta"] = form.get(
                     f"meas_{i}_baseline_delta", meas.get("baseline_delta", "")
                 ).strip()
-                meas["conditions"] = request.form.get(
+                meas["conditions"] = form.get(
                     f"meas_{i}_conditions", meas.get("conditions", "")
                 ).strip()
             for i, finding in enumerate(edited.get("findings", [])):
-                finding["relation_to_l1"] = request.form.get(
+                finding["relation_to_l1"] = form.get(
                     f"find_{i}_relation_to_l1", finding.get("relation_to_l1", "supports")
                 ).strip()
-                finding["statement"] = request.form.get(
+                finding["statement"] = form.get(
                     f"find_{i}_statement", finding.get("statement", "")
                 ).strip()
-                finding["conditions"] = request.form.get(
+                finding["conditions"] = form.get(
                     f"find_{i}_conditions", finding.get("conditions", "")
                 ).strip()
-                finding["assessment"] = request.form.get(
+                finding["assessment"] = form.get(
                     f"find_{i}_assessment", finding.get("assessment", "unassessed")
                 ).strip()
-                finding["assessment_rationale"] = request.form.get(
+                finding["assessment_rationale"] = form.get(
                     f"find_{i}_assessment_rationale", finding.get("assessment_rationale", "")
                 ).strip()
             for i, loc in enumerate(edited.get("locators", [])):
-                raw_page = request.form.get(f"loc_{i}_page", str(loc.get("page", 1))).strip()
+                raw_page = form.get(f"loc_{i}_page", str(loc.get("page", 1))).strip()
                 try:
                     page_num = int(raw_page)
                 except ValueError as exc:
@@ -373,20 +406,18 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 if page_num <= 0:
                     raise ValueError("L3 原文定位页码必须为正整数")
                 loc["page"] = page_num
-                loc["section"] = request.form.get(
-                    f"loc_{i}_section", loc.get("section", "")
-                ).strip()
-                loc["quote"] = request.form.get(f"loc_{i}_quote", loc.get("quote", "")).strip()
+                loc["section"] = form.get(f"loc_{i}_section", loc.get("section", "")).strip()
+                loc["quote"] = form.get(f"loc_{i}_quote", loc.get("quote", "")).strip()
         else:
-            raw_json = request.form.get("draft_json", "").strip()
+            raw_json = form.get("draft_json", "").strip()
             try:
                 edited = json.loads(raw_json)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"三层 JSON 格式错误: {exc}") from None
         errors = schemas.validate_three_layer(edited)
         if errors:
-            raise ValueError("三层闭合校验失败：" + "；".join(errors[:5]))
-        new_title = request.form.get("title", "").strip() or edited.get("title") or mat["title"]
+            raise ValueError("内容结构完整性校验未通过：" + "；".join(errors[:5]))
+        new_title = form.get("title", "").strip() or edited.get("title") or mat["title"]
         edited["title"] = new_title
         audit = dict(
             mat.get("audit_report")
@@ -400,6 +431,15 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         audit["schema_valid"] = True
         audit["closure_errors"] = []
+        return new_title, edited, audit
+
+    @app.post("/sources/<material_id>/edit")
+    def source_edit(material_id: str):
+        c = conn()
+        mat = db.get_material(c, material_id)
+        if mat["status"] not in ("waiting_human", "confirmed"):
+            raise ValueError("请等待 Agent 完成后再人工编辑")
+        new_title, edited, audit = _parse_material_edit_form(mat, request.form)
         c.execute(
             """
             UPDATE materials
@@ -417,21 +457,38 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         mat = db.get_material(c, material_id)
         if mat["status"] not in ("waiting_human", "confirmed"):
             raise ValueError("当前状态不允许确认入库")
-        if not mat.get("three_layer_draft"):
-            raise ValueError("缺少三层结构化内容，无法确认入库")
-        errors = schemas.validate_three_layer(mat["three_layer_draft"])
-        if errors:
-            raise ValueError("三层结构校验未通过，请先修订：" + "；".join(errors[:3]))
-        c.execute(
-            """
-            UPDATE materials
-               SET status = 'confirmed', confirmed_by = %s, confirmed_at = clock_timestamp(),
-                   revision = revision + 1, updated_at = clock_timestamp()
-             WHERE material_id = %s
-            """,
-            (current_actor(), material_id),
+        has_inline_edit = (
+            request.form.get("edit_mode", "").strip() == "structured"
+            or "draft_json" in request.form
         )
-        return redirect(f"/sources/{material_id}", code=303)
+        if has_inline_edit:
+            new_title, edited, audit = _parse_material_edit_form(mat, request.form)
+            c.execute(
+                """
+                UPDATE materials
+                   SET title = %s, three_layer_draft = %s, audit_report = %s,
+                       status = 'confirmed', confirmed_by = %s, confirmed_at = clock_timestamp(),
+                       revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE material_id = %s
+                """,
+                (new_title, Jsonb(edited), Jsonb(audit), current_actor(), material_id),
+            )
+        else:
+            if not mat.get("three_layer_draft"):
+                raise ValueError("缺少三层结构化内容，无法确认入库")
+            errors = schemas.validate_three_layer(mat["three_layer_draft"])
+            if errors:
+                raise ValueError("三层结构校验未通过，请先修订：" + "；".join(errors[:3]))
+            c.execute(
+                """
+                UPDATE materials
+                   SET status = 'confirmed', confirmed_by = %s, confirmed_at = clock_timestamp(),
+                       revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE material_id = %s
+                """,
+                (current_actor(), material_id),
+            )
+        return redirect(f"/sources/{material_id}?msg=confirmed", code=303)
 
     @app.post("/sources/<material_id>/retry")
     def source_retry(material_id: str):
@@ -439,6 +496,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         mat = db.get_material(c, material_id)
         if mat["status"] == "running":
             raise ValueError("Agent 正在运行中，请勿重复重试")
+        if mat["status"] == "deleted":
+            raise ValueError("素材已删除，请先恢复后再重试")
         c.execute(
             """
             UPDATE materials
@@ -448,6 +507,16 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             (material_id,),
         )
         db.enqueue_run(c, "material_extract", material_id, mat["revision"] + 1, current_actor())
+        return redirect(f"/sources/{material_id}", code=303)
+
+    @app.post("/sources/<material_id>/delete")
+    def source_delete(material_id: str):
+        db.soft_delete_material(conn(), material_id, actor=current_actor())
+        return redirect(f"/sources?msg=deleted&deleted_id={material_id}", code=303)
+
+    @app.post("/sources/<material_id>/restore")
+    def source_restore(material_id: str):
+        db.restore_material(conn(), material_id, actor=current_actor())
         return redirect(f"/sources/{material_id}", code=303)
 
     @app.get("/library")
@@ -526,18 +595,23 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         if fb_run and task["plan_status"] == "locked" and task.get("produced_material_id"):
             run = fb_run
-        plan_json = (
-            json.dumps(task["plan_draft"], ensure_ascii=False, indent=2)
-            if task["plan_draft"]
-            else ""
-        )
+        cited_titles: dict[str, str] = {}
+        citations = (task.get("plan_draft") or {}).get("evidence_citations") or []
+        cited_ids = [cite["material_id"] for cite in citations if cite.get("material_id")]
+        if cited_ids:
+            rows = c.execute(
+                "SELECT material_id, title FROM materials WHERE material_id = ANY(%s)",
+                (cited_ids,),
+            ).fetchall()
+            cited_titles = {r["material_id"]: r["title"] for r in rows}
         return render_page(
             "task_detail.html",
             area="tasks",
             title=f"{task['task_id']} · {task['title']}",
             task=task,
             run=run,
-            plan_json=plan_json,
+            cited_titles=cited_titles,
+            msg=request.args.get("msg", "").strip(),
         )
 
     @app.post("/tasks/<task_id>/title")
@@ -567,50 +641,37 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         return redirect(f"/tasks/{task_id}", code=303)
 
-    @app.post("/tasks/<task_id>/edit")
-    def task_edit(task_id: str):
-        c = conn()
-        task = db.get_rd_task(c, task_id)
-        if task["plan_status"] != "waiting_human":
-            raise ValueError("仅待人工核对状态允许直接编辑实验方案")
-        edit_mode = request.form.get("edit_mode", "").strip()
+    def _parse_plan_edit_form(task: dict, form) -> tuple[str, dict]:
+        edit_mode = form.get("edit_mode", "").strip()
         if edit_mode == "structured":
             if not isinstance(task.get("plan_draft"), dict):
                 raise ValueError("缺少实验方案草稿，无法执行结构化直编")
             edited = copy.deepcopy(task["plan_draft"])
-            edited["hypothesis"] = request.form.get(
-                "hypothesis", edited.get("hypothesis", "")
-            ).strip()
-            edited["test_protocol"] = request.form.get(
+            edited["hypothesis"] = form.get("hypothesis", edited.get("hypothesis", "")).strip()
+            edited["test_protocol"] = form.get(
                 "test_protocol", edited.get("test_protocol", "")
             ).strip()
-            edited["risk_boundaries"] = request.form.get(
+            edited["risk_boundaries"] = form.get(
                 "risk_boundaries", edited.get("risk_boundaries", "")
             ).strip()
             for i, row in enumerate(edited.get("experimental_matrix", [])):
-                row["sample_name"] = request.form.get(
+                row["sample_name"] = form.get(
                     f"matrix_{i}_sample_name", row.get("sample_name", "")
                 ).strip()
-                row["role"] = request.form.get(f"matrix_{i}_role", row.get("role", "")).strip()
-                row["formulation_or_process"] = request.form.get(
+                row["role"] = form.get(f"matrix_{i}_role", row.get("role", "")).strip()
+                row["formulation_or_process"] = form.get(
                     f"matrix_{i}_formulation_or_process", row.get("formulation_or_process", "")
                 ).strip()
-                row["expected_effect"] = request.form.get(
+                row["expected_effect"] = form.get(
                     f"matrix_{i}_expected_effect", row.get("expected_effect", "")
                 ).strip()
             for i, crit in enumerate(edited.get("success_criteria", [])):
-                crit["metric"] = request.form.get(
-                    f"crit_{i}_metric", crit.get("metric", "")
-                ).strip()
-                crit["target"] = request.form.get(
-                    f"crit_{i}_target", crit.get("target", "")
-                ).strip()
-                crit["unit"] = request.form.get(f"crit_{i}_unit", crit.get("unit", "")).strip()
-                crit["method"] = request.form.get(
-                    f"crit_{i}_method", crit.get("method", "")
-                ).strip()
+                crit["metric"] = form.get(f"crit_{i}_metric", crit.get("metric", "")).strip()
+                crit["target"] = form.get(f"crit_{i}_target", crit.get("target", "")).strip()
+                crit["unit"] = form.get(f"crit_{i}_unit", crit.get("unit", "")).strip()
+                crit["method"] = form.get(f"crit_{i}_method", crit.get("method", "")).strip()
         else:
-            raw_json = request.form.get("plan_json", "").strip()
+            raw_json = form.get("plan_json", "").strip()
             try:
                 edited = json.loads(raw_json)
             except json.JSONDecodeError as exc:
@@ -618,7 +679,16 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         errors = schemas.validate_rd_plan(edited)
         if errors:
             raise ValueError("方案结构校验失败：" + "；".join(errors[:3]))
-        new_title = edited["generated_title"].strip()
+        new_title = edited["generated_title"].strip() or task["title"]
+        return new_title, edited
+
+    @app.post("/tasks/<task_id>/edit")
+    def task_edit(task_id: str):
+        c = conn()
+        task = db.get_rd_task(c, task_id)
+        if task["plan_status"] not in ("waiting_human", "failed"):
+            raise ValueError("仅待人工核对或待修订状态允许直接编辑实验方案")
+        new_title, edited = _parse_plan_edit_form(task, request.form)
         c.execute(
             """
             UPDATE rd_tasks
@@ -627,7 +697,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                    revision = revision + 1, updated_at = clock_timestamp()
              WHERE task_id = %s
             """,
-            (new_title or task["title"], Jsonb(edited), task_id),
+            (new_title, Jsonb(edited), task_id),
         )
         return redirect(f"/tasks/{task_id}", code=303)
 
@@ -635,29 +705,49 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def task_lock(task_id: str):
         c = conn()
         task = db.get_rd_task(c, task_id)
-        if task["plan_status"] != "waiting_human":
-            raise ValueError("仅待人工核对状态允许确认并锁定方案")
-        if not task.get("plan_draft"):
-            raise ValueError("缺少实验方案，无法锁定")
-        c.execute(
-            """
-            UPDATE rd_tasks
-               SET plan_status = 'locked', revision = revision + 1, updated_at = clock_timestamp()
-             WHERE task_id = %s
-            """,
-            (task_id,),
+        if task["plan_status"] not in ("waiting_human", "failed"):
+            raise ValueError("仅待人工核对或待修订状态允许确认并锁定方案")
+        has_inline_edit = (
+            request.form.get("edit_mode", "").strip() == "structured" or "plan_json" in request.form
         )
-        return redirect(f"/tasks/{task_id}", code=303)
+        if has_inline_edit:
+            new_title, edited = _parse_plan_edit_form(task, request.form)
+            c.execute(
+                """
+                UPDATE rd_tasks
+                   SET title = CASE WHEN title_customized THEN title ELSE %s END,
+                       plan_draft = %s, plan_status = 'locked', error_message = '',
+                       revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE task_id = %s
+                """,
+                (new_title, Jsonb(edited), task_id),
+            )
+        else:
+            if not task.get("plan_draft"):
+                raise ValueError("缺少实验方案，无法锁定")
+            errors = schemas.validate_rd_plan(task["plan_draft"])
+            if errors:
+                raise ValueError("方案结构校验失败：" + "；".join(errors[:3]))
+            c.execute(
+                """
+                UPDATE rd_tasks
+                   SET plan_status = 'locked', error_message = '',
+                       revision = revision + 1, updated_at = clock_timestamp()
+                 WHERE task_id = %s
+                """,
+                (task_id,),
+            )
+        return redirect(f"/tasks/{task_id}?msg=locked", code=303)
 
     @app.post("/tasks/<task_id>/feedback")
     def task_feedback(task_id: str):
         c = conn()
         task = db.get_rd_task(c, task_id)
         if task["plan_status"] != "locked":
-            raise ValueError("请先确认并锁定实验方案，再登记回流实测")
+            raise ValueError("请先确认并锁定实验方案，再录入实验结果")
         active_fb = db.latest_run(c, "rd_feedback", task_id)
         if active_fb and active_fb["state"] in ("queued", "running"):
-            raise ValueError("当前回流评估正在运行中，请勿重复提交")
+            raise ValueError("实验结果正在分析中，请勿重复提交")
         notes = request.form.get("notes", "").strip()
         upload = request.files.get("attachment")
         attachment_md = ""
@@ -711,8 +801,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 provider_base_url=request.form.get("provider_base_url", ""),
                 api_key=request.form.get("api_key", ""),
                 model=request.form.get("model", ""),
+                proxy_url=request.form.get("proxy_url", ""),
                 timeout_seconds=int(request.form.get("timeout_seconds", "600")),
                 max_budget_usd=float(request.form.get("max_budget_usd", "2.0")),
+                worker_concurrency=int(request.form.get("worker_concurrency", "3")),
+                max_attempts=int(request.form.get("max_attempts", "3")),
+                auto_refine_rounds=int(request.form.get("auto_refine_rounds", "2")),
                 expected_version=int(request.form.get("version", "1")),
                 actor=current_actor(),
             )
@@ -732,15 +826,20 @@ def create_app(*, conn_factory=db.connect) -> Flask:
 
         saved_msg = ""
         if request.args.get("saved") == "1":
-            saved_msg = "模型与运行时配置已保存并立即生效（API Key 加密存储，永不回显）"
+            masked = cfg["api_key_masked"] or "未配置"
+            saved_msg = f"模型服务已保存（主节点密钥：{masked}）"
+        elif request.args.get("runtime_saved") == "1":
+            saved_msg = "运行与容错策略已保存并立即生效"
+        elif request.args.get("endpoint_saved") == "1":
+            saved_msg = "模型服务节点已保存，故障切换顺序已更新"
+        elif request.args.get("endpoint_deleted") == "1":
+            saved_msg = "已移除该备用模型服务节点"
         elif request.args.get("agent_saved") == "1":
-            saved_msg = (
-                f"「{profiles[selected_agent]['name']}」已保存并热生效，下次任务立即使用新配置"
-            )
+            saved_msg = f"「{profiles[selected_agent]['name']}」已保存，新任务将立即使用新指令"
         elif request.args.get("agent_reset") == "1":
-            saved_msg = f"「{profiles[selected_agent]['name']}」已恢复出厂默认配置"
+            saved_msg = f"「{profiles[selected_agent]['name']}」已恢复默认"
         elif request.args.get("domain_saved") == "1":
-            saved_msg = "研发领域字典已更新"
+            saved_msg = "材料领域已更新"
 
         return render_page(
             "settings.html",
@@ -756,6 +855,51 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             domains=domains,
             saved_msg=saved_msg,
         )
+
+    @app.post("/settings/runtime")
+    def settings_runtime_save():
+        db.save_runtime_globals(
+            conn(),
+            timeout_seconds=int(request.form.get("timeout_seconds", "600")),
+            max_budget_usd=float(request.form.get("max_budget_usd", "2.0")),
+            worker_concurrency=int(request.form.get("worker_concurrency", "3")),
+            max_attempts=int(request.form.get("max_attempts", "3")),
+            auto_refine_rounds=int(request.form.get("auto_refine_rounds", "2")),
+            expected_version=int(request.form.get("version", "1")),
+            actor=current_actor(),
+        )
+        return redirect("/settings?tab=runtime&runtime_saved=1", code=303)
+
+    @app.post("/settings/endpoints")
+    def settings_endpoint_upsert():
+        db.upsert_model_endpoint(
+            conn(),
+            endpoint_id=request.form.get("endpoint_id", ""),
+            name=request.form.get("name", ""),
+            provider_base_url=request.form.get("provider_base_url", ""),
+            api_key=request.form.get("api_key", ""),
+            model=request.form.get("model", ""),
+            proxy_url=request.form.get("proxy_url", ""),
+            enabled=request.form.get("enabled", "1") == "1",
+            actor=current_actor(),
+        )
+        return redirect("/settings?tab=runtime&endpoint_saved=1", code=303)
+
+    @app.post("/settings/endpoints/<endpoint_id>/move")
+    def settings_endpoint_move(endpoint_id: str):
+        direction = request.form.get("direction", "up").strip()
+        db.move_model_endpoint(conn(), endpoint_id, direction)
+        return redirect("/settings?tab=runtime&endpoint_saved=1", code=303)
+
+    @app.post("/settings/endpoints/<endpoint_id>/toggle")
+    def settings_endpoint_toggle(endpoint_id: str):
+        db.toggle_model_endpoint(conn(), endpoint_id, actor=current_actor())
+        return redirect("/settings?tab=runtime&endpoint_saved=1", code=303)
+
+    @app.post("/settings/endpoints/<endpoint_id>/delete")
+    def settings_endpoint_delete(endpoint_id: str):
+        db.delete_model_endpoint(conn(), endpoint_id)
+        return redirect("/settings?tab=runtime&endpoint_deleted=1", code=303)
 
     @app.post("/settings/agents/<agent_key>")
     def settings_agent_save(agent_key: str):
@@ -792,6 +936,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("name", ""),
                 request.form.get("description", ""),
                 request.form.get("focus_hints", ""),
+                request.form.get("standard_metrics", ""),
+                request.form.get("formulation_slots", ""),
             )
         else:
             db.create_domain(
@@ -800,6 +946,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("name", ""),
                 request.form.get("description", ""),
                 request.form.get("focus_hints", ""),
+                request.form.get("standard_metrics", ""),
+                request.form.get("formulation_slots", ""),
             )
         return redirect("/settings?tab=domains&domain_saved=1", code=303)
 

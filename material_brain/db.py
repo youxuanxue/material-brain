@@ -17,12 +17,22 @@ from werkzeug.security import generate_password_hash
 from .agent import (
     ALLOWED_EFFORTS,
     DEFAULT_AGENT_PROFILES,
+    DEFAULT_AUTO_REFINE_ROUNDS,
     DEFAULT_BASE_URL,
+    DEFAULT_MAX_ATTEMPTS,
     DEFAULT_MAX_BUDGET_USD,
     DEFAULT_MODEL,
     DEFAULT_TIMEOUT_SECONDS,
+    DEFAULT_WORKER_CONCURRENCY,
+    MAX_AUTO_REFINE_ROUNDS,
+    MAX_MAX_ATTEMPTS,
+    MAX_WORKER_CONCURRENCY,
+    MIN_AUTO_REFINE_ROUNDS,
+    MIN_MAX_ATTEMPTS,
+    MIN_WORKER_CONCURRENCY,
     validate_agent_tools,
 )
+from .schemas import humanize_conditions, humanize_metric, humanize_role
 
 
 def connect():
@@ -50,7 +60,23 @@ def init_schema(conn) -> None:
             model text,
             timeout_seconds integer,
             max_budget_usd numeric(8,2),
+            worker_concurrency integer NOT NULL DEFAULT 3,
+            max_attempts integer NOT NULL DEFAULT 3,
+            auto_refine_rounds integer NOT NULL DEFAULT 2,
             version integer NOT NULL DEFAULT 1,
+            updated_by text NOT NULL DEFAULT 'system',
+            updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS model_endpoints (
+            endpoint_id text PRIMARY KEY,
+            ordinal integer NOT NULL,
+            name text NOT NULL,
+            provider_base_url text NOT NULL,
+            api_key_ciphertext bytea,
+            model text NOT NULL,
+            proxy_url text NOT NULL DEFAULT '',
+            enabled boolean NOT NULL DEFAULT true,
             updated_by text NOT NULL DEFAULT 'system',
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
@@ -60,6 +86,8 @@ def init_schema(conn) -> None:
             name text NOT NULL,
             description text NOT NULL DEFAULT '',
             focus_hints text NOT NULL DEFAULT '',
+            standard_metrics text NOT NULL DEFAULT '',
+            formulation_slots text NOT NULL DEFAULT '',
             created_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
 
@@ -121,6 +149,7 @@ def init_schema(conn) -> None:
             error_message text NOT NULL DEFAULT '',
             created_by text NOT NULL,
             started_at timestamptz,
+            heartbeat_at timestamptz,
             completed_at timestamptz
         );
         CREATE INDEX IF NOT EXISTS idx_agent_runs_state ON agent_runs(state, target_kind, target_id);
@@ -139,6 +168,17 @@ def init_schema(conn) -> None:
             updated_by text NOT NULL DEFAULT 'system',
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
+
+        ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS proxy_url text NOT NULL DEFAULT '';
+        ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS worker_concurrency integer NOT NULL DEFAULT 3;
+        ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 3;
+        ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS auto_refine_rounds integer NOT NULL DEFAULT 2;
+        ALTER TABLE materials ADD COLUMN IF NOT EXISTS pre_delete_status text;
+        ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_by text;
+        ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+        ALTER TABLE domains ADD COLUMN IF NOT EXISTS standard_metrics text NOT NULL DEFAULT '';
+        ALTER TABLE domains ADD COLUMN IF NOT EXISTS formulation_slots text NOT NULL DEFAULT '';
+        ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
         """
     )
     conn.execute(
@@ -152,6 +192,26 @@ def init_schema(conn) -> None:
     conn.execute(
         "INSERT INTO model_settings (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING"
     )
+    ep_count = conn.execute("SELECT count(*) AS n FROM model_endpoints").fetchone()["n"]
+    if ep_count == 0:
+        ms = conn.execute("SELECT * FROM model_settings WHERE singleton = true").fetchone() or {}
+        conn.execute(
+            """
+            INSERT INTO model_endpoints (
+                endpoint_id, ordinal, name, provider_base_url, api_key_ciphertext,
+                model, proxy_url, enabled, updated_by
+            )
+            VALUES ('ep-primary', 1, '主模型服务', %s, %s, %s, %s, true, %s)
+            ON CONFLICT (endpoint_id) DO NOTHING
+            """,
+            (
+                (ms.get("provider_base_url") or "").strip() or DEFAULT_BASE_URL,
+                ms.get("api_key_ciphertext"),
+                (ms.get("model") or "").strip() or DEFAULT_MODEL,
+                (ms.get("proxy_url") or "").strip(),
+                ms.get("updated_by") or "system",
+            ),
+        )
 
     defaults = [
         (
@@ -159,22 +219,28 @@ def init_schema(conn) -> None:
             "隔膜涂层",
             "锂电池隔膜陶瓷/聚合物耐热涂层体系",
             "关注热收缩率（130–180°C）、离子电导率、涂覆配方、粘结剂与表面形貌",
+            "基底厚度 (μm)、隔膜总厚度 (μm)、涂层厚度 (μm，若原文仅给基底与总厚度可注明差值推算)、孔隙率 (%)、平均孔径 (nm 或 μm)、透气度/Gurley值 (s/100 mL)、接触角 (°)、电解液吸液率 (%)、浸润后离子电导率 (S cm^-1 或 mS cm^-1)、热收缩率 (%)、拉伸强度 (MPa)、穿刺强度 (N 或 gf)、初始放电容量 (mAh g^-1)、200次循环容量保持率 (%)、库仑效率 (%)、高倍率相对容量 (%)",
+            "基底材质与牌号/厚度/孔隙率；改性方式（双面涂覆/单面涂覆/复合）；功能填料化学名、粒径与质量比/含量；粘结剂化学名与质量比/含量（严禁颠倒填料与粘结剂比例）；浆料溶剂组成与比例；电池测试须写明正极活性物质与集流体（如 LiCoO2/铝箔）、负极具体活性材料与集流体（如 MCMB 介相碳微球/铜箔、石墨/铜箔、金属锂，勿笼统写碳负极）、电解液组分浓度及电极厚度/面容量",
         ),
         (
             "medical-rubber",
             "医药橡胶",
             "药用卤化丁基/硅橡胶/EPDM瓶塞与密封件体系",
             "关注穿刺落屑发生率、平均颗粒宽度、压缩永久变形、溶胀与硫化工艺",
+            "穿刺落屑发生率 (%)、落屑颗粒数 (个)、平均颗粒宽度/粒径 (μm)、穿刺力 (N)、邵氏A硬度 (Shore A)、拉伸强度 (MPa)、拉断伸长率 (%)、压缩永久变形 (%)、溶胀度/质量变化率 (%)、交联密度 (mol cm^-3)、储能模量 (MPa)、硫化温度 (°C)、正硫化时间 t90 (min)",
+            "基体橡胶牌号与卤素含量/门尼粘度（如 BIIR/CIIR/EPDM/硅橡胶）；补强填料种类、改性方式与份数（phr）；硫化体系（硫化剂、促进剂、活性剂种类与 phr）；增塑剂/操作油与防老剂份数；表面硅化或覆膜工艺；混炼与硫化温度/时间；穿刺针规（G）、穿刺角度、穿刺次数与药液介质",
         ),
     ]
-    for code, name, desc, hints in defaults:
+    for code, name, desc, hints, std_metrics, form_slots in defaults:
         conn.execute(
             """
-            INSERT INTO domains (domain_code, name, description, focus_hints)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT (domain_code) DO NOTHING
+            INSERT INTO domains (domain_code, name, description, focus_hints, standard_metrics, formulation_slots)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (domain_code) DO UPDATE
+               SET standard_metrics = CASE WHEN domains.standard_metrics = '' THEN EXCLUDED.standard_metrics ELSE domains.standard_metrics END,
+                   formulation_slots = CASE WHEN domains.formulation_slots = '' THEN EXCLUDED.formulation_slots ELSE domains.formulation_slots END
             """,
-            (code, name, desc, hints),
+            (code, name, desc, hints, std_metrics, form_slots),
         )
 
     for key, meta in DEFAULT_AGENT_PROFILES.items():
@@ -184,7 +250,9 @@ def init_schema(conn) -> None:
                 agent_key, system_prompt, prompt_template, allowed_tools, effort
             )
             VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT (agent_key) DO NOTHING
+            ON CONFLICT (agent_key) DO UPDATE
+               SET prompt_template = EXCLUDED.prompt_template
+             WHERE agent_profiles.is_customized = false
             """,
             (
                 key,
@@ -211,48 +279,152 @@ def _fernet(conn) -> Fernet:
     return Fernet(row["fernet_key"].encode("ascii"))
 
 
+def mask_api_key(secret: str) -> str:
+    """Return a redacted preview keeping only the leading/trailing 4 characters."""
+    s = (secret or "").strip()
+    if not s:
+        return ""
+    if len(s) > 8:
+        return f"{s[:4]}****{s[-4:]}"
+    if len(s) > 4:
+        return f"{s[:2]}****{s[-2:]}"
+    return "****"
+
+
+def _decrypt_cipher(conn, cipher) -> str:
+    if not cipher:
+        return ""
+    try:
+        return _fernet(conn).decrypt(bytes(cipher)).decode("utf-8").strip()
+    except (InvalidToken, ValueError, UnicodeDecodeError):
+        return ""
+
+
+def _validate_endpoint_fields(
+    *, provider_base_url: str, model: str, proxy_url: str = ""
+) -> tuple[str, str, str]:
+    url = provider_base_url.strip().rstrip("/")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("服务地址必须是合法的 HTTPS URL（不含查询参数或凭据）")
+    proxy = proxy_url.strip()
+    if proxy:
+        p_parsed = urlsplit(proxy)
+        if (
+            p_parsed.scheme not in ("http", "https")
+            or not p_parsed.hostname
+            or p_parsed.username
+            or p_parsed.password
+            or p_parsed.query
+            or p_parsed.fragment
+        ):
+            raise ValueError("网络代理必须是合法的 http:// 或 https:// URL")
+    model_name = model.strip()
+    if not model_name or model_name.startswith("-"):
+        raise ValueError("模型名称必填且不能以 '-' 开头")
+    return url, model_name, proxy
+
+
 def load_model_settings(conn, *, include_secret: bool = False) -> dict:
     row = conn.execute("SELECT * FROM model_settings WHERE singleton = true").fetchone() or {}
-    env_key = (
-        os.environ.get("MB_API_KEY")
-        or os.environ.get("MATERIALSPACE_API_KEY")
-        or os.environ.get("TOKENKEY_API_KEY")
-        or os.environ.get("ANTHROPIC_API_KEY")
-        or ""
-    ).strip()
-    env_url = (
-        os.environ.get("MB_BASE_URL")
-        or os.environ.get("MATERIALSPACE_BASE_URL")
-        or os.environ.get("TOKENKEY_BASE_URL")
-        or os.environ.get("ANTHROPIC_BASE_URL")
-        or ""
-    ).strip()
-    env_model = (os.environ.get("MB_MODEL") or os.environ.get("MATERIALSPACE_MODEL") or "").strip()
 
-    db_cipher = row.get("api_key_ciphertext")
-    db_key = ""
-    if db_cipher:
-        try:
-            db_key = _fernet(conn).decrypt(bytes(db_cipher)).decode("utf-8").strip()
-        except (InvalidToken, ValueError, UnicodeDecodeError):
-            db_key = ""
+    ep_rows = conn.execute(
+        "SELECT * FROM model_endpoints ORDER BY ordinal ASC, endpoint_id ASC"
+    ).fetchall()
+    endpoints: list[dict] = []
+    for ep in ep_rows:
+        eff_key = _decrypt_cipher(conn, ep.get("api_key_ciphertext"))
+        key_src = "db" if eff_key else "unset"
+        eff_url = (ep.get("provider_base_url") or "").strip() or DEFAULT_BASE_URL
+        eff_model = (ep.get("model") or "").strip() or DEFAULT_MODEL
+        eff_proxy = (ep.get("proxy_url") or "").strip()
+        item = {
+            "endpoint_id": ep["endpoint_id"],
+            "ordinal": int(ep["ordinal"]),
+            "name": ep["name"],
+            "provider_base_url": eff_url,
+            "model": eff_model,
+            "proxy_url": eff_proxy,
+            "enabled": bool(ep["enabled"]),
+            "api_key_configured": bool(eff_key),
+            "api_key_masked": mask_api_key(eff_key),
+            "api_key_source": key_src,
+            "updated_by": ep.get("updated_by") or "system",
+        }
+        if include_secret:
+            item["api_key"] = eff_key
+        endpoints.append(item)
 
-    effective_key = db_key or env_key
-    key_source = "db" if db_key else ("env" if env_key else "unset")
-    effective_url = (row.get("provider_base_url") or "").strip() or env_url or DEFAULT_BASE_URL
-    url_source = "db" if row.get("provider_base_url") else ("env" if env_url else "default")
-    effective_model = (row.get("model") or "").strip() or env_model or DEFAULT_MODEL
-    model_source = "db" if row.get("model") else ("env" if env_model else "default")
+    primary_ep = next((e for e in endpoints if e["enabled"]), None) or (
+        endpoints[0] if endpoints else None
+    )
+    if primary_ep:
+        effective_url = primary_ep["provider_base_url"]
+        url_source = "db"
+        effective_model = primary_ep["model"]
+        model_source = "db"
+        effective_proxy = primary_ep["proxy_url"]
+        proxy_source = "db" if effective_proxy else "unset"
+        effective_key = primary_ep.get("api_key", "") if include_secret else ""
+        key_configured = primary_ep["api_key_configured"]
+        key_masked = primary_ep["api_key_masked"]
+        key_source = primary_ep["api_key_source"]
+    else:
+        effective_key = _decrypt_cipher(conn, row.get("api_key_ciphertext"))
+        key_configured = bool(effective_key)
+        key_masked = mask_api_key(effective_key)
+        key_source = "db" if effective_key else "unset"
+        effective_url = (row.get("provider_base_url") or "").strip() or DEFAULT_BASE_URL
+        url_source = "db" if row.get("provider_base_url") else "default"
+        effective_model = (row.get("model") or "").strip() or DEFAULT_MODEL
+        model_source = "db" if row.get("model") else "default"
+        effective_proxy = (row.get("proxy_url") or "").strip()
+        proxy_source = "db" if effective_proxy else "unset"
 
+    raw_attempts = row.get("max_attempts")
+    raw_refine = row.get("auto_refine_rounds")
     result = {
         "provider_base_url": effective_url,
         "provider_base_url_source": url_source,
-        "api_key_configured": bool(effective_key),
+        "api_key_configured": key_configured,
+        "api_key_masked": key_masked,
         "api_key_source": key_source,
         "model": effective_model,
         "model_source": model_source,
+        "proxy_url": effective_proxy,
+        "proxy_url_source": proxy_source,
         "timeout_seconds": int(row.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS),
         "max_budget_usd": float(row.get("max_budget_usd") or DEFAULT_MAX_BUDGET_USD),
+        "worker_concurrency": max(
+            MIN_WORKER_CONCURRENCY,
+            min(
+                MAX_WORKER_CONCURRENCY,
+                int(row.get("worker_concurrency") or DEFAULT_WORKER_CONCURRENCY),
+            ),
+        ),
+        "max_attempts": max(
+            MIN_MAX_ATTEMPTS,
+            min(
+                MAX_MAX_ATTEMPTS,
+                int(DEFAULT_MAX_ATTEMPTS if raw_attempts is None else raw_attempts),
+            ),
+        ),
+        "auto_refine_rounds": max(
+            MIN_AUTO_REFINE_ROUNDS,
+            min(
+                MAX_AUTO_REFINE_ROUNDS,
+                int(DEFAULT_AUTO_REFINE_ROUNDS if raw_refine is None else raw_refine),
+            ),
+        ),
+        "endpoints": endpoints,
+        "enabled_endpoint_count": sum(1 for e in endpoints if e["enabled"]),
         "version": int(row.get("version") or 1),
         "updated_by": row.get("updated_by") or "system",
         "updated_at": row.get("updated_at"),
@@ -272,9 +444,11 @@ def load_agent_profiles(conn) -> dict[str, dict]:
             "agent_key": key,
             "name": meta["name"],
             "group": meta["group"],
+            "short_desc": meta["short_desc"],
             "description": meta["description"],
             "variables": meta["variables"],
             "schema_name": meta["schema_name"],
+            "schema_label": meta["schema_label"],
             "schema_preview": meta["schema_preview"],
             "system_prompt": row.get("system_prompt", meta["default_system_prompt"]),
             "prompt_template": row.get("prompt_template", meta["default_prompt_template"]),
@@ -390,35 +564,236 @@ def reset_agent_profile(conn, agent_key: str, *, actor: str) -> dict:
     return load_agent_profiles(conn)[agent_key]
 
 
+def save_runtime_globals(
+    conn,
+    *,
+    timeout_seconds: int,
+    max_budget_usd: float,
+    worker_concurrency: int = DEFAULT_WORKER_CONCURRENCY,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    auto_refine_rounds: int = DEFAULT_AUTO_REFINE_ROUNDS,
+    expected_version: int,
+    actor: str,
+) -> dict:
+    if not 10 <= timeout_seconds <= 1800:
+        raise ValueError("超时时间须在 10 到 1800 秒之间")
+    if not 0.05 <= max_budget_usd <= 20:
+        raise ValueError("单次预算须在 0.05 到 20 USD 之间")
+    if not MIN_WORKER_CONCURRENCY <= int(worker_concurrency) <= MAX_WORKER_CONCURRENCY:
+        raise ValueError(
+            f"并发任务数须在 {MIN_WORKER_CONCURRENCY} 到 {MAX_WORKER_CONCURRENCY} 之间"
+        )
+    if not MIN_MAX_ATTEMPTS <= int(max_attempts) <= MAX_MAX_ATTEMPTS:
+        raise ValueError(f"最大尝试次数须在 {MIN_MAX_ATTEMPTS} 到 {MAX_MAX_ATTEMPTS} 之间")
+    if not MIN_AUTO_REFINE_ROUNDS <= int(auto_refine_rounds) <= MAX_AUTO_REFINE_ROUNDS:
+        raise ValueError(
+            f"自动修复轮数须在 {MIN_AUTO_REFINE_ROUNDS} 到 {MAX_AUTO_REFINE_ROUNDS} 之间"
+        )
+    cur = conn.execute(
+        """
+        UPDATE model_settings
+           SET timeout_seconds = %s,
+               max_budget_usd = %s,
+               worker_concurrency = %s,
+               max_attempts = %s,
+               auto_refine_rounds = %s,
+               version = version + 1,
+               updated_by = %s,
+               updated_at = clock_timestamp()
+         WHERE singleton = true AND version = %s
+        """,
+        (
+            timeout_seconds,
+            max_budget_usd,
+            int(worker_concurrency),
+            int(max_attempts),
+            int(auto_refine_rounds),
+            actor,
+            expected_version,
+        ),
+    )
+    if cur.rowcount != 1:
+        raise ValueError("配置版本冲突，请刷新页面后重试")
+    return load_model_settings(conn, include_secret=False)
+
+
+def _normalize_endpoint_ordinals(conn) -> None:
+    rows = conn.execute(
+        "SELECT endpoint_id FROM model_endpoints ORDER BY ordinal ASC, endpoint_id ASC"
+    ).fetchall()
+    for idx, r in enumerate(rows, start=1):
+        conn.execute(
+            "UPDATE model_endpoints SET ordinal = %s WHERE endpoint_id = %s",
+            (idx, r["endpoint_id"]),
+        )
+
+
+def upsert_model_endpoint(
+    conn,
+    *,
+    endpoint_id: str = "",
+    name: str,
+    provider_base_url: str,
+    api_key: str = "",
+    model: str,
+    proxy_url: str = "",
+    enabled: bool = True,
+    actor: str,
+) -> dict:
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("服务名称必填")
+    url, model_name, proxy = _validate_endpoint_fields(
+        provider_base_url=provider_base_url, model=model, proxy_url=proxy_url
+    )
+    cipher = _fernet(conn).encrypt(api_key.strip().encode("utf-8")) if api_key.strip() else None
+    eid = endpoint_id.strip()
+    if eid:
+        existing = conn.execute(
+            "SELECT endpoint_id FROM model_endpoints WHERE endpoint_id = %s", (eid,)
+        ).fetchone()
+        if not existing:
+            raise LookupError(f"未找到模型服务节点: {eid}")
+        if not enabled:
+            other_enabled = conn.execute(
+                "SELECT count(*) AS n FROM model_endpoints WHERE enabled = true AND endpoint_id <> %s",
+                (eid,),
+            ).fetchone()["n"]
+            if other_enabled == 0:
+                raise ValueError("至少需要保留 1 个启用的模型服务节点")
+        if cipher is not None:
+            conn.execute(
+                """
+                UPDATE model_endpoints
+                   SET name = %s, provider_base_url = %s, api_key_ciphertext = %s,
+                       model = %s, proxy_url = %s, enabled = %s, updated_by = %s,
+                       updated_at = clock_timestamp()
+                 WHERE endpoint_id = %s
+                """,
+                (clean_name, url, cipher, model_name, proxy, enabled, actor, eid),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE model_endpoints
+                   SET name = %s, provider_base_url = %s, model = %s, proxy_url = %s,
+                       enabled = %s, updated_by = %s, updated_at = clock_timestamp()
+                 WHERE endpoint_id = %s
+                """,
+                (clean_name, url, model_name, proxy, enabled, actor, eid),
+            )
+    else:
+        if cipher is None:
+            raise ValueError("新增模型服务必须填写访问密钥")
+        eid = f"ep-{uuid4().hex[:8]}"
+        max_ord = conn.execute(
+            "SELECT COALESCE(MAX(ordinal), 0) AS m FROM model_endpoints"
+        ).fetchone()["m"]
+        conn.execute(
+            """
+            INSERT INTO model_endpoints (
+                endpoint_id, ordinal, name, provider_base_url, api_key_ciphertext,
+                model, proxy_url, enabled, updated_by
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (eid, int(max_ord) + 1, clean_name, url, cipher, model_name, proxy, enabled, actor),
+        )
+    return load_model_settings(conn, include_secret=False)
+
+
+def move_model_endpoint(conn, endpoint_id: str, direction: str) -> dict:
+    rows = conn.execute(
+        "SELECT endpoint_id FROM model_endpoints ORDER BY ordinal ASC, endpoint_id ASC"
+    ).fetchall()
+    ids = [r["endpoint_id"] for r in rows]
+    if endpoint_id not in ids:
+        raise LookupError(f"未找到模型服务节点: {endpoint_id}")
+    idx = ids.index(endpoint_id)
+    if direction == "up" and idx > 0:
+        ids[idx - 1], ids[idx] = ids[idx], ids[idx - 1]
+    elif direction == "down" and idx < len(ids) - 1:
+        ids[idx + 1], ids[idx] = ids[idx], ids[idx + 1]
+    for new_ord, eid in enumerate(ids, start=1):
+        conn.execute(
+            "UPDATE model_endpoints SET ordinal = %s WHERE endpoint_id = %s", (new_ord, eid)
+        )
+    return load_model_settings(conn, include_secret=False)
+
+
+def toggle_model_endpoint(conn, endpoint_id: str, *, actor: str) -> dict:
+    row = conn.execute(
+        "SELECT endpoint_id, enabled FROM model_endpoints WHERE endpoint_id = %s", (endpoint_id,)
+    ).fetchone()
+    if not row:
+        raise LookupError(f"未找到模型服务节点: {endpoint_id}")
+    new_state = not bool(row["enabled"])
+    if not new_state:
+        other_enabled = conn.execute(
+            "SELECT count(*) AS n FROM model_endpoints WHERE enabled = true AND endpoint_id <> %s",
+            (endpoint_id,),
+        ).fetchone()["n"]
+        if other_enabled == 0:
+            raise ValueError("至少需要保留 1 个启用的模型服务节点")
+    conn.execute(
+        """
+        UPDATE model_endpoints
+           SET enabled = %s, updated_by = %s, updated_at = clock_timestamp()
+         WHERE endpoint_id = %s
+        """,
+        (new_state, actor, endpoint_id),
+    )
+    return load_model_settings(conn, include_secret=False)
+
+
+def delete_model_endpoint(conn, endpoint_id: str) -> dict:
+    rows = conn.execute(
+        "SELECT endpoint_id, enabled FROM model_endpoints ORDER BY ordinal ASC"
+    ).fetchall()
+    if not any(r["endpoint_id"] == endpoint_id for r in rows):
+        raise LookupError(f"未找到模型服务节点: {endpoint_id}")
+    if len(rows) <= 1:
+        raise ValueError("至少需要保留 1 个模型服务节点")
+    target = next(r for r in rows if r["endpoint_id"] == endpoint_id)
+    if target["enabled"] and sum(1 for r in rows if r["enabled"]) <= 1:
+        raise ValueError("至少需要保留 1 个启用的模型服务节点")
+    conn.execute("DELETE FROM model_endpoints WHERE endpoint_id = %s", (endpoint_id,))
+    _normalize_endpoint_ordinals(conn)
+    return load_model_settings(conn, include_secret=False)
+
+
 def save_model_settings(
     conn,
     *,
     provider_base_url: str,
     api_key: str,
     model: str,
+    proxy_url: str = "",
     timeout_seconds: int,
     max_budget_usd: float,
+    worker_concurrency: int = DEFAULT_WORKER_CONCURRENCY,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    auto_refine_rounds: int = DEFAULT_AUTO_REFINE_ROUNDS,
     expected_version: int,
     actor: str,
 ) -> dict:
-    url = provider_base_url.strip().rstrip("/")
-    parsed = urlsplit(url)
-    if (
-        parsed.scheme != "https"
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("模型地址必须是合法的 HTTPS URL（不含查询参数或凭据）")
-    model_name = model.strip()
-    if not model_name or model_name.startswith("-"):
-        raise ValueError("模型名称必填且不能以 '-' 开头")
+    url, model_name, proxy = _validate_endpoint_fields(
+        provider_base_url=provider_base_url, model=model, proxy_url=proxy_url
+    )
     if not 10 <= timeout_seconds <= 1800:
         raise ValueError("超时时间须在 10 到 1800 秒之间")
     if not 0.05 <= max_budget_usd <= 20:
         raise ValueError("单次预算须在 0.05 到 20 USD 之间")
+    if not MIN_WORKER_CONCURRENCY <= int(worker_concurrency) <= MAX_WORKER_CONCURRENCY:
+        raise ValueError(
+            f"并发任务数须在 {MIN_WORKER_CONCURRENCY} 到 {MAX_WORKER_CONCURRENCY} 之间"
+        )
+    if not MIN_MAX_ATTEMPTS <= int(max_attempts) <= MAX_MAX_ATTEMPTS:
+        raise ValueError(f"最大尝试次数须在 {MIN_MAX_ATTEMPTS} 到 {MAX_MAX_ATTEMPTS} 之间")
+    if not MIN_AUTO_REFINE_ROUNDS <= int(auto_refine_rounds) <= MAX_AUTO_REFINE_ROUNDS:
+        raise ValueError(
+            f"自动修复轮数须在 {MIN_AUTO_REFINE_ROUNDS} 到 {MAX_AUTO_REFINE_ROUNDS} 之间"
+        )
 
     cipher_param = (
         _fernet(conn).encrypt(api_key.strip().encode("utf-8")) if api_key.strip() else None
@@ -430,8 +805,12 @@ def save_model_settings(
                SET provider_base_url = %s,
                    api_key_ciphertext = %s,
                    model = %s,
+                   proxy_url = %s,
                    timeout_seconds = %s,
                    max_budget_usd = %s,
+                   worker_concurrency = %s,
+                   max_attempts = %s,
+                   auto_refine_rounds = %s,
                    version = version + 1,
                    updated_by = %s,
                    updated_at = clock_timestamp()
@@ -441,8 +820,12 @@ def save_model_settings(
                 url,
                 cipher_param,
                 model_name,
+                proxy,
                 timeout_seconds,
                 max_budget_usd,
+                int(worker_concurrency),
+                int(max_attempts),
+                int(auto_refine_rounds),
                 actor,
                 expected_version,
             ),
@@ -453,17 +836,57 @@ def save_model_settings(
             UPDATE model_settings
                SET provider_base_url = %s,
                    model = %s,
+                   proxy_url = %s,
                    timeout_seconds = %s,
                    max_budget_usd = %s,
+                   worker_concurrency = %s,
+                   max_attempts = %s,
+                   auto_refine_rounds = %s,
                    version = version + 1,
                    updated_by = %s,
                    updated_at = clock_timestamp()
              WHERE singleton = true AND version = %s
             """,
-            (url, model_name, timeout_seconds, max_budget_usd, actor, expected_version),
+            (
+                url,
+                model_name,
+                proxy,
+                timeout_seconds,
+                max_budget_usd,
+                int(worker_concurrency),
+                int(max_attempts),
+                int(auto_refine_rounds),
+                actor,
+                expected_version,
+            ),
         )
     if cur.rowcount != 1:
         raise ValueError("配置版本冲突，请刷新页面后重试")
+
+    first_ep = conn.execute(
+        "SELECT endpoint_id FROM model_endpoints ORDER BY enabled DESC, ordinal ASC, endpoint_id ASC LIMIT 1"
+    ).fetchone()
+    if first_ep:
+        if cipher_param is not None:
+            conn.execute(
+                """
+                UPDATE model_endpoints
+                   SET provider_base_url = %s, api_key_ciphertext = %s, model = %s,
+                       proxy_url = %s, updated_by = %s, updated_at = clock_timestamp()
+                 WHERE endpoint_id = %s
+                """,
+                (url, cipher_param, model_name, proxy, actor, first_ep["endpoint_id"]),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE model_endpoints
+                   SET provider_base_url = %s, model = %s, proxy_url = %s,
+                       updated_by = %s, updated_at = clock_timestamp()
+                 WHERE endpoint_id = %s
+                """,
+                (url, model_name, proxy, actor, first_ep["endpoint_id"]),
+            )
     return load_model_settings(conn, include_secret=False)
 
 
@@ -479,7 +902,13 @@ def get_domain(conn, domain_code: str) -> dict:
 
 
 def create_domain(
-    conn, domain_code: str, name: str, description: str = "", focus_hints: str = ""
+    conn,
+    domain_code: str,
+    name: str,
+    description: str = "",
+    focus_hints: str = "",
+    standard_metrics: str = "",
+    formulation_slots: str = "",
 ) -> dict:
     code = domain_code.strip().lower()
     if not code or not all(c.isalnum() or c in ("-", "_") for c in code):
@@ -488,16 +917,29 @@ def create_domain(
         raise ValueError("领域名称必填")
     conn.execute(
         """
-        INSERT INTO domains (domain_code, name, description, focus_hints)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO domains (domain_code, name, description, focus_hints, standard_metrics, formulation_slots)
+        VALUES (%s, %s, %s, %s, %s, %s)
         """,
-        (code, name.strip(), description.strip(), focus_hints.strip()),
+        (
+            code,
+            name.strip(),
+            description.strip(),
+            focus_hints.strip(),
+            standard_metrics.strip(),
+            formulation_slots.strip(),
+        ),
     )
     return get_domain(conn, code)
 
 
 def update_domain(
-    conn, domain_code: str, name: str, description: str = "", focus_hints: str = ""
+    conn,
+    domain_code: str,
+    name: str,
+    description: str = "",
+    focus_hints: str = "",
+    standard_metrics: str = "",
+    formulation_slots: str = "",
 ) -> dict:
     code = domain_code.strip().lower()
     if not name.strip():
@@ -505,10 +947,21 @@ def update_domain(
     cur = conn.execute(
         """
         UPDATE domains
-           SET name = %s, description = %s, focus_hints = %s
+           SET name = %s,
+               description = %s,
+               focus_hints = %s,
+               standard_metrics = %s,
+               formulation_slots = %s
          WHERE domain_code = %s
         """,
-        (name.strip(), description.strip(), focus_hints.strip(), code),
+        (
+            name.strip(),
+            description.strip(),
+            focus_hints.strip(),
+            standard_metrics.strip(),
+            formulation_slots.strip(),
+            code,
+        ),
     )
     if cur.rowcount != 1:
         raise LookupError(f"未找到领域: {code}")
@@ -596,7 +1049,7 @@ def get_material(conn, material_id: str) -> dict:
 
 
 def list_materials(
-    conn, *, domain_code: str = "", material_type: str = "", status: str = ""
+    conn, *, domain_code: str = "", material_type: str = "", status: str = "", query: str = ""
 ) -> list[dict]:
     clauses = ["1=1"]
     params: list[object] = []
@@ -609,11 +1062,21 @@ def list_materials(
     if status:
         clauses.append("m.status = %s")
         params.append(status)
+    else:
+        clauses.append("m.status <> 'deleted'")
+    q = query.strip()
+    if q:
+        like = f"%{q}%"
+        clauses.append(
+            "(m.title ILIKE %s OR m.file_name ILIKE %s OR m.parsed_markdown ILIKE %s OR COALESCE(m.three_layer_draft->>'abstract_zh', '') ILIKE %s OR COALESCE(m.three_layer_draft->'source_meta'->>'doi', '') ILIKE %s OR COALESCE(m.three_layer_draft->'source_meta'->>'original_title', '') ILIKE %s)"
+        )
+        params.extend([like, like, like, like, like, like])
     sql = f"""
         SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
                m.origin_kind, m.origin_task_id, m.title, m.file_name, m.source_uri,
                (m.file_bytes IS NOT NULL AND length(m.file_bytes) > 0) AS has_file,
-               m.status, m.revision, m.audit_report, m.three_layer_draft,
+               m.status, m.pre_delete_status, m.deleted_by, m.deleted_at,
+               m.revision, m.audit_report, m.three_layer_draft,
                m.confirmed_by, m.confirmed_at, m.created_by, m.created_at, m.updated_at
           FROM materials m
           JOIN domains d ON d.domain_code = m.domain_code
@@ -621,6 +1084,56 @@ def list_materials(
          ORDER BY m.updated_at DESC, m.created_at DESC
     """
     return conn.execute(sql, params).fetchall()
+
+
+def soft_delete_material(conn, material_id: str, *, actor: str) -> dict:
+    """Soft-delete a material so it disappears from default lists, library views, and R&D context."""
+    mat = get_material(conn, material_id)
+    if mat["status"] == "running":
+        raise ValueError("Agent 正在运行中，请等待完成后再删除")
+    if mat["status"] == "deleted":
+        return mat
+    conn.execute(
+        """
+        UPDATE materials
+           SET pre_delete_status = status,
+               status = 'deleted',
+               deleted_by = %s,
+               deleted_at = clock_timestamp(),
+               revision = revision + 1,
+               updated_at = clock_timestamp()
+         WHERE material_id = %s
+        """,
+        (actor, material_id),
+    )
+    return get_material(conn, material_id)
+
+
+def restore_material(conn, material_id: str, *, actor: str) -> dict:
+    """Restore a soft-deleted material back to its pre-delete status."""
+    mat = get_material(conn, material_id)
+    if mat["status"] != "deleted":
+        raise ValueError("仅已删除状态的素材可执行恢复")
+    prev = mat.get("pre_delete_status") or ""
+    has_draft = isinstance(mat.get("three_layer_draft"), dict)
+    if prev in ("confirmed", "waiting_human", "failed", "draft"):
+        target = "waiting_human" if (prev == "confirmed" and not has_draft) else prev
+    else:
+        target = "waiting_human" if has_draft else "draft"
+    conn.execute(
+        """
+        UPDATE materials
+           SET status = %s,
+               pre_delete_status = NULL,
+               deleted_by = NULL,
+               deleted_at = NULL,
+               revision = revision + 1,
+               updated_at = clock_timestamp()
+         WHERE material_id = %s
+        """,
+        (target, material_id),
+    )
+    return get_material(conn, material_id)
 
 
 def latest_run(conn, target_kind: str, target_id: str) -> dict | None:
@@ -707,13 +1220,15 @@ def project_library_views(
             if not isinstance(m, dict):
                 continue
             total_measurements += 1
-            metric_name = str(m.get("metric", "")).strip()
+            metric_name = humanize_metric(str(m.get("metric", "")).strip())
             if metric_name:
                 metric_counts[metric_name] += 1
-            if metric and metric_name != metric:
+            if metric and metric_name != humanize_metric(metric):
                 continue
             unit = units.get(m.get("unit_id"), {})
             sample = samples.get(m.get("sample_id"), {})
+            cond_text = humanize_conditions(str(m.get("conditions", "")))
+            role_text = humanize_role(str(sample.get("role", "")))
             if q:
                 haystack = " ".join(
                     [
@@ -721,7 +1236,7 @@ def project_library_views(
                         metric_name,
                         str(m.get("value_text", "")),
                         str(m.get("unit", "")),
-                        str(m.get("conditions", "")),
+                        cond_text,
                         str(m.get("baseline_delta", "")),
                         str(sample.get("name", "")),
                         str(sample.get("composition", "")),
@@ -742,14 +1257,14 @@ def project_library_views(
                     "domain_name": row["domain_name"],
                     "unit_question": unit.get("question", ""),
                     "sample_name": sample.get("name", m.get("sample_id", "")),
-                    "sample_role": sample.get("role", ""),
+                    "sample_role": role_text,
                     "sample_composition": sample.get("composition", ""),
                     "measurement_id": m.get("measurement_id", ""),
                     "metric": metric_name,
                     "value_text": m.get("value_text", ""),
                     "unit": m.get("unit", ""),
                     "baseline_delta": m.get("baseline_delta", ""),
-                    "conditions": m.get("conditions", ""),
+                    "conditions": cond_text,
                     "pages": pages,
                 }
             )
@@ -876,7 +1391,7 @@ def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
     if domain_code:
         return conn.execute(
             """
-            SELECT t.*, d.name AS domain_name, m.status AS produced_material_status
+            SELECT t.*, d.name AS domain_name, m.title AS produced_material_title, m.status AS produced_material_status
               FROM rd_tasks t
               JOIN domains d ON d.domain_code = t.domain_code
               LEFT JOIN materials m ON m.material_id = t.produced_material_id
@@ -887,7 +1402,7 @@ def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
         ).fetchall()
     return conn.execute(
         """
-        SELECT t.*, d.name AS domain_name, m.status AS produced_material_status
+        SELECT t.*, d.name AS domain_name, m.title AS produced_material_title, m.status AS produced_material_status
           FROM rd_tasks t
           JOIN domains d ON d.domain_code = t.domain_code
           LEFT JOIN materials m ON m.material_id = t.produced_material_id
@@ -896,38 +1411,77 @@ def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
     ).fetchall()
 
 
-def recover_stale_runs(conn, *, stale_seconds: int | None = None) -> int:
-    """Recover orphaned or timed-out running agent_runs so users can retry cleanly."""
+def recover_stale_runs(
+    conn,
+    *,
+    stale_seconds: int | None = None,
+    exclude_run_ids: tuple[str, ...] | list[str] | set[str] = (),
+) -> int:
+    """Recover orphaned or heartbeat-timed-out running agent_runs so users can retry cleanly."""
     msg = "后台任务中断或超时，已自动回收，请点击重试"
+    excluded = [str(r) for r in exclude_run_ids if str(r).strip()]
     if stale_seconds is None:
-        rows = conn.execute(
-            """
-            UPDATE agent_runs
-               SET state = 'failed',
-                   stage_detail = '任务中断已自动回收',
-                   error_code = 'WORKER_RECOVERED',
-                   error_message = %s,
-                   completed_at = clock_timestamp()
-             WHERE state = 'running'
-            RETURNING run_id, target_kind, target_id, expected_revision
-            """,
-            (msg,),
-        ).fetchall()
+        if excluded:
+            rows = conn.execute(
+                """
+                UPDATE agent_runs
+                   SET state = 'failed',
+                       stage_detail = '任务中断已自动回收',
+                       error_code = 'WORKER_RECOVERED',
+                       error_message = %s,
+                       completed_at = clock_timestamp()
+                 WHERE state = 'running'
+                   AND NOT (run_id = ANY(%s))
+                RETURNING run_id, target_kind, target_id, expected_revision
+                """,
+                (msg, excluded),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                UPDATE agent_runs
+                   SET state = 'failed',
+                       stage_detail = '任务中断已自动回收',
+                       error_code = 'WORKER_RECOVERED',
+                       error_message = %s,
+                       completed_at = clock_timestamp()
+                 WHERE state = 'running'
+                RETURNING run_id, target_kind, target_id, expected_revision
+                """,
+                (msg,),
+            ).fetchall()
     else:
-        rows = conn.execute(
-            """
-            UPDATE agent_runs
-               SET state = 'failed',
-                   stage_detail = '任务超时已自动回收',
-                   error_code = 'WORKER_RECOVERED',
-                   error_message = %s,
-                   completed_at = clock_timestamp()
-             WHERE state = 'running'
-               AND started_at < clock_timestamp() - make_interval(secs => %s)
-            RETURNING run_id, target_kind, target_id, expected_revision
-            """,
-            (msg, int(stale_seconds)),
-        ).fetchall()
+        if excluded:
+            rows = conn.execute(
+                """
+                UPDATE agent_runs
+                   SET state = 'failed',
+                       stage_detail = '任务超时已自动回收',
+                       error_code = 'WORKER_RECOVERED',
+                       error_message = %s,
+                       completed_at = clock_timestamp()
+                 WHERE state = 'running'
+                   AND COALESCE(heartbeat_at, started_at) < clock_timestamp() - make_interval(secs => %s)
+                   AND NOT (run_id = ANY(%s))
+                RETURNING run_id, target_kind, target_id, expected_revision
+                """,
+                (msg, int(stale_seconds), excluded),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                UPDATE agent_runs
+                   SET state = 'failed',
+                       stage_detail = '任务超时已自动回收',
+                       error_code = 'WORKER_RECOVERED',
+                       error_message = %s,
+                       completed_at = clock_timestamp()
+                 WHERE state = 'running'
+                   AND COALESCE(heartbeat_at, started_at) < clock_timestamp() - make_interval(secs => %s)
+                RETURNING run_id, target_kind, target_id, expected_revision
+                """,
+                (msg, int(stale_seconds)),
+            ).fetchall()
 
     for row in rows:
         kind = row["target_kind"]

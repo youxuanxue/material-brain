@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from material_brain import agent, parser, schemas
+from material_brain import agent, db, parser, schemas
 
 
 def sample_three_layer(title: str = "测试陶瓷涂覆隔膜论文") -> dict:
@@ -156,10 +156,32 @@ def test_claude_cli_restricted_sandbox_and_env(tmp_path: Path, monkeypatch):
     assert cmd_notool[cmd_notool.index("--tools") + 1] == ""
 
     monkeypatch.setenv("HOST_SECRET_XYZ", "never-leak")
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://127.0.0.1:1171")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
     env = agent.build_child_env("sk-key-1", "https://api.tokenkey.dev", tmp_path)
     assert "HOST_SECRET_XYZ" not in env
+    assert "HTTPS_PROXY" not in env  # socks5 proxy must be stripped for claude CLI
+    assert env["HTTP_PROXY"] == "http://127.0.0.1:7890"
     assert env["ANTHROPIC_API_KEY"] == "sk-key-1"
     assert env["ANTHROPIC_BASE_URL"] == "https://api.tokenkey.dev"
+
+    env_explicit = agent.build_child_env(
+        "sk-key-1", "https://api.tokenkey.dev", tmp_path, proxy_url="http://127.0.0.1:8888"
+    )
+    assert env_explicit["HTTPS_PROXY"] == "http://127.0.0.1:8888"
+
+    # Error extraction prefers stdout JSON result over noisy unrecognized_model telemetry
+    detail = agent._extract_cli_failure_detail(
+        b'{"is_error":true,"result":"Unable to connect to API (ConnectionRefused)"}',
+        b'[claude-code:unrecognized_model] {"model":"gpt-6.3-astra"}\n',
+    )
+    assert "ConnectionRefused" in detail
+    assert "unrecognized_model" not in detail
+
+    assert db.mask_api_key("") == ""
+    assert db.mask_api_key("1234") == "****"
+    assert db.mask_api_key("sk-12345") == "sk****45"
+    assert db.mask_api_key("sk-tk-abcdef9876") == "sk-t****9876"
 
 
 def _make_docx(doc_xml: str) -> bytes:
@@ -289,3 +311,81 @@ def test_fetch_url_blocks_redirect_to_private_ip(monkeypatch):
 
     with pytest.raises(parser.SourceParseError, match="内网或保留地址"):
         parser.fetch_url_source("https://public.example/paper.html")
+
+
+def test_humanize_helpers_translate_machine_tokens():
+    assert schemas.humanize_metric("storage_modulus") == "储能模量"
+    assert schemas.humanize_metric("热收缩率") == "热收缩率"
+    assert schemas.humanize_role("control") == "对照组"
+    assert schemas.humanize_role("treatment") == "实验组"
+    assert (
+        schemas.humanize_conditions("temperature=100, temperature_unit=degC, duration=1 d")
+        == "100 °C · 1 d"
+    )
+    assert (
+        schemas.humanize_conditions("solvent=toluene, temperature=30, temperature_unit=degC")
+        == "30 °C · 甲苯"
+    )
+    assert (
+        schemas.humanize_conditions(
+            "charge_rate=0.5C, discharge_rate=0.5C, cycle_number=200, voltage_range=[3.0, 4.2]"
+        )
+        == "0.5C 充放 · 200 次循环 · 3.0–4.2 V"
+    )
+    assert schemas.humanize_conditions("150°C 保温 30 min") == "150°C 保温 30 min"
+
+
+def test_neutralize_pdf_outline_pagemode_preserves_byte_length():
+    raw = b"%PDF-1.4\n1 0 obj\n<< /PageMode /UseOutlines /Names 2 0 R >>\nendobj\n"
+    cleaned = parser.neutralize_pdf_outline_pagemode(raw)
+    assert len(cleaned) == len(raw)
+    assert b"/UseOutlines" not in cleaned
+    assert b"/PageMode /UseNone" in cleaned
+
+
+def test_validate_three_layer_rejects_invalid_source_meta():
+    valid_doc = {
+        "title": "测试文献",
+        "abstract_zh": "摘要",
+        "source_meta": {
+            "original_title": "Original",
+            "doi": "10.1000/test",
+            "year": "2024",
+            "venue": "JPS",
+        },
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "q",
+                "design": "d",
+                "summary": "s",
+                "limit_text": "",
+                "samples": [],
+            }
+        ],
+        "measurements": [],
+        "findings": [],
+        "locators": [
+            {
+                "locator_id": "l1",
+                "page": 1,
+                "section": "sec",
+                "quote": "quote",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+    assert schemas.validate_three_layer(valid_doc) == []
+
+    bad_type = {**valid_doc, "source_meta": "not-a-dict"}
+    assert any("source_meta 必须是对象" in e for e in schemas.validate_three_layer(bad_type))
+
+    bad_field = {
+        **valid_doc,
+        "source_meta": {"original_title": "T", "doi": 123, "year": "2024", "venue": "JPS"},
+    }
+    assert any("source_meta.doi" in e for e in schemas.validate_three_layer(bad_field))
+
+    bad_key = {**valid_doc, "source_meta": {"extra": "x"}}
+    assert any("未知字段" in e for e in schemas.validate_three_layer(bad_key))

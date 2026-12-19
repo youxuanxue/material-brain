@@ -74,10 +74,18 @@ def temp_pg(tmp_path: Path, monkeypatch):
         )
         dsn = f"host={sock_dir} dbname=postgres user=postgres"
         monkeypatch.setenv("MATERIALSPACE_DSN", dsn)
-        monkeypatch.setenv("MB_API_KEY", "sk-env-dummy")
         try:
             with db.connect() as conn:
                 db.init_schema(conn)
+                db.upsert_model_endpoint(
+                    conn,
+                    endpoint_id="ep-primary",
+                    name="主模型服务",
+                    provider_base_url="https://api.tokenkey.dev",
+                    api_key="sk-db-dummy1",
+                    model="gpt-6.3-astra",
+                    actor="system",
+                )
                 db.upsert_account(conn, "researcher", "pw-test")
                 seed.seed_demo(conn, actor="researcher")
                 conn.commit()
@@ -155,7 +163,7 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
     )
     assert res.status_code == 200
 
-    # Settings encrypts API key and never echoes plaintext
+    # Settings encrypts API key and displays only 4-char prefix/suffix masked preview + HTTP proxy
     s_html = client.get("/settings").get_data(as_text=True)
     res = client.post(
         "/settings",
@@ -163,13 +171,34 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
             "_csrf": _csrf(s_html),
             "version": "1",
             "provider_base_url": "https://api.tokenkey.dev",
-            "api_key": "sk-secret-mb",
+            "api_key": "sk-secret-mb-9988",
             "model": "gpt-6.3-astra",
+            "proxy_url": "http://127.0.0.1:7890",
+            "timeout_seconds": "300",
+            "max_budget_usd": "1.5",
+        },
+        follow_redirects=True,
+    )
+    runtime_html = res.get_data(as_text=True)
+    assert "sk-secret-mb-9988" not in runtime_html
+    assert "sk-s****9988" in runtime_html
+    assert "http://127.0.0.1:7890" in runtime_html
+
+    # Reject socks5 proxy URL in settings
+    bad_proxy_res = client.post(
+        "/settings",
+        data={
+            "_csrf": _csrf(runtime_html),
+            "version": "2",
+            "provider_base_url": "https://api.tokenkey.dev",
+            "api_key": "",
+            "model": "gpt-6.3-astra",
+            "proxy_url": "socks5://127.0.0.1:1171",
             "timeout_seconds": "300",
             "max_budget_usd": "1.5",
         },
     )
-    assert "sk-secret-mb" not in res.get_data(as_text=True)
+    assert bad_proxy_res.status_code == 400
 
     # 1. Material upload -> Agent extract & audit -> HITL revise & edit -> confirm -> Science Library dual views
     src_html = client.get("/sources").get_data(as_text=True)
@@ -302,8 +331,13 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         "material_closure_repair",
     ]
     ag_html = client.get("/settings?tab=agents&agent=material_extract").get_data(as_text=True)
-    assert "素材三层抽取 Agent" in ag_html
-    assert ag_html.index("研发领域字典") < ag_html.index("模型与运行时")
+    assert "素材解析专家" in ag_html
+    assert "Agent 专家" in ag_html
+    assert "Agent 指令配置" not in ag_html
+    assert "材料领域配置" not in ag_html
+    assert "模型与接口设置" not in ag_html
+    assert "--bare" not in runtime_html
+    assert ag_html.index("材料领域") < ag_html.index("模型服务")
     assert ag_html.index('name="prompt_template"') < ag_html.index('name="system_prompt"')
     assert ag_html.index('name="system_prompt"') < ag_html.index('name="allowed_tools"')
     assert ag_html.index('name="system_prompt"') < ag_html.index('name="model_override"')
@@ -321,7 +355,7 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         },
         follow_redirects=True,
     )
-    assert "已保存并热生效" in res_ag.get_data(as_text=True)
+    assert "已保存" in res_ag.get_data(as_text=True)
 
     seen_calls: list[tuple[str, str, list[str]]] = []
 
@@ -355,7 +389,7 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
         data={"_csrf": _csrf(ag_html)},
         follow_redirects=True,
     )
-    assert "已恢复出厂默认配置" in res_reset.get_data(as_text=True)
+    assert "已恢复默认" in res_reset.get_data(as_text=True)
 
 
 def test_recover_stale_runs_and_revision_fencing(temp_pg):
@@ -489,9 +523,11 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     )
     assert res_ok.status_code == 200
     body = res_ok.get_data(as_text=True)
-    assert "4.2 %" in body
-    assert "跳至 p." not in body  # non-PDF source shows badge p.3
-    assert "p.3" in body
+    assert ">4.2</textarea>" in body
+    assert 'value="3"' in body
+    assert "跳至第" not in body  # non-PDF source shows no PDF jump button
+    assert 'name="draft_json"' not in body
+    assert "直接编辑原始三层 JSON" not in body
 
     # Negative structured edit: invalid L3 page = 0 -> 400
     res_bad_page = client.post(
@@ -520,7 +556,9 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     assert res_tok.status_code == 200
     t_body = res_tok.get_data(as_text=True)
     assert "人工优化后的新假设" in t_body
-    assert "&lt;2.5 %" in t_body or "<2.5 %" in t_body
+    assert "&lt;2.5" in t_body or "<2.5" in t_body
+    assert 'name="plan_json"' not in t_body
+    assert "直接编辑原始方案 JSON" not in t_body
 
     res_tbad = client.post(
         f"/tasks/{task['task_id']}/edit",
@@ -532,15 +570,33 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     )
     assert res_tbad.status_code == 400
 
-    # Lock task -> subsequent edit / revise / lock / retry must all be rejected (400)
+    # Invalid inline lock: empty hypothesis -> 400 and stays waiting_human
+    res_bad_lock = client.post(
+        f"/tasks/{task['task_id']}/lock",
+        data={
+            "_csrf": _csrf(t_body),
+            "edit_mode": "structured",
+            "hypothesis": "",
+        },
+    )
+    assert res_bad_lock.status_code == 400
+
+    # Unified atomic edit + lock in one POST -> saves new hypothesis & transitions to locked
     res_lock = client.post(
         f"/tasks/{task['task_id']}/lock",
-        data={"_csrf": _csrf(t_body)},
+        data={
+            "_csrf": _csrf(t_body),
+            "edit_mode": "structured",
+            "hypothesis": "一步保存并锁定的新假设",
+            "crit_0_target": "<2.2",
+        },
         follow_redirects=True,
     )
     assert res_lock.status_code == 200
     locked_body = res_lock.get_data(as_text=True)
     assert "方案已锁定" in locked_body
+    assert "一步保存并锁定的新假设" in locked_body
+    assert "实验方案已保存并锁定" in locked_body
 
     for endpoint, extra in (
         ("edit", {"edit_mode": "structured", "hypothesis": "篡改锁定假设"}),
@@ -585,3 +641,893 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     reedit_html = res_reedit.get_data(as_text=True)
     assert "人工修订后待重新确认入库" in reedit_html
     assert "已由 <strong>researcher</strong> 确认入库" not in reedit_html
+
+
+def test_material_soft_delete_and_restore_lifecycle(temp_pg):
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    with db.connect() as conn:
+        running_mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="运行中禁止删除素材",
+            source_uri="",
+            file_name="run.md",
+            file_sha256="111",
+            file_bytes=b"run",
+            parsed_markdown="## Page 1\n\nrun",
+            created_by="researcher",
+            status="running",
+        )
+        conf_mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="软删除测试已确认素材",
+            source_uri="",
+            file_name="conf.md",
+            file_sha256="222",
+            file_bytes=b"conf",
+            parsed_markdown="## Page 1\n\nconf",
+            created_by="researcher",
+            status="waiting_human",
+        )
+        conn.execute(
+            "UPDATE materials SET three_layer_draft = %s, status = 'confirmed', confirmed_by = 'researcher' WHERE material_id = %s",
+            (json.dumps(sample_three_layer("软删除测试已确认素材")), conf_mat["material_id"]),
+        )
+        conn.commit()
+
+    src_html = client.get("/sources").get_data(as_text=True)
+    assert "软删除测试已确认素材" in src_html
+    assert "软删除测试已确认素材" in client.get("/library?view=measurements").get_data(as_text=True)
+
+    # Negative: running material cannot be deleted
+    res_run_del = client.post(
+        f"/sources/{running_mat['material_id']}/delete",
+        data={"_csrf": _csrf(src_html)},
+    )
+    assert res_run_del.status_code == 400
+
+    # Positive: soft delete hides from default /sources, /library, and domain knowledge pack
+    res_del = client.post(
+        f"/sources/{conf_mat['material_id']}/delete",
+        data={"_csrf": _csrf(src_html)},
+        follow_redirects=True,
+    )
+    assert res_del.status_code == 200
+    after_del_html = res_del.get_data(as_text=True)
+    assert "软删除测试已确认素材" not in after_del_html
+    assert "软删除测试已确认素材" not in client.get("/library?view=measurements").get_data(
+        as_text=True
+    )
+    with db.connect() as conn:
+        domain_ids = [
+            m["material_id"] for m in db.list_confirmed_domain_materials(conn, "separator-coating")
+        ]
+        assert conf_mat["material_id"] not in domain_ids
+
+    # Negative: deleted material cannot be edited or retried until restored
+    del_detail = client.get(f"/sources/{conf_mat['material_id']}").get_data(as_text=True)
+    assert "该素材已删除" in del_detail
+    assert (
+        client.post(
+            f"/sources/{conf_mat['material_id']}/retry", data={"_csrf": _csrf(del_detail)}
+        ).status_code
+        == 400
+    )
+
+    # Visible under ?status=deleted and restorable back to confirmed
+    trash_html = client.get("/sources?status=deleted").get_data(as_text=True)
+    assert "软删除测试已确认素材" in trash_html
+    res_restore = client.post(
+        f"/sources/{conf_mat['material_id']}/restore",
+        data={"_csrf": _csrf(trash_html)},
+        follow_redirects=True,
+    )
+    assert res_restore.status_code == 200
+    assert "已确认入库" in res_restore.get_data(as_text=True)
+    assert "软删除测试已确认素材" in client.get("/library?view=measurements").get_data(as_text=True)
+
+
+def test_dynamic_worker_concurrency_and_lightweight_rd_sandbox(temp_pg):
+    import tempfile
+    import threading
+    import time
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    # 1. Invalid worker_concurrency (0 and 9) must be rejected (400)
+    rt_html = client.get("/settings?tab=runtime").get_data(as_text=True)
+    assert 'name="worker_concurrency"' in rt_html
+    for bad_val in ("0", "9"):
+        bad_res = client.post(
+            "/settings",
+            data={
+                "_csrf": _csrf(rt_html),
+                "version": "1",
+                "provider_base_url": "https://api.tokenkey.dev",
+                "api_key": "",
+                "model": "gpt-6.3-astra",
+                "proxy_url": "",
+                "worker_concurrency": bad_val,
+                "timeout_seconds": "600",
+                "max_budget_usd": "2.0",
+            },
+        )
+        assert bad_res.status_code == 400
+
+    # 2. Enqueue 3 material_extract runs -> default worker_concurrency=3 executes all 3 in parallel
+    with db.connect() as conn:
+        for i in range(3):
+            mat = db.create_material(
+                conn,
+                domain_code="separator-coating",
+                material_type="paper",
+                origin_kind="upload",
+                title=f"并发素材-{i}",
+                source_uri="",
+                file_name=f"c-{i}.md",
+                file_sha256=f"sha-{i}",
+                file_bytes=b"data",
+                parsed_markdown="## Page 1\n\ndata",
+                created_by="researcher",
+                status="running",
+            )
+            db.enqueue_run(
+                conn, "material_extract", mat["material_id"], mat["revision"], "researcher"
+            )
+        conn.commit()
+
+    barrier = threading.Barrier(3, timeout=6)
+
+    def _parallel_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        if stage == "material_extract":
+            barrier.wait()
+        return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+
+    w = worker.AgentWorker(db.connect, poll_interval=0.05, runner=_parallel_runner).start()
+    try:
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            with db.connect() as conn:
+                rem = conn.execute(
+                    "SELECT count(*) AS n FROM agent_runs WHERE state IN ('queued', 'running')"
+                ).fetchone()["n"]
+            if rem == 0:
+                break
+            time.sleep(0.05)
+        assert rem == 0, "3 parallel runs did not finish in time"
+    finally:
+        w.stop(timeout=5)
+
+    # 3. Dynamically lower worker_concurrency to 1 via /settings -> max in-flight must be 1
+    rt_html = client.get("/settings?tab=runtime").get_data(as_text=True)
+    ok_res = client.post(
+        "/settings",
+        data={
+            "_csrf": _csrf(rt_html),
+            "version": "1",
+            "provider_base_url": "https://api.tokenkey.dev",
+            "api_key": "",
+            "model": "gpt-6.3-astra",
+            "proxy_url": "",
+            "worker_concurrency": "1",
+            "timeout_seconds": "600",
+            "max_budget_usd": "2.0",
+        },
+        follow_redirects=True,
+    )
+    assert ok_res.status_code == 200
+    assert "1 路并行" in ok_res.get_data(as_text=True)
+
+    with db.connect() as conn:
+        for i in range(3, 6):
+            mat = db.create_material(
+                conn,
+                domain_code="separator-coating",
+                material_type="paper",
+                origin_kind="upload",
+                title=f"串行素材-{i}",
+                source_uri="",
+                file_name=f"s-{i}.md",
+                file_sha256=f"sha-s-{i}",
+                file_bytes=b"data",
+                parsed_markdown="## Page 1\n\ndata",
+                created_by="researcher",
+                status="running",
+            )
+            db.enqueue_run(
+                conn, "material_extract", mat["material_id"], mat["revision"], "researcher"
+            )
+        conn.commit()
+
+    lock = threading.Lock()
+    inflight = 0
+    max_inflight = 0
+
+    def _serial_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        nonlocal inflight, max_inflight
+        with lock:
+            inflight += 1
+            max_inflight = max(max_inflight, inflight)
+        try:
+            time.sleep(0.08)
+            return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+        finally:
+            with lock:
+                inflight -= 1
+
+    w2 = worker.AgentWorker(db.connect, poll_interval=0.05, runner=_serial_runner).start()
+    try:
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            with db.connect() as conn:
+                rem = conn.execute(
+                    "SELECT count(*) AS n FROM agent_runs WHERE state IN ('queued', 'running')"
+                ).fetchone()["n"]
+            if rem == 0:
+                break
+            time.sleep(0.05)
+        assert rem == 0
+        assert max_inflight == 1
+    finally:
+        w2.stop(timeout=5)
+
+    # 4. Verify L0/L1/L2 lightweight R&D sandbox (no domain_materials.json, no verbatim quotes)
+    observed_files: dict[str, str] = {}
+
+    def _inspect_rd_sandbox(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            sandbox_setup(td)
+            src = td / "source"
+            for p in src.rglob("*"):
+                if p.is_file():
+                    observed_files[str(p.relative_to(src))] = p.read_text(encoding="utf-8")
+        return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+
+    with db.connect() as conn:
+        confirmed = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="L0L1L2 检索测试文献",
+            source_uri="",
+            file_name="l012.md",
+            file_sha256="l012",
+            file_bytes=b"data",
+            parsed_markdown="## Page 1\n\ndata",
+            created_by="researcher",
+            status="waiting_human",
+        )
+        draft = sample_three_layer("L0L1L2 检索测试文献")
+        draft["locators"][0]["quote"] = "SUPER_VERBOSE_RAW_QUOTE_SHOULD_NOT_BE_IN_L2"
+        conn.execute(
+            "UPDATE materials SET three_layer_draft = %s, status = 'confirmed' WHERE material_id = %s",
+            (json.dumps(draft), confirmed["material_id"]),
+        )
+        conn.commit()
+        dom_info = db.get_domain(conn, "separator-coating")
+        dom_mats = db.list_confirmed_domain_materials(conn, "separator-coating")
+        settings = db.load_model_settings(conn, include_secret=True)
+        task = db.create_rd_task(
+            conn,
+            domain_code="separator-coating",
+            goal_input="降低热收缩率",
+            created_by="researcher",
+        )
+        conn.commit()
+
+    agent.run_rd_plan_pipeline(task, dom_info, dom_mats, settings, runner=_inspect_rd_sandbox)
+    assert "domain_materials.json" not in observed_files
+    assert "00_catalog.md" in observed_files
+    assert "measurements.tsv" in observed_files
+    assert "findings.tsv" in observed_files
+    mat_card_key = f"materials/{confirmed['material_id']}.json"
+    assert mat_card_key in observed_files
+    assert "SUPER_VERBOSE_RAW_QUOTE_SHOULD_NOT_BE_IN_L2" not in observed_files[mat_card_key]
+    assert "SUPER_VERBOSE_RAW_QUOTE_SHOULD_NOT_BE_IN_L2" not in observed_files["measurements.tsv"]
+
+
+def test_multi_endpoint_failover_and_two_round_auto_refine(temp_pg, monkeypatch):
+    # 1. Failover across ordered endpoints: ep-1 fails with 401 hard error -> ep-2 succeeds immediately
+    monkeypatch.setattr(agent.shutil, "which", lambda _name: "/usr/bin/true")
+    seen_eps: list[tuple[str, str, str]] = []
+
+    def _fake_single(
+        executable,
+        prompt_builder,
+        schema,
+        sandbox_setup,
+        *,
+        model,
+        endpoint,
+        api_key,
+        proxy_url,
+        timeout,
+        budget,
+        tools,
+        effort,
+        system_prompt,
+    ):
+        seen_eps.append((endpoint, model, api_key))
+        if endpoint == "https://bad-primary.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "401 unauthorized: invalid_api_key")
+        return (
+            {"structured_output": {"ok": True}, "usage": {"input_tokens": 10}},
+            {"ok": True},
+            "prompt",
+            "exec-1",
+            "2026-12-19T00:00:00+00:00",
+            42,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_single)
+    out, prov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: None,
+        {
+            "max_attempts": 3,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-1",
+                    "name": "主节点",
+                    "provider_base_url": "https://bad-primary.example",
+                    "api_key": "sk-bad",
+                    "model": "m-1",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-2",
+                    "name": "备用节点",
+                    "provider_base_url": "https://good-backup.example",
+                    "api_key": "sk-good",
+                    "model": "m-2",
+                    "enabled": True,
+                },
+            ],
+        },
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"ok": True}
+    assert prov["endpoint_id"] == "ep-2"
+    assert prov["model"] == "m-2"
+    assert prov["attempt_count"] == 2
+    assert len(prov["attempt_trace"]) == 2
+    assert seen_eps == [
+        ("https://bad-primary.example", "m-1", "sk-bad"),
+        ("https://good-backup.example", "m-2", "sk-good"),
+    ]
+
+    # 2. 2-round auto-refine: audit flags issues on round 0 and round 1, passes on round 2
+    with db.connect() as conn:
+        dom = db.get_domain(conn, "separator-coating")
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="自主修复测试",
+            source_uri="",
+            file_name="refine.md",
+            file_sha256="ref1",
+            file_bytes=b"data",
+            parsed_markdown="## Page 1\n\ndata",
+            created_by="researcher",
+            status="running",
+        )
+        settings = db.load_model_settings(conn, include_secret=True)
+        conn.commit()
+
+    audit_calls = 0
+
+    def _refine_runner(prompt: str, schema: dict, sandbox_setup, s: dict, *, stage: str = "agent"):
+        nonlocal audit_calls
+        if stage == "material_extract":
+            doc = sample_three_layer("自主修复测试")
+            doc["source_meta"] = {
+                "original_title": "Original Paper",
+                "doi": "10.1016/test",
+                "year": "2024",
+                "venue": "JPS",
+            }
+            return doc, {"stage": stage, "model": "m"}
+        if stage == "material_audit":
+            audit_calls += 1
+            if audit_calls < 3:
+                return {
+                    "precision_rate": 0.90,
+                    "recall_rate": 0.80,
+                    "summary": f"第 {audit_calls} 次核对仍有漏项",
+                    "flagged_items": [
+                        {"target_id": "m1", "issue": "待核对", "page": 1, "suggested_fix": "修正"}
+                    ],
+                    "missed_candidates": [],
+                }, {"stage": stage, "model": "m"}
+            return {
+                "precision_rate": 0.98,
+                "recall_rate": 0.95,
+                "summary": "2 轮自主修复后达标",
+                "flagged_items": [],
+                "missed_candidates": [],
+            }, {"stage": stage, "model": "m"}
+        return _fake_runner(prompt, schema, sandbox_setup, s, stage=stage)
+
+    settings["auto_refine_rounds"] = 2
+    draft2, audit2, provs2 = agent.run_material_pipeline(mat, dom, settings, runner=_refine_runner)
+    assert audit_calls == 3  # initial + 2 auto-refine rounds
+    assert audit2["auto_refined_rounds"] == 2
+    assert draft2["source_meta"]["doi"] == "10.1016/test"
+    assert len(provs2) == 6
+
+    # auto_refine_rounds=0 disables post-audit auto-refine
+    audit_calls = 0
+    settings["auto_refine_rounds"] = 0
+    _, audit0, provs0 = agent.run_material_pipeline(mat, dom, settings, runner=_refine_runner)
+    assert audit_calls == 1
+    assert audit0["auto_refined_rounds"] == 0
+    assert len(provs0) == 2
+
+    # 3. WebUI endpoint management routes: add backup, move up, toggle, delete, save runtime globals
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    rt_html = client.get("/settings?tab=runtime").get_data(as_text=True)
+    res_add = client.post(
+        "/settings/endpoints",
+        data={
+            "_csrf": _csrf(rt_html),
+            "name": "备用服务 #2",
+            "provider_base_url": "https://backup.example",
+            "model": "gpt-6.3-backup",
+            "api_key": "sk-backup-9999",
+            "proxy_url": "",
+            "enabled": "1",
+        },
+        follow_redirects=True,
+    )
+    body_ep = res_add.get_data(as_text=True)
+    assert "备用服务 #2" in body_ep
+    assert "sk-b****9999" in body_ep
+    assert "2 节点主备" in body_ep
+
+    res_rt = client.post(
+        "/settings/runtime",
+        data={
+            "_csrf": _csrf(body_ep),
+            "version": "1",
+            "worker_concurrency": "4",
+            "max_attempts": "5",
+            "auto_refine_rounds": "2",
+            "timeout_seconds": "600",
+            "max_budget_usd": "2.0",
+        },
+        follow_redirects=True,
+    )
+    rt_after = res_rt.get_data(as_text=True)
+    assert "4 路并行 · 最多 5 次 · 修复 2 轮" in rt_after
+
+
+def test_heterogeneous_model_override_fallback_and_domain_standards(temp_pg, monkeypatch):
+    # 1. Adaptive fallback when agent model_override is unsupported on backup endpoint
+    monkeypatch.setattr(agent.shutil, "which", lambda _name: "/usr/bin/true")
+    seen_eps: list[tuple[str, str]] = []
+
+    def _fake_single(
+        executable,
+        prompt_builder,
+        schema,
+        sandbox_setup,
+        *,
+        model,
+        endpoint,
+        api_key,
+        proxy_url,
+        timeout,
+        budget,
+        tools,
+        effort,
+        system_prompt,
+    ):
+        seen_eps.append((endpoint, model))
+        if endpoint == "https://ep1.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "401 unauthorized: invalid_api_key")
+        if endpoint == "https://ep2.example" and model == "claude-opus-custom":
+            raise agent.AgentExecutionError(
+                "AGENT_FAILED", "model_not_found: 无可用渠道 claude-opus-custom"
+            )
+        return (
+            {"structured_output": {"ok": True}, "usage": {"input_tokens": 5}},
+            {"ok": True},
+            "prompt",
+            "exec-fb",
+            "2026-12-19T00:00:00+00:00",
+            15,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_single)
+    out, prov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: None,
+        {
+            "max_attempts": 4,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-1",
+                    "name": "主节点",
+                    "provider_base_url": "https://ep1.example",
+                    "api_key": "sk-1",
+                    "model": "claude-opus-custom",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-2",
+                    "name": "异构备用节点",
+                    "provider_base_url": "https://ep2.example",
+                    "api_key": "sk-2",
+                    "model": "gpt-backup",
+                    "enabled": True,
+                },
+            ],
+            "agent_profiles": {
+                "material_extract": {
+                    "prompt_template": "extract",
+                    "system_prompt": "",
+                    "allowed_tools": ["Read"],
+                    "effort": "",
+                    "model_override": "claude-opus-custom",
+                }
+            },
+        },
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"ok": True}
+    assert seen_eps == [
+        ("https://ep1.example", "claude-opus-custom"),
+        ("https://ep2.example", "claude-opus-custom"),
+        ("https://ep2.example", "gpt-backup"),
+    ]
+    assert prov["endpoint_id"] == "ep-2"
+    assert prov["model"] == "gpt-backup"
+    assert prov["requested_model_override"] == "claude-opus-custom"
+    assert prov["model_override_fallback"] is True
+
+    # Negative: without model_override, unrecognized_model blacklists ep-1 immediately and moves to ep-2
+    seen_eps.clear()
+
+    def _fake_unrec(
+        executable,
+        prompt_builder,
+        schema,
+        sandbox_setup,
+        *,
+        model,
+        endpoint,
+        api_key,
+        proxy_url,
+        timeout,
+        budget,
+        tools,
+        effort,
+        system_prompt,
+    ):
+        seen_eps.append((endpoint, model))
+        if endpoint == "https://ep1.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "unrecognized_model: bad-default")
+        return (
+            {"structured_output": {"ok": True}, "usage": {"input_tokens": 5}},
+            {"ok": True},
+            "prompt",
+            "exec-no-ov",
+            "2026-12-19T00:00:00+00:00",
+            12,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_unrec)
+    _, prov_no_ov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: None,
+        {
+            "max_attempts": 3,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-1",
+                    "name": "主节点",
+                    "provider_base_url": "https://ep1.example",
+                    "api_key": "sk-1",
+                    "model": "bad-default",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-2",
+                    "name": "备用节点",
+                    "provider_base_url": "https://ep2.example",
+                    "api_key": "sk-2",
+                    "model": "good-default",
+                    "enabled": True,
+                },
+            ],
+        },
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert seen_eps == [
+        ("https://ep1.example", "bad-default"),
+        ("https://ep2.example", "good-default"),
+    ]
+    assert prov_no_ov["endpoint_id"] == "ep-2"
+
+    # 2. Domain P1 standard_metrics & formulation_slots defaults, /settings/domains edit, and prompt injection
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    dom_html = client.get("/settings?tab=domains").get_data(as_text=True)
+    assert "基底厚度 (μm)" in dom_html
+    assert "穿刺落屑发生率 (%)" in dom_html
+
+    res_dom = client.post(
+        "/settings/domains",
+        data={
+            "_csrf": _csrf(dom_html),
+            "mode": "create",
+            "domain_code": "solid-electrolyte",
+            "name": "固态电解质",
+            "description": "硫化物固态电解质",
+            "focus_hints": "界面阻抗",
+            "standard_metrics": "室温离子电导率 (mS/cm)、临界电流密度 (mA/cm^2)",
+            "formulation_slots": "硫化物牌号、掺杂元素及比例、压实压力",
+        },
+        follow_redirects=True,
+    )
+    assert res_dom.status_code == 200
+    assert "固态电解质" in res_dom.get_data(as_text=True)
+
+    with db.connect() as conn:
+        dom = db.get_domain(conn, "solid-electrolyte")
+        mat = db.create_material(
+            conn,
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            origin_kind="upload",
+            title="固态电解质测试",
+            source_uri="",
+            file_name="se.md",
+            file_sha256="se1",
+            file_bytes=b"se",
+            parsed_markdown="## Page 1\n\nse",
+            created_by="researcher",
+            status="running",
+        )
+        task = db.create_rd_task(
+            conn,
+            domain_code="solid-electrolyte",
+            goal_input="提升临界电流密度",
+            created_by="researcher",
+        )
+        settings = db.load_model_settings(conn, include_secret=True)
+        conn.commit()
+
+    captured_prompts: dict[str, str] = {}
+
+    def _capture_runner(prompt: str, schema: dict, sandbox_setup, s: dict, *, stage: str = "agent"):
+        captured_prompts[stage] = prompt
+        return _fake_runner(prompt, schema, sandbox_setup, s, stage=stage)
+
+    agent.run_material_pipeline(mat, dom, settings, runner=_capture_runner)
+    agent.run_rd_plan_pipeline(task, dom, [], settings, runner=_capture_runner)
+    for st in ("material_extract", "material_audit", "rd_plan"):
+        assert "室温离子电导率 (mS/cm)" in captured_prompts[st]
+        assert "硫化物牌号、掺杂元素及比例" in captured_prompts[st]
+
+
+def test_review_fixes_no_env_fallback_three_ep_order_and_heartbeat(temp_pg, monkeypatch):
+    # 1. No implicit env fallback for API keys / URLs, and creating a new endpoint without key fails
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env-should-be-ignored")
+    monkeypatch.setenv("MB_API_KEY", "sk-env-should-be-ignored")
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE model_endpoints SET api_key_ciphertext = NULL WHERE endpoint_id = 'ep-primary'"
+        )
+        conn.commit()
+        cfg = db.load_model_settings(conn, include_secret=True)
+        assert cfg["api_key_configured"] is False
+        assert cfg["api_key"] == ""
+        assert cfg["endpoints"][0]["api_key_source"] == "unset"
+        with pytest.raises(ValueError, match="必须填写访问密钥"):
+            db.upsert_model_endpoint(
+                conn,
+                name="无密钥节点",
+                provider_base_url="https://backup.example",
+                api_key="",
+                model="m-2",
+                actor="researcher",
+            )
+        # Restore primary key for remaining assertions
+        db.upsert_model_endpoint(
+            conn,
+            endpoint_id="ep-primary",
+            name="主模型服务",
+            provider_base_url="https://api.tokenkey.dev",
+            api_key="sk-db-dummy1",
+            model="gpt-6.3-astra",
+            actor="researcher",
+        )
+        conn.commit()
+
+    # 2. 3-endpoint Failover strictly visits ep-1 -> ep-2 -> ep-3 (never skips ep-2 when ep-1 fails hard)
+    monkeypatch.setattr(agent.shutil, "which", lambda _name: "/usr/bin/true")
+    visited: list[str] = []
+
+    def _three_ep_single(
+        executable,
+        prompt_builder,
+        schema,
+        sandbox_setup,
+        *,
+        model,
+        endpoint,
+        api_key,
+        proxy_url,
+        timeout,
+        budget,
+        tools,
+        effort,
+        system_prompt,
+    ):
+        visited.append(endpoint)
+        if endpoint == "https://ep1.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "401 unauthorized")
+        if endpoint == "https://ep2.example":
+            raise agent.AgentExecutionError("AGENT_FAILED", "403 forbidden")
+        return (
+            {"structured_output": {"ok": True}, "usage": {"input_tokens": 3}},
+            {"ok": True},
+            "prompt",
+            "exec-3",
+            "2026-12-19T00:00:00+00:00",
+            10,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _three_ep_single)
+    out, prov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: None,
+        {
+            "max_attempts": 3,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-1",
+                    "name": "节点1",
+                    "provider_base_url": "https://ep1.example",
+                    "api_key": "sk-1",
+                    "model": "m-1",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-2",
+                    "name": "节点2",
+                    "provider_base_url": "https://ep2.example",
+                    "api_key": "sk-2",
+                    "model": "m-2",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-3",
+                    "name": "节点3",
+                    "provider_base_url": "https://ep3.example",
+                    "api_key": "sk-3",
+                    "model": "m-3",
+                    "enabled": True,
+                },
+            ],
+        },
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"ok": True}
+    assert visited == ["https://ep1.example", "https://ep2.example", "https://ep3.example"]
+    assert prov["endpoint_id"] == "ep-3"
+
+    # 3. recover_stale_runs respects fresh heartbeat_at and exclude_run_ids, while recovering truly stale runs
+    with db.connect() as conn:
+        m_alive = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="心跳保活素材",
+            source_uri="",
+            file_name="alive.md",
+            file_sha256="alive1",
+            file_bytes=b"alive",
+            parsed_markdown="## Page 1\n\nalive",
+            created_by="researcher",
+            status="running",
+        )
+        m_excl = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="活跃池排除素材",
+            source_uri="",
+            file_name="excl.md",
+            file_sha256="excl1",
+            file_bytes=b"excl",
+            parsed_markdown="## Page 1\n\nexcl",
+            created_by="researcher",
+            status="running",
+        )
+        m_dead = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="真超时僵尸素材",
+            source_uri="",
+            file_name="dead.md",
+            file_sha256="dead1",
+            file_bytes=b"dead",
+            parsed_markdown="## Page 1\n\ndead",
+            created_by="researcher",
+            status="running",
+        )
+        r_alive = db.enqueue_run(
+            conn, "material_extract", m_alive["material_id"], m_alive["revision"], "researcher"
+        )
+        r_excl = db.enqueue_run(
+            conn, "material_extract", m_excl["material_id"], m_excl["revision"], "researcher"
+        )
+        r_dead = db.enqueue_run(
+            conn, "material_extract", m_dead["material_id"], m_dead["revision"], "researcher"
+        )
+        conn.execute(
+            "UPDATE agent_runs SET state = 'running', started_at = clock_timestamp() - interval '2 hours', heartbeat_at = clock_timestamp() WHERE run_id = %s",
+            (r_alive,),
+        )
+        conn.execute(
+            "UPDATE agent_runs SET state = 'running', started_at = clock_timestamp() - interval '2 hours', heartbeat_at = clock_timestamp() - interval '2 hours' WHERE run_id IN (%s, %s)",
+            (r_excl, r_dead),
+        )
+        recovered = db.recover_stale_runs(conn, stale_seconds=1800, exclude_run_ids={r_excl})
+        assert recovered == 1
+        states = {
+            r["run_id"]: r["state"]
+            for r in conn.execute(
+                "SELECT run_id, state FROM agent_runs WHERE run_id = ANY(%s)",
+                ([r_alive, r_excl, r_dead],),
+            ).fetchall()
+        }
+        assert states == {r_alive: "running", r_excl: "running", r_dead: "failed"}
+        conn.commit()

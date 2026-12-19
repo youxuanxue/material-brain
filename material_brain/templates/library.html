@@ -3,8 +3,8 @@
 <div class="panel">
   <div class="row-actions" style="justify-content:space-between;">
     <div>
-      <h1>科学库（跨素材正交投影）</h1>
-      <p class="meta" style="margin:0;">实时聚合素材库全部「已确认入库」资产，按「定量实测」与「科学结论」双视角组织，不混杂异构列。</p>
+      <h1>科学库</h1>
+      <p class="meta" style="margin:0;">汇总全部已入库素材的实验测试数据与研究结论，支持按材料领域、关键指标和关键词快速检索对比。</p>
     </div>
     <div class="seg-tabs" role="tablist" aria-label="科学库视角切换">
       <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}"
@@ -61,10 +61,10 @@
     <thead>
       <tr>
         <th>指标</th>
-        <th>实测值 & 对照差值</th>
+        <th>实测值与对照变化</th>
         <th>样品与配方</th>
         <th>测试条件</th>
-        <th>所属研究问题 & 来源素材</th>
+        <th>研究问题与来源素材</th>
       </tr>
     </thead>
     <tbody>
@@ -78,12 +78,12 @@
         <td>
           <strong>{{ row.sample_name }}</strong>
           {% if row.sample_role %}<span class="badge">{{ row.sample_role }}</span>{% endif %}
-          {% if row.sample_composition %}<br><span class="meta">{{ row.sample_composition }}</span>{% endif %}
+          {% if row.sample_composition and row.sample_composition != row.sample_name and row.sample_composition not in row.sample_name %}<br><span class="meta">{{ row.sample_composition }}</span>{% endif %}
         </td>
         <td>{{ row.conditions or '-' }}</td>
         <td>
           <span class="badge">{{ row.domain_name }} · {{ material_types.get(row.material_type, row.material_type) }}</span>
-          {% if row.pages %}<span class="badge mono">p.{{ row.pages|join(', p.') }}</span>{% endif %}<br>
+          {% if row.pages %}<span class="badge mono">第 {{ row.pages|join('、') }} 页</span>{% endif %}<br>
           <a href="/sources/{{ row.material_id }}">{{ row.material_title }}</a>
           {% if row.unit_question %}<br><span class="meta">{{ row.unit_question }}</span>{% endif %}
         </td>
@@ -100,7 +100,7 @@
         <th>论证关系</th>
         <th>科学结论与适用条件</th>
         <th>证据评价</th>
-        <th>支撑实测 & 来源素材</th>
+        <th>关联数据与来源素材</th>
       </tr>
     </thead>
     <tbody>
@@ -117,7 +117,7 @@
         </td>
         <td>
           <span class="badge">{{ row.domain_name }} · 关联 {{ row.measurement_count }} 条实测</span>
-          {% if row.pages %}<span class="badge mono">p.{{ row.pages|join(', p.') }}</span>{% endif %}<br>
+          {% if row.pages %}<span class="badge mono">第 {{ row.pages|join('、') }} 页</span>{% endif %}<br>
           <a href="/sources/{{ row.material_id }}">{{ row.material_title }}</a>
           {% if row.unit_question %}<br><span class="meta">{{ row.unit_question }}</span>{% endif %}
         </td>
