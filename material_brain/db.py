@@ -142,6 +142,7 @@ def init_schema(conn) -> None:
             target_id text NOT NULL,
             expected_revision integer NOT NULL,
             instruction text NOT NULL DEFAULT '',
+            run_options jsonb NOT NULL DEFAULT '{}'::jsonb,
             state text NOT NULL DEFAULT 'queued',
             stage_detail text NOT NULL DEFAULT '排队等待 Agent 执行',
             provenance jsonb,
@@ -179,6 +180,7 @@ def init_schema(conn) -> None:
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS standard_metrics text NOT NULL DEFAULT '';
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS formulation_slots text NOT NULL DEFAULT '';
         ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
+        ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS run_options jsonb NOT NULL DEFAULT '{}'::jsonb;
         """
     )
     conn.execute(
@@ -219,7 +221,7 @@ def init_schema(conn) -> None:
             "隔膜涂层",
             "锂电池隔膜陶瓷/聚合物耐热涂层体系",
             "关注热收缩率（130–180°C）、离子电导率、涂覆配方、粘结剂与表面形貌",
-            "基底厚度 (μm)、隔膜总厚度 (μm)、涂层厚度 (μm，若原文仅给基底与总厚度可注明差值推算)、孔隙率 (%)、平均孔径 (nm 或 μm)、透气度/Gurley值 (s/100 mL)、接触角 (°)、电解液吸液率 (%)、浸润后离子电导率 (S cm^-1 或 mS cm^-1)、热收缩率 (%)、拉伸强度 (MPa)、穿刺强度 (N 或 gf)、初始放电容量 (mAh g^-1)、200次循环容量保持率 (%)、库仑效率 (%)、高倍率相对容量 (%)",
+            "基底厚度 (μm)、隔膜总厚度 (μm)、涂层厚度 (μm，若原文仅给基底与总厚度可注明差值推算)、孔隙率 (%)、平均孔径 (nm 或 μm)、透气度 (s/100 mL)、接触角 (°)、吸液率 (%)、离子电导率 (S cm^-1 或 mS cm^-1)、热收缩率 (%)、拉伸强度 (MPa)、穿刺强度 (N 或 gf)、初始放电容量 (mAh g^-1)、容量保持率 (%)、库仑效率 (%)、高倍率相对容量 (%)",
             "基底材质与牌号/厚度/孔隙率；改性方式（双面涂覆/单面涂覆/复合）；功能填料化学名、粒径与质量比/含量；粘结剂化学名与质量比/含量（严禁颠倒填料与粘结剂比例）；浆料溶剂组成与比例；电池测试须写明正极活性物质与集流体（如 LiCoO2/铝箔）、负极具体活性材料与集流体（如 MCMB 介相碳微球/铜箔、石墨/铜箔、金属锂，勿笼统写碳负极）、电解液组分浓度及电极厚度/面容量",
         ),
         (
@@ -975,14 +977,23 @@ def enqueue_run(
     expected_revision: int,
     actor: str,
     instruction: str = "",
+    run_options: dict | None = None,
 ) -> str:
     run_id = f"run-{uuid4().hex[:12]}"
     conn.execute(
         """
-        INSERT INTO agent_runs (run_id, target_kind, target_id, expected_revision, instruction, state, created_by)
-        VALUES (%s, %s, %s, %s, %s, 'queued', %s)
+        INSERT INTO agent_runs (run_id, target_kind, target_id, expected_revision, instruction, run_options, state, created_by)
+        VALUES (%s, %s, %s, %s, %s, %s, 'queued', %s)
         """,
-        (run_id, target_kind, target_id, expected_revision, instruction, actor),
+        (
+            run_id,
+            target_kind,
+            target_id,
+            expected_revision,
+            instruction,
+            Jsonb(run_options or {}),
+            actor,
+        ),
     )
     return run_id
 

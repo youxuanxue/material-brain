@@ -1531,3 +1531,228 @@ def test_review_fixes_no_env_fallback_three_ep_order_and_heartbeat(temp_pg, monk
         }
         assert states == {r_alive: "running", r_excl: "running", r_dead: "failed"}
         conn.commit()
+
+
+def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monkeypatch, tmp_path):
+    from psycopg.types.json import Jsonb
+
+    from material_brain import legacy_import
+
+    with db.connect() as conn:
+        legacy_draft = {
+            "title": "Legacy Separator Paper",
+            "abstract_zh": "摘要",
+            "study_units": [
+                {
+                    "unit_id": "U1",
+                    "ordinal": 1,
+                    "question": "涂层对热收缩影响",
+                    "design": "PE vs ACS-2",
+                    "summary": "总结",
+                    "limit_text": "",
+                    "samples": [
+                        {
+                            "sample_id": "S1",
+                            "name": "ACS-2",
+                            "role": "treatment",
+                            "composition": "Al2O3/PLSS 1:2",
+                        }
+                    ],
+                }
+            ],
+            "measurements": [
+                {
+                    "measurement_id": "M1",
+                    "unit_id": "U1",
+                    "sample_id": "S1",
+                    "metric": "gurley_number",
+                    "value_text": "210",
+                    "unit": "s/100 mL",
+                    "conditions": "室温",
+                    "baseline_delta": "",
+                    "locator_ids": ["L1"],
+                },
+                {
+                    "measurement_id": "M2",
+                    "unit_id": "U1",
+                    "sample_id": "S1",
+                    "metric": "电解液吸液率",
+                    "value_text": "237.8",
+                    "unit": "%",
+                    "conditions": "",
+                    "baseline_delta": "",
+                    "locator_ids": ["L1"],
+                },
+            ],
+            "findings": [],
+            "locators": [
+                {
+                    "locator_id": "L1",
+                    "page": 3,
+                    "section": "Table 2",
+                    "quote": "237.8",
+                    "evidence_role": "supports",
+                }
+            ],
+        }
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="Legacy Separator Paper",
+            source_uri="",
+            file_name="legacy.md",
+            file_sha256="legacysha1",
+            file_bytes=b"md",
+            parsed_markdown="## Page 1\nJournal of Power Sources (2010)\ndoi:10.1016/j.jpowsour.2009.11.020\n",
+            created_by="researcher",
+            status="confirmed",
+        )
+        conn.execute(
+            "UPDATE materials SET three_layer_draft = %s WHERE material_id = %s",
+            (Jsonb(legacy_draft), mat["material_id"]),
+        )
+        stats1 = legacy_import.normalize_legacy_materials(conn)
+        assert stats1["updated"] >= 1
+        assert stats1["metrics_normalized"] >= 2
+        assert stats1["meta_backfilled"] >= 1
+        stats2 = legacy_import.normalize_legacy_materials(conn)
+        assert stats2["updated"] == 0
+        updated_mat = db.get_material(conn, mat["material_id"])
+        assert (
+            updated_mat["three_layer_draft"]["source_meta"]["doi"]
+            == "10.1016/j.jpowsour.2009.11.020"
+        )
+        assert [m["metric"] for m in updated_mat["three_layer_draft"]["measurements"]] == [
+            "透气度",
+            "吸液率",
+        ]
+        conn.commit()
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    res_csv = client.get("/library/export?format=csv&domain=separator-coating")
+    assert res_csv.status_code == 200
+    csv_body = res_csv.data.decode("utf-8-sig")
+    assert "ACS-2" in csv_body
+    assert "Al2O3/PLSS 1:2" in csv_body
+    assert "10.1016/j.jpowsour.2009.11.020" in csv_body
+
+    res_xlsx = client.get("/library/export?format=xlsx&domain=separator-coating")
+    assert res_xlsx.status_code == 200
+    assert res_xlsx.data[:2] == b"PK"
+
+    res_evil = client.get("/library/export?format=csv&domain=sep%22;evil%0d%0a")
+    assert res_evil.status_code == 200
+    assert (
+        res_evil.headers["Content-Disposition"]
+        == 'attachment; filename="material-brain-library-sepevil.csv"'
+    )
+
+    # fast mode skips auto-refine even when audit flags missed_candidates, and metadata.json exposes page_images
+    calls: list[str] = []
+
+    def _fast_runner(prompt: str, schema: dict, sandbox_setup, s: dict, *, stage: str = "agent"):
+        calls.append(stage)
+        wd = tmp_path / f"sb-{len(calls)}"
+        wd.mkdir(parents=True, exist_ok=True)
+        sandbox_setup(wd)
+        if stage == "material_extract":
+            meta = json.loads((wd / "source" / "metadata.json").read_text(encoding="utf-8"))
+            assert "page_images" in meta
+            assert meta["page_images"] == []
+            return (
+                {
+                    "title": "Fast Mode Paper",
+                    "abstract_zh": "摘要",
+                    "study_units": [
+                        {
+                            "unit_id": "U1",
+                            "ordinal": 1,
+                            "question": "q",
+                            "design": "d",
+                            "summary": "s",
+                            "limit_text": "",
+                            "samples": [],
+                        }
+                    ],
+                    "measurements": [],
+                    "findings": [],
+                    "locators": [
+                        {
+                            "locator_id": "L1",
+                            "page": 1,
+                            "section": "S1",
+                            "quote": "q",
+                            "evidence_role": "supports",
+                        }
+                    ],
+                },
+                {"stage": stage},
+            )
+        return (
+            {
+                "precision_rate": 0.9,
+                "recall_rate": 0.5,
+                "summary": "fast audit",
+                "flagged_items": [],
+                "missed_candidates": [{"description": "d", "page": 1, "quote": "q"}],
+            },
+            {"stage": stage},
+        )
+
+    with db.connect() as conn:
+        dom = db.get_domain(conn, "separator-coating")
+        settings = db.load_model_settings(conn, include_secret=True)
+    _, audit_fast, _ = agent.run_material_pipeline(
+        updated_mat,
+        dom,
+        settings,
+        run_options={"refine_mode": "fast"},
+        runner=_fast_runner,
+    )
+    assert calls == ["material_extract", "material_audit"]
+    assert audit_fast["auto_refined_rounds"] == 0
+
+    # batch-import: dedup by sha256 + per-file transaction isolation
+    import argparse
+    import io as _io
+
+    import pypdfium2 as pdfium
+
+    from material_brain import __main__ as cli_main
+
+    pdf_doc = pdfium.PdfDocument.new()
+    pdf_doc.new_page(200, 200)
+    pdf_buf = _io.BytesIO()
+    pdf_doc.save(pdf_buf)
+    valid_pdf_bytes = pdf_buf.getvalue()
+
+    batch_dir = tmp_path / "batch_pdfs"
+    batch_dir.mkdir()
+    (batch_dir / "a_good.pdf").write_bytes(valid_pdf_bytes)
+    (batch_dir / "b_bad.pdf").write_bytes(b"not-a-pdf")
+    (batch_dir / "c_dup.pdf").write_bytes(valid_pdf_bytes)
+
+    batch_stats = cli_main._run_batch_import(
+        argparse.Namespace(
+            source_dir=str(batch_dir),
+            domain_code="separator-coating",
+            material_type="paper",
+            mode="fast",
+            limit=0,
+            actor="researcher",
+        )
+    )
+    assert batch_stats == {"queued": 1, "skipped_dup": 1, "failed": 1}
+    with db.connect() as conn:
+        run_row = conn.execute(
+            "SELECT r.run_options FROM agent_runs r JOIN materials m ON m.material_id = r.target_id WHERE m.file_name = 'a_good.pdf'"
+        ).fetchone()
+        assert run_row is not None
+        assert run_row["run_options"] == {"refine_mode": "fast"}

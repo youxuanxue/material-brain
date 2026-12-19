@@ -7,6 +7,7 @@ import html
 import io
 import ipaddress
 import json
+import logging
 import os
 import re
 import socket
@@ -19,6 +20,8 @@ from urllib.parse import urljoin, urlsplit
 
 MAX_FETCH_BYTES = 10 * 1024 * 1024
 FETCH_TIMEOUT_SECONDS = 15
+
+logger = logging.getLogger(__name__)
 
 
 class SourceParseError(ValueError):
@@ -113,7 +116,8 @@ def render_pdf_page_images(
             buf = io.BytesIO()
             pil_img.save(buf, format="PNG", optimize=True)
             images[f"page_images/page-{idx + 1:03d}.png"] = buf.getvalue()
-    except Exception:
+    except Exception as exc:
+        logger.warning("render_pdf_page_images failed: %s", exc)
         return {}
     return images
 

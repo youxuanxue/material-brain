@@ -389,3 +389,33 @@ def test_validate_three_layer_rejects_invalid_source_meta():
 
     bad_key = {**valid_doc, "source_meta": {"extra": "x"}}
     assert any("未知字段" in e for e in schemas.validate_three_layer(bad_key))
+
+
+def test_export_normalize_numeric_and_render_csv_xlsx():
+    from material_brain import export
+
+    val, unit = export.normalize_numeric_value("7.2×10^-4", "S cm^-1")
+    assert abs(val - 7.2e-4) < 1e-12
+    assert unit == "S/cm"
+
+    val2, unit2 = export.normalize_numeric_value("2-4", "um")
+    assert val2 is None
+    assert unit2 == "μm"
+
+    csv_bytes = export.render_csv_bytes(["样品", "备注"], [["ACS-1", "=SUM(A1:A2)"]])
+    csv_text = csv_bytes.decode("utf-8-sig")
+    assert "ACS-1" in csv_text
+    assert "'=SUM(A1:A2)" in csv_text
+
+    xlsx_bytes = export.render_xlsx_bytes(["样品", "热收缩率"], [["ACS-1", "6.1 %\x00\x0b\x1f"]])
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
+        assert "xl/worksheets/sheet1.xml" in zf.namelist()
+        sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        assert "ACS-1" in sheet_xml
+        assert "6.1 %" in sheet_xml
+        assert "\x00" not in sheet_xml
+        assert "\x0b" not in sheet_xml
+        assert "\x1f" not in sheet_xml
+        import xml.etree.ElementTree as ET
+
+        ET.fromstring(sheet_xml)

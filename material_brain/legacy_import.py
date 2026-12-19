@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import re
 from typing import Any
 
 import psycopg
@@ -437,3 +439,126 @@ def import_legacy_papers(legacy_dsn: str, target_conn, *, actor: str = "research
             )
             imported.append(mat_id)
     return imported
+
+
+_DOI_RE = re.compile(r"(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)")
+_YEAR_PARENS_RE = re.compile(r"\b(199\d|20[0-2]\d)\b")
+_KNOWN_VENUES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"journal\s*of\s*power\s*sources", re.I), "Journal of Power Sources"),
+    (re.compile(r"journal\s*of\s*membrane\s*science", re.I), "Journal of Membrane Science"),
+    (re.compile(r"electrochimica\s*acta", re.I), "Electrochimica Acta"),
+    (
+        re.compile(r"acs\s*applied\s*materials\s*&\s*interfaces", re.I),
+        "ACS Applied Materials & Interfaces",
+    ),
+    (re.compile(r"journal\s*of\s*materials\s*chemistry", re.I), "Journal of Materials Chemistry"),
+    (re.compile(r"polymer", re.I), "Polymer"),
+    (re.compile(r"european\s*polymer\s*journal", re.I), "European Polymer Journal"),
+    (re.compile(r"rubber\s*chemistry\s*and\s*technology", re.I), "Rubber Chemistry and Technology"),
+    (
+        re.compile(r"journal\s*of\s*applied\s*polymer\s*science", re.I),
+        "Journal of Applied Polymer Science",
+    ),
+    (re.compile(r"materials\s*chemistry\s*and\s*physics", re.I), "Materials Chemistry and Physics"),
+    (re.compile(r"solid\s*state\s*ionics", re.I), "Solid State Ionics"),
+    (re.compile(r"chem\.?\s*rev\.?", re.I), "Chemical Reviews"),
+)
+
+
+def _extract_source_meta_from_text(
+    title: str, parsed_markdown: str, source_uri: str = ""
+) -> dict[str, str]:
+    snippet = (parsed_markdown or "")[:5000]
+    compact = re.sub(r"\s+", " ", snippet)
+    doi = ""
+    m_doi = _DOI_RE.search(source_uri or "") or _DOI_RE.search(snippet)
+    if m_doi:
+        doi = m_doi.group(1).rstrip(".,;)]")
+    year = ""
+    m_year = re.search(r"\((\d{4})\)", snippet)
+    if m_year and 1980 <= int(m_year.group(1)) <= 2026:
+        year = m_year.group(1)
+    else:
+        m_yr2 = _YEAR_PARENS_RE.search(compact)
+        if m_yr2:
+            year = m_yr2.group(1)
+    venue = ""
+    for pat, label in _KNOWN_VENUES:
+        if pat.search(compact):
+            venue = label
+            break
+    return {
+        "original_title": (title or "").strip(),
+        "doi": doi,
+        "year": year,
+        "venue": venue,
+    }
+
+
+def normalize_legacy_materials(conn, *, dry_run: bool = False) -> dict[str, int]:
+    """Idempotently normalize measurement metrics and backfill source_meta for existing materials."""
+    rows = conn.execute(
+        """
+        SELECT material_id, title, source_uri, parsed_markdown, three_layer_draft
+          FROM materials
+         WHERE status != 'deleted' AND three_layer_draft IS NOT NULL
+         ORDER BY created_at ASC
+        """
+    ).fetchall()
+
+    stats = {"scanned": 0, "updated": 0, "metrics_normalized": 0, "meta_backfilled": 0}
+    for row in rows:
+        stats["scanned"] += 1
+        draft = copy.deepcopy(row["three_layer_draft"])
+        if not isinstance(draft, dict):
+            continue
+        changed = False
+
+        for meas in draft.get("measurements", []):
+            if not isinstance(meas, dict):
+                continue
+            old_metric = str(meas.get("metric") or "").strip()
+            new_metric = schemas.humanize_metric(old_metric)
+            if new_metric and new_metric != old_metric:
+                meas["metric"] = new_metric
+                stats["metrics_normalized"] += 1
+                changed = True
+
+        existing_meta = draft.get("source_meta")
+        extracted = _extract_source_meta_from_text(
+            row["title"] or draft.get("title") or "",
+            row["parsed_markdown"] or "",
+            row["source_uri"] or "",
+        )
+        if not isinstance(existing_meta, dict):
+            if any(extracted.values()):
+                draft["source_meta"] = extracted
+                stats["meta_backfilled"] += 1
+                changed = True
+        else:
+            meta_changed = False
+            for k in ("original_title", "doi", "year", "venue"):
+                if not str(existing_meta.get(k) or "").strip() and extracted.get(k):
+                    existing_meta[k] = extracted[k]
+                    meta_changed = True
+            if meta_changed:
+                stats["meta_backfilled"] += 1
+                changed = True
+
+        if not changed:
+            continue
+        errs = schemas.validate_three_layer(draft)
+        if errs:
+            raise ValueError(f"{row['material_id']} 清洗后未通过三层闭合校验: {errs[:3]}")
+        stats["updated"] += 1
+        if not dry_run:
+            conn.execute(
+                """
+                UPDATE materials
+                   SET three_layer_draft = %s,
+                       updated_at = clock_timestamp()
+                 WHERE material_id = %s
+                """,
+                (Jsonb(draft), row["material_id"]),
+            )
+    return stats
