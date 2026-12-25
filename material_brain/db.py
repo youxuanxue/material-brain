@@ -971,9 +971,15 @@ def parse_metric_tokens(metrics_text: str) -> set[str]:
 
 
 def check_domain_metric_overlap(
-    conn, standard_metrics: str, *, exclude_domain_code: str = ""
+    conn,
+    standard_metrics: str,
+    *,
+    exclude_domain_code: str = "",
+    allow_overlap: bool = False,
 ) -> None:
-    """Reject creating/updating a domain whose metrics overlap >=70% with an existing domain."""
+    """Reject creating/updating a domain whose metrics overlap >=70% symmetrically unless overridden."""
+    if allow_overlap:
+        return
     cand = parse_metric_tokens(standard_metrics)
     if len(cand) < 3:
         return
@@ -983,14 +989,14 @@ def check_domain_metric_overlap(
         if excl and row["domain_code"] == excl:
             continue
         existing = parse_metric_tokens(row.get("standard_metrics") or "")
-        if not existing:
+        if len(existing) < 3:
             continue
-        overlap = len(cand & existing) / len(cand)
+        overlap = len(cand & existing) / min(len(cand), len(existing))
         if overlap >= 0.70:
             raise ValueError(
-                f"标准指标与现有领域「{row['name']}」({row['domain_code']}) 重合度达 {overlap:.0%}，"
-                "违反「同台竞技原则」：相同服役测试指标体系应作为工艺路线合并至现有领域的配方要素（formulation_slots），"
-                "而非新建重复领域。"
+                f"标准指标与现有领域「{row['name']}」({row['domain_code']}) 对称重合度达 {overlap:.0%}，"
+                "违反「同台竞技原则」：相同服役测试指标体系应作为工艺路线合并至现有领域的配方要素（formulation_slots）；"
+                "若服役场景确实不同，请勾选「确认服役场景不同，允许与现有领域指标重合 ≥70%」后重试。"
             )
 
 
@@ -1004,13 +1010,17 @@ def create_domain(
     formulation_slots: str = "",
     domain_group: str = "",
     authority_ref: str = "",
+    *,
+    allow_overlap: bool = False,
 ) -> dict:
     code = domain_code.strip().lower()
     if not code or not all(c.isalnum() or c in ("-", "_") for c in code):
         raise ValueError("领域编码仅允许字母、数字、中划线或下划线")
     if not name.strip():
         raise ValueError("领域名称必填")
-    check_domain_metric_overlap(conn, standard_metrics, exclude_domain_code=code)
+    check_domain_metric_overlap(
+        conn, standard_metrics, exclude_domain_code=code, allow_overlap=allow_overlap
+    )
     conn.execute(
         """
         INSERT INTO domains (
@@ -1043,11 +1053,15 @@ def update_domain(
     formulation_slots: str = "",
     domain_group: str = "",
     authority_ref: str = "",
+    *,
+    allow_overlap: bool = False,
 ) -> dict:
     code = domain_code.strip().lower()
     if not name.strip():
         raise ValueError("领域名称必填")
-    check_domain_metric_overlap(conn, standard_metrics, exclude_domain_code=code)
+    check_domain_metric_overlap(
+        conn, standard_metrics, exclude_domain_code=code, allow_overlap=allow_overlap
+    )
     cur = conn.execute(
         """
         UPDATE domains

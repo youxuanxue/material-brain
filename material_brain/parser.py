@@ -456,3 +456,84 @@ def build_readonly_sandbox(
 
 def sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
+
+
+_SI_SUFFIX_RE = re.compile(r"^(.+?)[-_]si$", re.IGNORECASE)
+
+
+def discover_pdf_corpus(pdf_dir: Path) -> dict[str, dict[str, Path | None]]:
+    """Scan pdf_dir for *.pdf, pairing <stem>-SI.pdf / <stem>_SI.pdf to <stem>.pdf."""
+    pdfs = sorted(p for p in pdf_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pdf")
+    by_lower_stem: dict[str, Path] = {p.stem.lower(): p for p in pdfs}
+
+    si_to_main: dict[Path, Path] = {}
+    main_to_si: dict[Path, Path] = {}
+    for p in pdfs:
+        m = _SI_SUFFIX_RE.match(p.stem)
+        if m:
+            base_stem = m.group(1).lower()
+            main_pdf = by_lower_stem.get(base_stem)
+            if main_pdf and main_pdf != p:
+                si_to_main[p] = main_pdf
+                main_to_si[main_pdf] = p
+
+    corpus: dict[str, dict[str, Path | None]] = {}
+    for p in pdfs:
+        if p in si_to_main:
+            continue
+        corpus[p.name] = {"main": p, "si": main_to_si.get(p)}
+    return corpus
+
+
+def merge_main_and_si_pages(
+    main_pages: list[str], si_pages: list[str], si_name: str
+) -> tuple[list[str], str, list[str], int]:
+    """Renumber SI pages after main PDF pages and return (merged_pages, fulltext, si_pages_list, main_count)."""
+    main_count = len(main_pages)
+    renumbered_si: list[str] = []
+    for i, raw_page in enumerate(si_pages, start=1):
+        body = re.sub(r"^##\s*Page\s+\d+\s*\n*", "", raw_page.strip())
+        renumbered_si.append(
+            f"## Page {main_count + i} (Supporting Information: {si_name} Page {i})\n\n{body}"
+        )
+    merged_pages = list(main_pages) + renumbered_si
+    merged_fulltext = "\n\n".join(merged_pages)
+    return merged_pages, merged_fulltext, renumbered_si, main_count
+
+
+def pair_uploaded_files(files: list[tuple[str, bytes]]) -> list[dict]:
+    """Pair uploaded (filename, raw_bytes) items, merging <stem>-SI.pdf / <stem>_SI.pdf into <stem>.pdf."""
+    pdf_by_lower_stem: dict[str, int] = {}
+    for idx, (fname, _) in enumerate(files):
+        p = Path(fname)
+        if p.suffix.lower() == ".pdf":
+            pdf_by_lower_stem.setdefault(p.stem.lower(), idx)
+
+    si_to_main_idx: dict[int, int] = {}
+    main_to_si_idx: dict[int, int] = {}
+    for idx, (fname, _) in enumerate(files):
+        p = Path(fname)
+        if p.suffix.lower() != ".pdf":
+            continue
+        m = _SI_SUFFIX_RE.match(p.stem)
+        if m:
+            base_stem = m.group(1).lower()
+            main_idx = pdf_by_lower_stem.get(base_stem)
+            if main_idx is not None and main_idx != idx and main_idx not in main_to_si_idx:
+                si_to_main_idx[idx] = main_idx
+                main_to_si_idx[main_idx] = idx
+
+    paired: list[dict] = []
+    for idx, (fname, raw_bytes) in enumerate(files):
+        if idx in si_to_main_idx:
+            continue
+        si_idx = main_to_si_idx.get(idx)
+        paired.append(
+            {
+                "file_name": fname,
+                "file_bytes": raw_bytes,
+                "si_file_name": files[si_idx][0] if si_idx is not None else None,
+                "si_bytes": files[si_idx][1] if si_idx is not None else None,
+            }
+        )
+    return paired

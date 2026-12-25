@@ -505,6 +505,10 @@
               <textarea name="formulation_slots" rows="2" placeholder="例如：电解质牌号/掺杂比例、正负极材料与集流体、测试温度与压力"></textarea>
             </label>
           </div>
+          <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-weight:normal;">
+            <input type="checkbox" name="allow_overlap" value="1" style="width:auto;margin:0;">
+            <span>确认服役场景不同，允许与现有领域指标重合 ≥70%</span>
+          </label>
           <div class="row-actions">
             <button class="btn btn-sm">保存新领域</button>
             <button type="button" id="btn-close-new-domain" class="btn btn-secondary btn-sm">收起</button>
@@ -547,6 +551,10 @@
                     <label>关注重点<input type="text" name="focus_hints" value="{{ d.focus_hints }}"></label>
                     <label>标准指标与首选单位<textarea name="standard_metrics" rows="2">{{ d.standard_metrics }}</textarea></label>
                     <label>样品配方与体系要素<textarea name="formulation_slots" rows="2">{{ d.formulation_slots }}</textarea></label>
+                    <label style="display:flex;align-items:center;gap:8px;margin:6px 0;font-weight:normal;font-size:12px;">
+                      <input type="checkbox" name="allow_overlap" value="1" style="width:auto;margin:0;">
+                      <span>允许与现有领域指标重合 ≥70%</span>
+                    </label>
                     <button class="btn btn-secondary btn-sm">保存</button>
                   </form>
                 </details>

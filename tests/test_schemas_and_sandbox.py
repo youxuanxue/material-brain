@@ -507,86 +507,40 @@ def _build_synthetic_xlsx(headers: list[str], rows: list[list[tuple[str, str, st
     return buf.getvalue()
 
 
-def test_dual_import_load_curated_workbook_dirty_detectors(tmp_path: Path):
-    from material_brain import dual_import
+def test_parser_pdf_si_discovery_merge_and_upload_pairing(tmp_path: Path):
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    (corpus_dir / "141.pdf").write_bytes(b"%PDF-1.4 main")
+    (corpus_dir / "141-si.pdf").write_bytes(b"%PDF-1.4 si")
+    (corpus_dir / "142.pdf").write_bytes(b"%PDF-1.4 solo")
+    (corpus_dir / "notes.txt").write_text("ignore", encoding="utf-8")
 
-    headers = [
-        "File_name",
-        "DOI",
-        "Title",
-        "Year",
-        "Journal",
-        "Material Type (Bare Separator)",
-        "Modification Type",
-        "Modification Component",
-        "Solid-to-Liquid Ratio",
-        "Modified Thermal Treatment Temperature",
-        "Modified Thermal Shrinkage",
-    ]
-    rows = [
+    corpus = parser.discover_pdf_corpus(corpus_dir)
+    assert list(corpus.keys()) == ["141.pdf", "142.pdf"]
+    assert corpus["141.pdf"]["si"] == corpus_dir / "141-si.pdf"
+    assert corpus["142.pdf"]["si"] is None
+
+    merged_pages, fulltext, si_list, main_count = parser.merge_main_and_si_pages(
+        ["## Page 1\n\nMain body"], ["## Page 1\n\nSI table"], "141-SI.pdf"
+    )
+    assert main_count == 1
+    assert len(merged_pages) == 2
+    assert len(si_list) == 1
+    assert "## Page 2 (Supporting Information: 141-SI.pdf Page 1)" in fulltext
+
+    paired = parser.pair_uploaded_files(
         [
-            ("141.pdf", "inlineStr", ""),
-            ("10.1000/141", "inlineStr", ""),
-            ("Test Separator Paper", "inlineStr", ""),
-            ("2024", "inlineStr", ""),
-            ("JPS", "inlineStr", ""),
-            ("PP", "inlineStr", ""),
-            ("Coating", "inlineStr", ""),
-            ("Al2O3", "inlineStr", ""),
-            ("0.0479166667", "n", "1"),
-            ("120, 140, 160", "inlineStr", ""),
-            ("1.2, 3.4", "inlineStr", ""),
-        ],
-        [
-            ("141.pdf", "inlineStr", ""),
-            ("10.1000/141", "inlineStr", ""),
-            ("Test Separator Paper", "inlineStr", ""),
-            ("2024", "inlineStr", ""),
-            ("JPS", "inlineStr", ""),
-            ("PP", "inlineStr", ""),
-            ("Coating", "inlineStr", ""),
-            ("Al2O4", "inlineStr", ""),
-            ("", "inlineStr", ""),
-            ("120", "inlineStr", ""),
-            ("1.5", "inlineStr", ""),
-        ],
-        [
-            ("141.pdf", "inlineStr", ""),
-            ("10.1000/141", "inlineStr", ""),
-            ("Test Separator Paper", "inlineStr", ""),
-            ("2024", "inlineStr", ""),
-            ("JPS", "inlineStr", ""),
-            ("PP", "inlineStr", ""),
-            ("Coating", "inlineStr", ""),
-            ("Al2O5", "inlineStr", ""),
-            ("", "inlineStr", ""),
-            ("120", "inlineStr", ""),
-            ("1.6", "inlineStr", ""),
-        ],
-    ]
-    xlsx_path = tmp_path / "dirty_curated.xlsx"
-    xlsx_path.write_bytes(_build_synthetic_xlsx(headers, rows))
-
-    bundles = dual_import.load_curated_workbook(xlsx_path)
-    assert len(bundles) == 1
-    bundle = bundles[0]
-    assert bundle.file_name == "141.pdf"
-    assert len(bundle.rows) == 3
-
-    kinds = {w["kind"] for w in bundle.cleaning_warnings}
-    assert "drag_fill_suspect" in kinds
-    assert "excel_serial_format" in kinds
-    assert "array_length_mismatch" in kinds
-
-    drag_w = next(w for w in bundle.cleaning_warnings if w["kind"] == "drag_fill_suspect")
-    assert "Al2O3" in drag_w["message"] and "Al2O5" in drag_w["message"]
-
-    serial_w = next(w for w in bundle.cleaning_warnings if w["kind"] == "excel_serial_format")
-    assert serial_w["column"] == "Solid-to-Liquid Ratio"
-    assert "0.0479166667" in serial_w["message"]
-
-    arr_w = next(w for w in bundle.cleaning_warnings if w["kind"] == "array_length_mismatch")
-    assert "3 项" in arr_w["message"] and "2 项" in arr_w["message"]
+            ("141-SI.pdf", b"si-bytes"),
+            ("141.pdf", b"main-bytes"),
+            ("142.pdf", b"solo-bytes"),
+            ("orphan-SI.pdf", b"orphan-si"),
+        ]
+    )
+    assert [p["file_name"] for p in paired] == ["141.pdf", "142.pdf", "orphan-SI.pdf"]
+    assert paired[0]["si_file_name"] == "141-SI.pdf"
+    assert paired[0]["si_bytes"] == b"si-bytes"
+    assert paired[1]["si_file_name"] is None
+    assert paired[2]["si_file_name"] is None
 
 
 def test_agent_needs_auto_refine_gate_behavior():

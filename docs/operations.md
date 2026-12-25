@@ -2,11 +2,11 @@
 
 ## 本地运行
 
-1. 初始化 PostgreSQL 实例并设置 `MATERIALSPACE_DSN`（如 `host=/Users/feng/.local/share/material-brain-8768/socket dbname=postgres user=materialspace`）。
+1. 初始化 PostgreSQL 实例并设置 `MATERIALSPACE_DSN`（如 `host=$HOME/.local/share/material-brain-8768/socket dbname=postgres user=materialspace`）。
 2. 初始化表结构与默认领域：`uv run python -m material_brain init`。
 3. 创建实例账号：`MATERIALSPACE_PASSWORD=... uv run python -m material_brain account researcher`。
-4. 可选导入既有 20 篇审校论文与原版 PDF：`uv run python -m material_brain import-legacy-20 --legacy-dsn "..."`。
-5. 启动服务：`uv run python -m material_brain serve --host 127.0.0.1 --port 8768`。
+4. 启动服务：`uv run python -m material_brain serve --host 127.0.0.1 --port 8768`。
+5. 录入素材：优先通过产品页面（`/sources`「+ 新增素材」，支持多文件批量上传、`<stem>-SI.pdf` 自动归并与 SHA256 去重）；大批量本地 PDF 目录也可选用 `uv run python -m material_brain batch-import --dir <dir> --domain <domain_code>`。
 
 ## 本机常驻部署与公网隧道约束
 

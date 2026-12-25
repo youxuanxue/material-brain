@@ -1534,15 +1534,19 @@ def test_review_fixes_no_env_fallback_three_ep_order_and_heartbeat(temp_pg, monk
         conn.commit()
 
 
-def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monkeypatch, tmp_path):
+def test_library_wide_table_export_and_fast_mode(temp_pg, monkeypatch, tmp_path):
     from psycopg.types.json import Jsonb
 
-    from material_brain import legacy_import
-
     with db.connect() as conn:
-        legacy_draft = {
-            "title": "Legacy Separator Paper",
+        confirmed_draft = {
+            "title": "Confirmed Separator Paper",
             "abstract_zh": "摘要",
+            "source_meta": {
+                "original_title": "Confirmed Separator Paper",
+                "doi": "10.1016/j.jpowsour.2009.11.020",
+                "year": "2010",
+                "venue": "Journal of Power Sources",
+            },
             "study_units": [
                 {
                     "unit_id": "U1",
@@ -1557,6 +1561,8 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
                             "name": "ACS-2",
                             "role": "treatment",
                             "composition": "Al2O3/PLSS 1:2",
+                            "process_route": "表面涂覆",
+                            "material_family": "无机陶瓷复合",
                         }
                     ],
                 }
@@ -1601,10 +1607,10 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
             domain_code="separator-coating",
             material_type="paper",
             origin_kind="upload",
-            title="Legacy Separator Paper",
+            title="Confirmed Separator Paper",
             source_uri="",
-            file_name="legacy.md",
-            file_sha256="legacysha1",
+            file_name="confirmed.md",
+            file_sha256="confirmedsha1",
             file_bytes=b"md",
             parsed_markdown="## Page 1\nJournal of Power Sources (2010)\ndoi:10.1016/j.jpowsour.2009.11.020\n",
             created_by="researcher",
@@ -1612,23 +1618,8 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
         )
         conn.execute(
             "UPDATE materials SET three_layer_draft = %s WHERE material_id = %s",
-            (Jsonb(legacy_draft), mat["material_id"]),
+            (Jsonb(confirmed_draft), mat["material_id"]),
         )
-        stats1 = legacy_import.normalize_legacy_materials(conn)
-        assert stats1["updated"] >= 1
-        assert stats1["metrics_normalized"] >= 2
-        assert stats1["meta_backfilled"] >= 1
-        stats2 = legacy_import.normalize_legacy_materials(conn)
-        assert stats2["updated"] == 0
-        updated_mat = db.get_material(conn, mat["material_id"])
-        assert (
-            updated_mat["three_layer_draft"]["source_meta"]["doi"]
-            == "10.1016/j.jpowsour.2009.11.020"
-        )
-        assert [m["metric"] for m in updated_mat["three_layer_draft"]["measurements"]] == [
-            "透气度",
-            "吸液率",
-        ]
         conn.commit()
 
     app = web.create_app()
@@ -1711,7 +1702,7 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
         dom = db.get_domain(conn, "separator-coating")
         settings = db.load_model_settings(conn, include_secret=True)
     _, audit_fast, _ = agent.run_material_pipeline(
-        updated_mat,
+        mat,
         dom,
         settings,
         run_options={"refine_mode": "fast"},
@@ -1871,15 +1862,10 @@ def test_material_file_bytes_ondemand_toast_loading(temp_pg):
     assert res.data == pdf_bytes
 
 
-def test_dual_source_fusion_import_end_to_end(temp_pg, tmp_path: Path):
+def test_web_multifile_upload_si_pairing_and_dedup(temp_pg):
     import io as _io
-    import urllib.parse
-    import zipfile as _zipfile
 
     import pypdfium2 as pdfium
-
-    from material_brain import dual_import, schemas
-    from tests.test_schemas_and_sandbox import _build_synthetic_xlsx
 
     def _make_pdf() -> bytes:
         doc = pdfium.PdfDocument.new()
@@ -1888,181 +1874,235 @@ def test_dual_source_fusion_import_end_to_end(temp_pg, tmp_path: Path):
         doc.save(buf)
         return buf.getvalue()
 
-    pdf_dir = tmp_path / "corpus"
-    pdf_dir.mkdir()
-    (pdf_dir / "141.pdf").write_bytes(_make_pdf())
-    (pdf_dir / "141-SI.pdf").write_bytes(_make_pdf())
+    main_pdf = _make_pdf()
+    si_pdf = _make_pdf()
 
-    headers = [
-        "File_name",
-        "DOI",
-        "Title",
-        "Year",
-        "Journal",
-        "Material Type (Bare Separator)",
-        "Modification Type",
-        "Modification Component",
-        "Modified Thermal Treatment Temperature",
-        "Modified Thermal Shrinkage",
-    ]
-    rows = [
-        [
-            ("141.pdf", "inlineStr", ""),
-            ("10.1000/141", "inlineStr", ""),
-            ("Dual Fusion Paper 141", "inlineStr", ""),
-            ("2024", "inlineStr", ""),
-            ("JPS", "inlineStr", ""),
-            ("PE", "inlineStr", ""),
-            ("Coating", "inlineStr", ""),
-            ("Al2O3", "inlineStr", ""),
-            ("140", "inlineStr", ""),
-            ("4.0", "inlineStr", ""),
-        ],
-        [
-            ("141.pdf", "inlineStr", ""),
-            ("10.1000/141", "inlineStr", ""),
-            ("Dual Fusion Paper 141", "inlineStr", ""),
-            ("2024", "inlineStr", ""),
-            ("JPS", "inlineStr", ""),
-            ("PE", "inlineStr", ""),
-            ("Coating", "inlineStr", ""),
-            ("Al2O4", "inlineStr", ""),
-            ("140", "inlineStr", ""),
-            ("4.5", "inlineStr", ""),
-        ],
-        [
-            ("141.pdf", "inlineStr", ""),
-            ("10.1000/141", "inlineStr", ""),
-            ("Dual Fusion Paper 141", "inlineStr", ""),
-            ("2024", "inlineStr", ""),
-            ("JPS", "inlineStr", ""),
-            ("PE", "inlineStr", ""),
-            ("Coating", "inlineStr", ""),
-            ("Al2O5", "inlineStr", ""),
-            ("140", "inlineStr", ""),
-            ("5.0", "inlineStr", ""),
-        ],
-        [
-            ("107.pdf", "inlineStr", ""),
-            ("10.1000/107", "inlineStr", ""),
-            ("Offline Curated Paper 107", "inlineStr", ""),
-            ("2023", "inlineStr", ""),
-            ("JES", "inlineStr", ""),
-            ("PP", "inlineStr", ""),
-            ("Coating", "inlineStr", ""),
-            ("SiO2", "inlineStr", ""),
-            ("150", "inlineStr", ""),
-            ("3.2", "inlineStr", ""),
-        ],
-    ]
-    xlsx_path = tmp_path / "curated.xlsx"
-    xlsx_path.write_bytes(_build_synthetic_xlsx(headers, rows))
-
-    with db.connect() as conn:
-        summary = dual_import.run_dual_source_import(
-            conn,
-            excel_path=xlsx_path,
-            pdf_dir=pdf_dir,
-            domain_code="separator-coating",
-            actor="researcher",
-            mode="fast",
-        )
-
-        assert summary["matched_pdfs"] == 1
-        assert summary["merged_si_pdfs"] == 1
-        assert summary["queued"] == 1
-        assert summary["fallback_no_pdf"] == 1
-        assert summary["fallback_imported"] == 1
-        assert summary["failed"] == 0
-
-        # 141-SI.pdf must NOT create a separate material
-        si_row = conn.execute(
-            "SELECT material_id FROM materials WHERE file_name = '141-SI.pdf'"
-        ).fetchone()
-        assert si_row is None
-
-        mat_141_row = conn.execute(
-            "SELECT material_id FROM materials WHERE file_name = '141.pdf'"
-        ).fetchone()
-        assert mat_141_row is not None
-        mat_141 = db.get_material(conn, mat_141_row["material_id"])
-        assert "Page 2 (Supporting Information: 141-SI.pdf Page 1)" in mat_141["parsed_markdown"]
-        assert len(mat_141["reference_payload"]["curated_rows"]) == 3
-
-        # 107.pdf fallback -> waiting_human passing validate_three_layer with process_route & material_family
-        mat_107_row = conn.execute(
-            "SELECT material_id FROM materials WHERE file_name = '107.pdf'"
-        ).fetchone()
-        assert mat_107_row is not None
-        mat_107 = db.get_material(conn, mat_107_row["material_id"])
-        assert mat_107["origin_kind"] == "offline_curated"
-        assert mat_107["status"] == "waiting_human"
-        assert schemas.validate_three_layer(mat_107["three_layer_draft"]) == []
-        samples_107 = mat_107["three_layer_draft"]["study_units"][0]["samples"]
-        assert any(s.get("process_route") for s in samples_107)
-        assert any(s.get("material_family") for s in samples_107)
-        meas_sample_id = mat_107["three_layer_draft"]["measurements"][0]["sample_id"]
-        target_route = next(
-            s["process_route"] for s in samples_107 if s["sample_id"] == meas_sample_id
-        )
-        target_family = next(
-            s["material_family"] for s in samples_107 if s["sample_id"] == meas_sample_id
-        )
-        mat_107_id = mat_107["material_id"]
-
-    # Process queued run for 141.pdf and inspect built read-only sandbox + prompt
-    captured_sandboxes: list[tuple[str, bool, bool, str]] = []
-
-    def _capturing_runner(
-        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
-    ):
-        if stage == "material_extract":
-            sb_dir = tmp_path / f"sb_{len(captured_sandboxes)}"
-            sb_dir.mkdir(parents=True, exist_ok=True)
-            sandbox_setup(sb_dir)
-            has_curated = (sb_dir / "source" / "curated_reference.json").is_file()
-            has_page2 = (sb_dir / "source" / "pages" / "page-002.md").is_file()
-            captured_sandboxes.append((stage, has_curated, has_page2, prompt))
-        return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
-
-    assert worker.process_next_run(runner=_capturing_runner)
-    assert len(captured_sandboxes) == 1
-    _, has_curated, has_page2, extract_prompt = captured_sandboxes[0]
-    assert has_curated is True
-    assert has_page2 is True
-    assert "curated_reference.json" in extract_prompt
-    assert "原文唯一真值原则" in extract_prompt
-
-    # Confirm 107.pdf and verify /library?view=measurements&route=... and /library/export?format=xlsx
     app = web.create_app()
     client = app.test_client()
     login_html = client.get("/login").get_data(as_text=True)
     client.post(
         "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
     )
-    src_107_html = client.get(f"/sources/{mat_107_id}").get_data(as_text=True)
-    res_confirm = client.post(
-        f"/sources/{mat_107_id}/confirm",
-        data={"_csrf": _csrf(src_107_html)},
+
+    # 1. Batch upload with main + SI pair + second standalone file in fast mode
+    sources_html = client.get("/sources?new=1").get_data(as_text=True)
+    res_batch = client.post(
+        "/sources",
+        data={
+            "_csrf": _csrf(sources_html),
+            "domain_code": "separator-coating",
+            "material_type": "paper",
+            "refine_mode": "fast",
+            "file": [
+                (_io.BytesIO(main_pdf), "201.pdf"),
+                (_io.BytesIO(si_pdf), "201-SI.pdf"),
+                (_io.BytesIO(b"# Solo note\n\nContent"), "202.md"),
+            ],
+        },
+        content_type="multipart/form-data",
         follow_redirects=True,
     )
-    assert res_confirm.status_code == 200
+    assert res_batch.status_code == 200
+    body = res_batch.get_data(as_text=True)
+    assert "批量上传完成" in body
+    assert "自动跳过重复" not in body
 
-    lib_html = client.get(
-        f"/library?view=measurements&route={urllib.parse.quote(target_route)}"
-    ).get_data(as_text=True)
-    assert "Offline Curated Paper 107" in lib_html
-    assert target_route in lib_html
-    assert target_family in lib_html
+    with db.connect() as conn:
+        assert (
+            conn.execute(
+                "SELECT material_id FROM materials WHERE file_name = '201-SI.pdf'"
+            ).fetchone()
+            is None
+        )
+        m201_row = conn.execute(
+            "SELECT material_id FROM materials WHERE file_name = '201.pdf'"
+        ).fetchone()
+        assert m201_row is not None
+        m201 = db.get_material(conn, m201_row["material_id"])
+        assert "Supporting Information: 201-SI.pdf Page 1" in m201["parsed_markdown"]
+        assert m201["reference_payload"]["si_file_name"] == "201-SI.pdf"
+        run_201 = db.latest_run(conn, "material_extract", m201["material_id"])
+        assert run_201 is not None
+        assert run_201["run_options"] == {"refine_mode": "fast"}
 
-    res_xlsx = client.get("/library/export?format=xlsx")
-    assert res_xlsx.status_code == 200
-    with _zipfile.ZipFile(_io.BytesIO(res_xlsx.data)) as zf:
-        sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
-        assert "工艺路线" in sheet_xml
-        assert "材料体系" in sheet_xml
-        assert target_route in sheet_xml
-        assert target_family in sheet_xml
+    # 2. Re-uploading identical single file redirects to duplicate warning instead of creating duplicate
+    res_dup = client.post(
+        "/sources",
+        data={
+            "_csrf": _csrf(sources_html),
+            "domain_code": "separator-coating",
+            "material_type": "paper",
+            "file": (_io.BytesIO(main_pdf), "201-copy.pdf"),
+        },
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert res_dup.status_code == 200
+    assert "已自动跳过重复导入" in res_dup.get_data(as_text=True)
+
+
+def test_domain_symmetric_overlap_and_override(temp_pg):
+    import pytest
+
+    with db.connect() as conn:
+        # Small 3-metric candidate overlapping 100% with separator-coating -> blocked by default
+        with pytest.raises(ValueError, match="对称重合度"):
+            db.create_domain(
+                conn,
+                "packaging-film",
+                "包装薄膜",
+                standard_metrics="孔隙率 (%)、拉伸强度 (MPa)、热收缩率 (%)",
+            )
+        # Broad 12-metric candidate that subsumes a 3-metric domain -> also blocked symmetrically
+        db.create_domain(
+            conn,
+            "narrow-film",
+            "光学基膜",
+            standard_metrics="雾度 (%)、透光率 (%)、拉伸强度 (MPa)、断裂伸长率 (%)",
+        )
+        with pytest.raises(ValueError, match="对称重合度"):
+            db.create_domain(
+                conn,
+                "broad-film",
+                "宽泛薄膜",
+                standard_metrics="雾度、透光率、拉伸强度、断裂伸长率、厚度、密度、吸水率、熔点、Tg、模量",
+            )
+        # Explicit override allows creation
+        created = db.create_domain(
+            conn,
+            "packaging-film",
+            "包装薄膜",
+            standard_metrics="孔隙率 (%)、拉伸强度 (MPa)、热收缩率 (%)",
+            allow_overlap=True,
+        )
+        assert created["domain_code"] == "packaging-film"
+
+
+def test_failed_failover_cost_recorded_in_provenance(temp_pg, monkeypatch, tmp_path: Path):
+    import json as _json
+    from types import SimpleNamespace
+
+    with db.connect() as conn:
+        db.upsert_model_endpoint(
+            conn,
+            endpoint_id="ep-primary",
+            name="主节点",
+            provider_base_url="https://api.example.com",
+            api_key="sk-test-primary-1234",
+            model="gpt-6.3-astra",
+            actor="researcher",
+        )
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="Failover Cost Paper",
+            source_uri="",
+            file_name="fail_cost.md",
+            file_sha256="fail-cost-sha",
+            file_bytes=b"content",
+            parsed_markdown="## Page 1\n\ncontent",
+            created_by="researcher",
+            status="running",
+        )
+        db.enqueue_run(conn, "material_extract", mat["material_id"], mat["revision"], "researcher")
+        conn.commit()
+
+    real_popen = agent.subprocess.Popen
+
+    def _fake_popen(*args, **kwargs):
+        cmd = args[0] if args else []
+        if not any("claude" in str(part) for part in cmd):
+            return real_popen(*args, **kwargs)
+        stdout_f = kwargs["stdout"]
+        envelope = {
+            "is_error": True,
+            "subtype": "error_during_execution",
+            "usage": {"input_tokens": 500, "output_tokens": 120},
+            "total_cost_usd": 0.042,
+        }
+        stdout_f.write(_json.dumps(envelope).encode("utf-8"))
+        stdout_f.flush()
+        return SimpleNamespace(pid=99999, returncode=0, poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(agent.shutil, "which", lambda *_a, **_kw: "/usr/bin/claude")
+    monkeypatch.setattr(agent.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(agent, "_stop_process", lambda *_a, **_kw: None)
+
+    assert worker.process_next_run() is True
+    with db.connect() as conn:
+        run = db.latest_run(conn, "material_extract", mat["material_id"])
+        assert run is not None
+        assert run["state"] == "failed"
+        assert isinstance(run["provenance"], list) and len(run["provenance"]) == 1
+        assert run["provenance"][0]["total_cost_usd"] == pytest.approx(0.126)
+        assert run["provenance"][0]["usage"]["input_tokens"] == 1500
+        summary = db.summarize_cost_totals(conn)
+        assert summary["total_cost_usd"] >= 0.126
+
+
+def test_failover_fail_then_succeed_aggregates_total_cost(temp_pg, monkeypatch, tmp_path: Path):
+    import json as _json
+    from types import SimpleNamespace
+
+    with db.connect() as conn:
+        db.upsert_model_endpoint(
+            conn,
+            endpoint_id="ep-primary",
+            name="主节点",
+            provider_base_url="https://api.example.com",
+            api_key="sk-test-primary-1234",
+            model="gpt-6.3-astra",
+            actor="researcher",
+        )
+        settings = db.load_model_settings(conn, include_secret=True)
+
+    real_popen = agent.subprocess.Popen
+    call_no = {"n": 0}
+
+    def _fake_popen(*args, **kwargs):
+        cmd = args[0] if args else []
+        if not any("claude" in str(part) for part in cmd):
+            return real_popen(*args, **kwargs)
+        call_no["n"] += 1
+        stdout_f = kwargs["stdout"]
+        if call_no["n"] == 1:
+            envelope = {
+                "is_error": True,
+                "subtype": "error_during_execution",
+                "usage": {"input_tokens": 400, "output_tokens": 80},
+                "total_cost_usd": 0.031,
+            }
+        else:
+            envelope = {
+                "is_error": False,
+                "subtype": "success",
+                "usage": {"input_tokens": 600, "output_tokens": 120},
+                "total_cost_usd": 0.049,
+                "structured_output": {"ok": True},
+            }
+        stdout_f.write(_json.dumps(envelope).encode("utf-8"))
+        stdout_f.flush()
+        return SimpleNamespace(pid=99999, returncode=0, poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(agent.shutil, "which", lambda *_a, **_kw: "/usr/bin/claude")
+    monkeypatch.setattr(agent.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(agent, "_stop_process", lambda *_a, **_kw: None)
+
+    out, prov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: (wd / "source").mkdir(parents=True, exist_ok=True),
+        settings,
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"ok": True}
+    assert prov["attempt_count"] == 2
+    assert prov["usage"]["input_tokens"] == 1000
+    assert prov["usage"]["output_tokens"] == 200
+    assert prov["total_cost_usd"] == pytest.approx(0.08)
 
 
 def test_settings_cost_ledger_and_csv_export(temp_pg):

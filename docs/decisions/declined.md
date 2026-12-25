@@ -13,3 +13,6 @@
 
 ## 4. 旧版 git submodule 同步机制
 - **否决**：不再使用 `dev-rules` submodule、`dev-rules/sync.sh` 或线上脚本拉取更新，所有规则与检查脚本随 `cc-switch` 离线治理包版本化锁定。
+
+## 5. 在主仓保留一次性历史异构宽表与旧库迁移脚本
+- **否决**：不在主仓维护针对特定历史非标宽表（`dual_import`）或旧版 MaterialSpace 库（`legacy_import`）的一次性迁移脚本；历史数据迁移完成后即退役，后续外部批量数据须先按 MB 标准格式适配，日常录入统一走产品页面或标准目录 `batch-import`。

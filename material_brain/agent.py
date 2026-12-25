@@ -55,9 +55,32 @@ ALLOWED_EFFORTS = ("", "low", "medium", "high")
 class AgentExecutionError(RuntimeError):
     """Safe-to-display Agent CLI error without leaking credentials."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, failed_provenance: dict | None = None):
         self.code = code
+        self.failed_provenance = failed_provenance
         super().__init__(f"{code}: {message}")
+
+
+_USAGE_TOKEN_KEYS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+)
+
+
+def _extract_usage_and_cost(envelope: object) -> tuple[dict[str, int], float | None]:
+    if not isinstance(envelope, dict):
+        return {}, None
+    raw_usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
+    usage = {k: v for k, v in raw_usage.items() if k in _USAGE_TOKEN_KEYS and isinstance(v, int)}
+    raw_cost = envelope.get("total_cost_usd")
+    cost = (
+        float(raw_cost)
+        if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool)
+        else None
+    )
+    return usage, cost
 
 
 def validate_agent_tools(tools: list[str] | tuple[str, ...]) -> list[str]:
@@ -103,12 +126,12 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "请抽取正交三层架构信息并严格满足 JSON Schema：\n"
             "1. `source_meta`：若为论文或专利，提取 `original_title`（原文标题）、`doi`、`year`（发表年份）、`venue`（期刊或专利局），无则填空串。\n"
             "2. `abstract_zh`：仅客观概括原文的研究对象、方法、核心实测结果与结论，**严禁**将外部 `{focus_hints}` 中的未测目标温区或外部评价标准写入 `abstract_zh`。\n"
-            "3. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition，以及可选的 `process_route` 工艺路线分类如 表面涂覆/气相沉积涂覆/静电纺丝/有机-无机共混复合/化学接枝/相分离自支撑膜/凝胶复合膜/基膜对照 与 `material_family` 材料体系分类；role 用中文如 对照组/实验组/参比组）。\n"
-            "   - **全对比样品建档**：凡参与表格或曲线图对比的样品（例如 ACS-1 至 ACS-4）均须在对应单元 `samples` 中完整列出，不得因无文字逐点数值而省略；\n"
-            "   - **具体化学名、防颠倒与配方要素收口**：严格对照 `{formulation_slots}` 保留原文具体化学名、牌号、粒径、质量比及集流体/基材（例如写清 `MCMB（介相碳微球）/铜箔`、`LiCoO2/铝箔`，禁止笼统简写为“碳负极”；配方比例必须忠实原文严禁颠倒）。填料/粘结剂比例、粒径、溶剂比例、固液比、正负极与电解液体系等配方工艺要素统一用分号清晰写入 `samples[].composition`。\n"
+            "3. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition，以及可选的 `process_route` 工艺路线分类与 `material_family` 材料体系分类——优先对齐 `{formulation_slots}` 中列出的技术路线与材料体系类别；role 用中文如 对照组/实验组/参比组）。\n"
+            "   - **全对比样品建档**：凡参与表格或曲线图对比的样品均须在对应单元 `samples` 中完整列出，不得因无文字逐点数值而省略；\n"
+            "   - **具体化学名、防颠倒与配方要素收口**：严格对照 `{formulation_slots}` 保留原文具体化学名、牌号、粒径、质量比及测试载体/基材（禁止笼统简写，配方比例必须忠实原文严禁颠倒）。各配方组分比例、粒径、溶剂与测试体系等要素统一用分号清晰写入 `samples[].composition`。\n"
             "4. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id。\n"
-            "   - metric 优先对齐 `{standard_metrics}` 中的标准中文名称与常用单位（如 `吸液率`、`离子电导率`、`容量保持率`、`热收缩率`，循环圈数如“200次循环”写入 `conditions` 而非写进 `metric`），conditions 使用自然中文表述，严禁输出英文 snake_case 或 `key=value` 串；\n"
-            "   - **配方与性能解耦**：`measurements` 仅保留可横向对比的物化/电化学实测性能与关键几何尺寸（如基底厚度、隔膜总厚度、涂层厚度、孔隙率、吸液率、离子电导率、热收缩率、放电容量、容量保持率、库仑效率、高倍率相对容量）；**严禁将纯配方配比（如“Al2O3与PLSS质量比”、“浆料溶剂组成与比例”）或测试体系描述（如“电极厚度”、“面容量”）塞入 `measurements`**，这些信息应归入 `samples[].composition`；\n"
+            "   - metric 优先对齐 `{standard_metrics}` 中的标准中文名称与常用单位（测试工况、循环圈数等写入 `conditions` 而非写进 `metric`），conditions 使用自然中文表述，严禁输出英文 snake_case 或 `key=value` 串；\n"
+            "   - **配方与性能解耦**：`measurements` 仅保留可横向对比的物化/服役实测性能与关键几何尺寸（对齐 `{standard_metrics}`）；**严禁将纯配方配比、助剂/溶剂比例或测试装置条件描述塞入 `measurements`**，这些信息应归入 `samples[].composition` 或 `conditions`；\n"
             "   - **按需精准读图（严禁逐页全读 PNG）**：若 `source/metadata.json` 的 `page_images` 存在图像，先通过 `source/fulltext.md` 定位含有关键性能对比曲线（如循环寿命终点、高倍率相对容量、多温度点热收缩）且正文与表格未给出全部样品逐点数值的具体页码，**仅对那 1–3 个关键图表页调用 `Read` 查看对应的 `source/page_images/page-001.png`（完整清单见 `source/metadata.json`）**，严禁把封面、纯文字页或参考文献页的 PNG 全部打开；从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
             "5. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
             "6. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值或图表所在页。\n"
@@ -616,8 +639,11 @@ def _invoke_single_endpoint(
             if len(raw) > MAX_OUTPUT_BYTES:
                 raise AgentExecutionError("AGENT_OUTPUT_LIMIT", "Agent 响应超过 4 MB 安全限额")
 
+    failed_usage: dict[str, int] = {}
+    failed_cost: float | None = None
     try:
         envelope = json.loads(raw.decode("utf-8"))
+        failed_usage, failed_cost = _extract_usage_and_cost(envelope)
         if (
             not isinstance(envelope, dict)
             or envelope.get("is_error")
@@ -630,8 +656,15 @@ def _invoke_single_endpoint(
         if not isinstance(output, dict):
             raise TypeError("expected dict output")
     except (ValueError, TypeError, UnicodeDecodeError) as exc:
+        failed_prov = (
+            {"usage": failed_usage, "total_cost_usd": failed_cost}
+            if (failed_usage or failed_cost is not None)
+            else None
+        )
         raise AgentExecutionError(
-            "AGENT_INVALID_JSON", f"Agent 未返回合法 JSON 结构化结果: {exc}"
+            "AGENT_INVALID_JSON",
+            f"Agent 未返回合法 JSON 结构化结果: {exc}",
+            failed_provenance=failed_prov,
         ) from None
 
     duration_ms = round((time.monotonic() - started) * 1000)
@@ -693,6 +726,12 @@ def invoke_claude_sandbox(
     pending_retry_ep: dict | None = None
     attempt_trace: list[dict] = []
     last_err: AgentExecutionError | None = None
+    last_ep: dict | None = None
+    last_model = ""
+    total_failed_duration_ms = 0
+    aggregated_failed_usage: dict[str, int] = {}
+    aggregated_failed_cost = 0.0
+    has_failed_cost = False
     cursor = 0
 
     for attempt_no in range(1, max_attempts + 1):
@@ -752,7 +791,16 @@ def invoke_claude_sandbox(
                     "duration_ms": duration_ms,
                 }
             )
-            usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
+            usage, raw_cost = _extract_usage_and_cost(envelope)
+            merged_usage = dict(aggregated_failed_usage)
+            for k, v in usage.items():
+                merged_usage[k] = merged_usage.get(k, 0) + v
+            if raw_cost is not None or has_failed_cost:
+                total_cost: float | None = round(
+                    aggregated_failed_cost + (raw_cost if raw_cost is not None else 0.0), 6
+                )
+            else:
+                total_cost = None
             provenance = {
                 "stage": stage,
                 "agent": "claude",
@@ -768,23 +816,12 @@ def invoke_claude_sandbox(
                 "execution_id": execution_id,
                 "started_at": started_at,
                 "completed_at": datetime.now(UTC).isoformat(),
-                "duration_ms": duration_ms,
+                "duration_ms": duration_ms + total_failed_duration_ms,
                 "input_hash": _hash({"prompt": final_prompt, "stage": stage}),
                 "schema_hash": _hash(schema),
                 "output_hash": _hash(output),
-                "usage": {
-                    k: v
-                    for k, v in usage.items()
-                    if k
-                    in {
-                        "input_tokens",
-                        "output_tokens",
-                        "cache_read_input_tokens",
-                        "cache_creation_input_tokens",
-                    }
-                    and isinstance(v, int)
-                },
-                "total_cost_usd": envelope.get("total_cost_usd"),
+                "usage": merged_usage,
+                "total_cost_usd": total_cost,
             }
             if "_page_image_count" in envelope:
                 provenance["page_image_count"] = envelope["_page_image_count"]
@@ -794,19 +831,32 @@ def invoke_claude_sandbox(
             return output, provenance
         except AgentExecutionError as exc:
             last_err = exc
-            attempt_trace.append(
-                {
-                    "attempt": attempt_no,
-                    "endpoint_id": ep["endpoint_id"],
-                    "endpoint_name": ep["name"],
-                    "model": chosen_model,
-                    "model_override_fallback": is_model_fallback,
-                    "status": "failed",
-                    "error_code": exc.code,
-                    "error": str(exc)[:200],
-                    "duration_ms": round((time.monotonic() - t0) * 1000),
-                }
-            )
+            last_ep = ep
+            last_model = chosen_model
+            dur_ms = round((time.monotonic() - t0) * 1000)
+            total_failed_duration_ms += dur_ms
+            trace_entry: dict = {
+                "attempt": attempt_no,
+                "endpoint_id": ep["endpoint_id"],
+                "endpoint_name": ep["name"],
+                "model": chosen_model,
+                "model_override_fallback": is_model_fallback,
+                "status": "failed",
+                "error_code": exc.code,
+                "error": str(exc)[:200],
+                "duration_ms": dur_ms,
+            }
+            if isinstance(exc.failed_provenance, dict):
+                fp_usage, fp_cost = _extract_usage_and_cost(exc.failed_provenance)
+                if fp_usage:
+                    trace_entry["usage"] = fp_usage
+                    for k, v in fp_usage.items():
+                        aggregated_failed_usage[k] = aggregated_failed_usage.get(k, 0) + v
+                if fp_cost is not None:
+                    trace_entry["total_cost_usd"] = fp_cost
+                    aggregated_failed_cost += fp_cost
+                    has_failed_cost = True
+            attempt_trace.append(trace_entry)
             if use_override and model_override != ep["model"] and _is_unsupported_model_error(exc):
                 fallback_model_eps.add(ep["endpoint_id"])
                 pending_retry_ep = ep
@@ -816,9 +866,26 @@ def invoke_claude_sandbox(
                 sleep_fn(min(5.0, 1.5 * attempt_no))
 
     if last_err is not None:
+        failed_summary = None
+        if attempt_trace and last_ep is not None:
+            failed_summary = {
+                "stage": stage,
+                "status": "failed",
+                "agent": "claude",
+                "model": last_model,
+                "endpoint_id": last_ep["endpoint_id"],
+                "endpoint_name": last_ep["name"],
+                "attempt_count": len(attempt_trace),
+                "attempt_trace": attempt_trace,
+                "duration_ms": total_failed_duration_ms,
+                "completed_at": datetime.now(UTC).isoformat(),
+                "usage": aggregated_failed_usage,
+                "total_cost_usd": round(aggregated_failed_cost, 6) if has_failed_cost else None,
+            }
         raise AgentExecutionError(
             last_err.code,
             f"{str(last_err).split(': ', 1)[-1]}（已尝试 {len(attempt_trace)} 次）",
+            failed_provenance=failed_summary,
         )
     raise AgentExecutionError("AGENT_FAILED", "所有模型服务节点均不可用")
 

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import json
 import os
 import sys
 from pathlib import Path
 
-from . import db, dual_import, legacy_import, parser, schemas, seed
+from . import db, parser, schemas, seed
 
 
 def main() -> None:
@@ -20,15 +19,6 @@ def main() -> None:
     account.add_argument("username")
     seed_cmd = commands.add_parser("seed-demo", help="写入待核对样本与演示研发任务")
     seed_cmd.add_argument("--actor", default="researcher")
-    imp_cmd = commands.add_parser(
-        "import-legacy-20", help="从旧 MaterialSpace PostgreSQL 无损导入 20 篇论文与 PDF"
-    )
-    imp_cmd.add_argument("--legacy-dsn", required=True)
-    imp_cmd.add_argument("--actor", default="researcher")
-    norm_cmd = commands.add_parser(
-        "normalize-legacy", help="归一化历史素材指标名称并补齐文献元数据"
-    )
-    norm_cmd.add_argument("--dry-run", action="store_true")
     batch_cmd = commands.add_parser("batch-import", help="批量导入目录 PDF 至素材库并入队异步解析")
     batch_cmd.add_argument("--dir", required=True, dest="source_dir")
     batch_cmd.add_argument("--domain", required=True, dest="domain_code")
@@ -36,20 +26,6 @@ def main() -> None:
     batch_cmd.add_argument("--mode", default="fast", choices=["fast", "thorough"])
     batch_cmd.add_argument("--limit", type=int, default=0)
     batch_cmd.add_argument("--actor", default="researcher")
-
-    dual_cmd = commands.add_parser(
-        "dual-import", help="双源融合导入：离线整理 Excel + 原文 PDF/SI 语料库"
-    )
-    dual_cmd.add_argument("--excel", required=True)
-    dual_cmd.add_argument("--pdf-dir", required=True)
-    dual_cmd.add_argument("--domain", default="separator-coating", dest="domain_code")
-    dual_cmd.add_argument("--mode", default="thorough", choices=["fast", "thorough"])
-    dual_cmd.add_argument("--limit", type=int, default=0)
-    dual_cmd.add_argument("--stage-only", action="store_true")
-    dual_cmd.add_argument("--confirm-fallback", action="store_true")
-    dual_cmd.add_argument("--dry-run", action="store_true")
-    dual_cmd.add_argument("--report-json", default="")
-    dual_cmd.add_argument("--actor", default="researcher")
     serve = commands.add_parser("serve", help="启动 MB Web 服务与后台 Agent Worker")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8768)
@@ -72,38 +48,11 @@ def main() -> None:
             db.init_schema(conn)
             seed.seed_demo(conn, actor=args.actor)
             conn.commit()
-    elif args.command == "import-legacy-20":
-        with db.connect() as conn:
-            db.init_schema(conn)
-            imported = legacy_import.import_legacy_papers(args.legacy_dsn, conn, actor=args.actor)
-            conn.commit()
-        print(f"imported {len(imported)} papers: {', '.join(imported)}")
-    elif args.command == "normalize-legacy":
-        with db.connect() as conn:
-            db.init_schema(conn)
-            stats = legacy_import.normalize_legacy_materials(conn, dry_run=args.dry_run)
-            if not args.dry_run:
-                conn.commit()
-        print(
-            f"normalize-legacy ({'dry-run' if args.dry_run else 'applied'}): "
-            f"scanned={stats['scanned']}, updated={stats['updated']}, "
-            f"metrics_normalized={stats['metrics_normalized']}, meta_backfilled={stats['meta_backfilled']}"
-        )
     elif args.command == "batch-import":
         stats = _run_batch_import(args)
         print(
             f"batch-import: queued={stats['queued']}, skipped_dup={stats['skipped_dup']}, "
             f"failed={stats['failed']}"
-        )
-    elif args.command == "dual-import":
-        stats = _run_dual_import(args)
-        print(
-            f"dual-import ({'dry-run' if args.dry_run else 'applied'}): "
-            f"total={stats['total_papers']}, matched={stats['matched_pdfs']}, "
-            f"merged_si={stats['merged_si_pdfs']}, queued={stats['queued']}, "
-            f"staged={stats['staged']}, fallback={stats['fallback_imported']}, "
-            f"skipped_dup={stats['skipped_dup']}, failed={stats['failed']}, "
-            f"warning_papers={stats['warning_papers']}"
         )
     elif args.command == "serve":
         from waitress import serve as run_waitress
@@ -118,55 +67,11 @@ def main() -> None:
             worker.stop()
 
 
-def _run_dual_import(args) -> dict:
-    excel_path = Path(args.excel).expanduser()
-    pdf_dir = Path(args.pdf_dir).expanduser()
-    if not excel_path.is_file():
-        raise SystemExit(f"Excel 文件不存在: {excel_path}")
-    if not pdf_dir.is_dir():
-        raise SystemExit(f"PDF 目录不存在: {pdf_dir}")
-
-    if args.dry_run:
-        stats = dual_import.run_dual_source_import(
-            None,
-            excel_path=excel_path,
-            pdf_dir=pdf_dir,
-            domain_code=args.domain_code,
-            actor=args.actor,
-            mode=args.mode,
-            limit=args.limit,
-            stage_only=args.stage_only,
-            confirm_fallback=args.confirm_fallback,
-            dry_run=True,
-        )
-    else:
-        with db.connect() as conn:
-            db.init_schema(conn)
-            stats = dual_import.run_dual_source_import(
-                conn,
-                excel_path=excel_path,
-                pdf_dir=pdf_dir,
-                domain_code=args.domain_code,
-                actor=args.actor,
-                mode=args.mode,
-                limit=args.limit,
-                stage_only=args.stage_only,
-                confirm_fallback=args.confirm_fallback,
-                dry_run=False,
-            )
-
-    if args.report_json:
-        report_path = Path(args.report_json).expanduser()
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
-    return stats
-
-
 def _run_batch_import(args) -> dict[str, int]:
     src_dir = Path(args.source_dir).expanduser()
     if not src_dir.is_dir():
         raise SystemExit(f"目录不存在: {src_dir}")
-    corpus = dual_import.discover_pdf_corpus(src_dir)
+    corpus = parser.discover_pdf_corpus(src_dir)
     pairs = list(corpus.values())
     if args.limit and args.limit > 0:
         pairs = pairs[: args.limit]
@@ -177,7 +82,9 @@ def _run_batch_import(args) -> dict[str, int]:
         existing_shas = {
             r["file_sha256"]
             for r in conn.execute(
-                "SELECT file_sha256 FROM materials WHERE status != 'deleted' AND file_sha256 != ''"
+                "SELECT file_sha256 FROM materials "
+                "WHERE domain_code = %s AND status != 'deleted' AND file_sha256 != ''",
+                (args.domain_code,),
             ).fetchall()
         }
         for pair in pairs:
@@ -195,7 +102,7 @@ def _run_batch_import(args) -> dict[str, int]:
                 ref_payload: dict | None = None
                 if si_path is not None:
                     si_pages, _ = parser.parse_source_bytes(si_path.name, si_path.read_bytes())
-                    _, parsed_md, si_pages_list, main_count = dual_import.merge_main_and_si_pages(
+                    _, parsed_md, si_pages_list, main_count = parser.merge_main_and_si_pages(
                         main_pages, si_pages, si_path.name
                     )
                     ref_payload = {
