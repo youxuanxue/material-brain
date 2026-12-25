@@ -23,6 +23,10 @@
     <span class="label">材料领域</span>
     <span class="val mono">{{ domains|length }} 个</span>
   </div>
+  <div class="status-metric">
+    <span class="label">累计费用</span>
+    <span class="val mono">${{ "%.2f"|format(cost_summary.total_cost_usd) }} <small style="color:#94a3b8;font-weight:400;">({{ cost_summary.total_calls }} 次调用)</small></span>
+  </div>
 </div>
 
 {% if saved_msg %}<div class="alert alert-ok">{{ saved_msg }}</div>{% endif %}
@@ -40,6 +44,10 @@
     <a href="/settings?tab=runtime" class="{% if tab == 'runtime' %}active{% endif %}">
       <span>模型服务</span>
       <span class="badge">{{ "已就绪" if cfg.api_key_configured else "待配置" }}</span>
+    </a>
+    <a href="/settings?tab=costs" class="{% if tab == 'costs' %}active{% endif %}">
+      <span>费用清单</span>
+      <span class="badge mono">${{ "%.2f"|format(cost_summary.total_cost_usd) }}</span>
     </a>
   </aside>
 
@@ -335,14 +343,148 @@
       })();
     </script>
 
+    {% elif tab == 'costs' %}
+    <div class="panel settings-panel">
+      <div class="agent-header" style="margin-bottom:14px;padding-bottom:14px;">
+        <div>
+          <h2 style="margin:0;">费用清单与调用审计</h2>
+          <p class="meta" style="margin:6px 0 0;">汇总全部 Agent 运行任务的模型调用次数、Token 消耗、耗时与费用明细，支持多维筛选与 CSV 审计导出。</p>
+        </div>
+        <a class="btn btn-sm btn-secondary" style="flex-shrink:0;"
+           href="/settings/costs/export?kind={{ cost_kind|urlencode }}&state={{ cost_state|urlencode }}&days={{ cost_days }}&q={{ cost_q|urlencode }}">导出审计 CSV</a>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px;">
+        <div class="panel" style="margin:0;padding:12px 14px;background:var(--surface-sub);">
+          <div class="meta" style="font-size:12px;">累计费用（USD）</div>
+          <div class="mono" style="font-size:20px;font-weight:700;margin-top:4px;">${{ "%.4f"|format(ledger.summary.total_cost_usd) }}</div>
+          <div class="meta" style="font-size:12px;margin-top:4px;">单次均价 <span class="mono">${{ "%.4f"|format(ledger.summary.avg_cost_per_run) }}</span></div>
+        </div>
+        <div class="panel" style="margin:0;padding:12px 14px;background:var(--surface-sub);">
+          <div class="meta" style="font-size:12px;">总调用 / 任务数</div>
+          <div class="mono" style="font-size:20px;font-weight:700;margin-top:4px;">{{ ledger.summary.total_calls }} 次</div>
+          <div class="meta" style="font-size:12px;margin-top:4px;">成功 <span class="mono">{{ ledger.summary.succeeded_runs }} / {{ ledger.summary.total_runs }}</span> 次任务</div>
+        </div>
+        <div class="panel" style="margin:0;padding:12px 14px;background:var(--surface-sub);">
+          <div class="meta" style="font-size:12px;">Token 消耗</div>
+          <div class="mono" style="font-size:13px;font-weight:600;margin-top:6px;">输入 {{ ledger.summary.input_tokens }} · 输出 {{ ledger.summary.output_tokens }}</div>
+          <div class="meta" style="font-size:12px;margin-top:4px;">缓存读取 <span class="mono">{{ ledger.summary.cache_read_tokens }}</span></div>
+        </div>
+        <div class="panel" style="margin:0;padding:12px 14px;background:var(--surface-sub);">
+          <div class="meta" style="font-size:12px;">按业务类型分布</div>
+          <div style="margin-top:6px;font-size:12px;line-height:1.5;">
+            {% for bk in ledger.summary.by_kind %}
+            <div>{{ bk.label }}：<span class="mono">${{ "%.4f"|format(bk.cost_usd) }}</span> <span class="meta">({{ bk.runs }})</span></div>
+            {% else %}
+            <span class="meta">暂无记录</span>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+
+      <form method="get" action="/settings" class="row-actions" style="flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+        <input type="hidden" name="tab" value="costs">
+        <select name="kind" style="width:auto;" aria-label="业务类型筛选">
+          <option value="">全部业务类型</option>
+          <option value="material_extract" {% if cost_kind == 'material_extract' %}selected{% endif %}>素材解析与核对</option>
+          <option value="rd_plan" {% if cost_kind == 'rd_plan' %}selected{% endif %}>研发方案设计</option>
+          <option value="rd_feedback" {% if cost_kind == 'rd_feedback' %}selected{% endif %}>实验回流评估</option>
+        </select>
+        <select name="state" style="width:auto;" aria-label="任务状态筛选">
+          <option value="">全部状态</option>
+          <option value="succeeded" {% if cost_state == 'succeeded' %}selected{% endif %}>成功</option>
+          <option value="failed" {% if cost_state == 'failed' %}selected{% endif %}>失败</option>
+          <option value="running" {% if cost_state == 'running' %}selected{% endif %}>运行中</option>
+          <option value="queued" {% if cost_state == 'queued' %}selected{% endif %}>排队中</option>
+        </select>
+        <select name="days" style="width:auto;" aria-label="时间范围筛选">
+          <option value="0" {% if cost_days == 0 %}selected{% endif %}>全部时间</option>
+          <option value="7" {% if cost_days == 7 %}selected{% endif %}>近 7 天</option>
+          <option value="30" {% if cost_days == 30 %}selected{% endif %}>近 30 天</option>
+        </select>
+        <input type="text" name="q" value="{{ cost_q }}" placeholder="检索任务ID、标题、文件名、模型或操作人…" style="width:240px;max-width:100%;margin-top:0;">
+        <button class="btn btn-sm">筛选</button>
+        <a href="/settings?tab=costs" class="meta">重置</a>
+      </form>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>完成时间</th>
+              <th>业务类型 / 状态</th>
+              <th>关联对象</th>
+              <th>模型与阶段明细</th>
+              <th>Token（入/出/缓存）</th>
+              <th>耗时</th>
+              <th>费用 (USD)</th>
+              <th>操作人</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in ledger["items"] %}
+            <tr>
+              <td class="mono" style="font-size:12px;white-space:nowrap;">
+                {{ item.completed_at.strftime('%Y-%m-%d %H:%M') if item.completed_at else (item.started_at.strftime('%Y-%m-%d %H:%M') if item.started_at else '-') }}
+              </td>
+              <td>
+                <div><strong>{{ item.target_kind_label }}</strong></div>
+                <span class="badge mono">{{ item.state }}</span>
+                <span class="meta mono" style="font-size:11px;">{{ item.run_id }}</span>
+              </td>
+              <td>
+                <a href="{{ item.target_url }}"><strong>{{ item.target_title or item.target_id }}</strong></a>
+                {% if item.file_name %}<div class="meta" style="font-size:12px;">{{ item.file_name }}</div>{% endif %}
+                {% if item.domain_name %}<span class="badge">{{ item.domain_name }}</span>{% endif %}
+              </td>
+              <td>
+                <div class="mono" style="font-size:12px;">{{ item.models|join(', ') or '-' }}</div>
+                {% if item.endpoints %}<div class="meta" style="font-size:11.5px;">节点：{{ item.endpoints|join(', ') }}</div>{% endif %}
+                {% if item.stages %}
+                <details style="margin-top:4px;">
+                  <summary style="font-size:12px;cursor:pointer;">{{ item.call_count }} 次调用明细</summary>
+                  <div style="margin-top:4px;font-size:11.5px;line-height:1.5;">
+                    {% for st in item.stages %}
+                    <div class="mono">{{ st.stage }} · {{ st.model or '-' }} · {{ "%.2f"|format(st.duration_ms / 1000.0) }}s · ${{ "%.4f"|format(st.cost_usd) }}</div>
+                    {% endfor %}
+                  </div>
+                </details>
+                {% endif %}
+              </td>
+              <td class="mono" style="font-size:12px;white-space:nowrap;">
+                {{ item.input_tokens }} / {{ item.output_tokens }} / {{ item.cache_read_tokens }}
+              </td>
+              <td class="mono" style="font-size:12px;white-space:nowrap;">
+                {{ "%.2f"|format(item.duration_ms / 1000.0) }} s
+              </td>
+              <td class="mono" style="font-weight:600;white-space:nowrap;">
+                ${{ "%.4f"|format(item.cost_usd) }}
+              </td>
+              <td class="mono" style="font-size:12px;">{{ item.created_by }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="8" class="meta">暂无匹配的费用与调用记录。</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     {% else %}
     <div class="panel settings-panel">
-      <div class="agent-header" style="margin-bottom:16px;padding-bottom:14px;">
+      <div class="agent-header" style="margin-bottom:12px;padding-bottom:14px;">
         <div>
           <h2 style="margin:0;">材料领域</h2>
-          <p class="meta" style="margin:6px 0 0;">管理平台支持的材料方向（如隔膜涂层、医药橡胶），在素材库、科学库与研发空间中共用。</p>
+          <p class="meta" style="margin:6px 0 0;">管理平台支持的材料方向（如电池隔膜、药用弹性体密封件），在素材库、科学库与研发空间中共用。</p>
         </div>
         <button type="button" id="btn-toggle-new-domain" class="btn btn-sm" aria-expanded="false" aria-controls="new-domain-drawer" style="flex-shrink:0;">+ 新增领域</button>
+      </div>
+
+      <div style="margin-bottom:14px;padding:10px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-sub);font-size:12.5px;line-height:1.55;">
+        <strong>领域划分三原则：</strong>
+        <span>1) <b>同台竞技原则</b>：相同服役测试指标体系（指标重合 ≥70%）合并为同一领域，不同工艺写入配方要素与 <code>process_route</code>；</span>
+        <span>2) <b>产业组件锚定</b>：按功能组件与权威标准（<code>authority_ref</code>）命名并归组（<code>domain_group</code>）；</span>
+        <span>3) <b>正交双维</b>：领域管指标边界，样品管工艺路线与材料体系。</span>
       </div>
 
       <section id="new-domain-drawer" hidden style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border);">
@@ -352,6 +494,8 @@
           <div class="field-grid-2" style="margin-bottom:14px;">
             <label>领域代号（英文或数字，如 solid-electrolyte）<input type="text" name="domain_code" placeholder="solid-electrolyte" required></label>
             <label>领域名称<input type="text" name="name" placeholder="固态电解质" required></label>
+            <label>所属产业分组（domain_group）<input type="text" name="domain_group" placeholder="电化学储能"></label>
+            <label>权威分类/标准锚点（authority_ref）<input type="text" name="authority_ref" placeholder="CPC H01M 10/0562"></label>
             <label>简介<input type="text" name="description" placeholder="硫化物/氧化物固态电解质界面稳定性"></label>
             <label>关注重点<input type="text" name="focus_hints" placeholder="关注离子电导率、界面阻抗、临界电流密度"></label>
             <label>标准指标与首选单位
@@ -376,7 +520,11 @@
           <tbody>
             {% for d in domains %}
             <tr>
-              <td style="white-space:nowrap;"><strong>{{ d.name }}</strong></td>
+              <td>
+                <strong>{{ d.name }}</strong>
+                {% if d.domain_group %}<br><span class="badge">{{ d.domain_group }}</span>{% endif %}
+                {% if d.authority_ref %}<br><span class="badge mono" style="font-size:11px;">{{ d.authority_ref }}</span>{% endif %}
+              </td>
               <td>
                 <div>{{ d.description or '-' }}</div>
                 {% if d.focus_hints %}<div class="meta" style="margin-top:4px;font-size:12px;">关注：{{ d.focus_hints }}</div>{% endif %}
@@ -388,11 +536,13 @@
               <td>
                 <details>
                   <summary>编辑</summary>
-                  <form method="post" action="/settings/domains" style="margin-top:8px;min-width:300px;">
+                  <form method="post" action="/settings/domains" style="margin-top:8px;min-width:220px;max-width:100%;">
                     <input type="hidden" name="_csrf" value="{{ csrf }}">
                     <input type="hidden" name="mode" value="update">
                     <input type="hidden" name="domain_code" value="{{ d.domain_code }}">
                     <label>领域名称<input type="text" name="name" value="{{ d.name }}" required></label>
+                    <label>所属产业分组<input type="text" name="domain_group" value="{{ d.domain_group or '' }}"></label>
+                    <label>权威分类/标准锚点<input type="text" name="authority_ref" value="{{ d.authority_ref or '' }}"></label>
                     <label>简介<input type="text" name="description" value="{{ d.description }}"></label>
                     <label>关注重点<input type="text" name="focus_hints" value="{{ d.focus_hints }}"></label>
                     <label>标准指标与首选单位<textarea name="standard_metrics" rows="2">{{ d.standard_metrics }}</textarea></label>

@@ -95,7 +95,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_effort": "",
         "default_system_prompt": "",
         "default_prompt_template": (
-            "你是 MaterialBrain（MB）材料科学知识抽取专家。请查看 `source/metadata.json`、`source/fulltext.md`、`source/pages/page-*.md`；若存在 `source/page_images/page-*.png`，请用 `Read` 查看图表与图像。\n"
+            "你是 MaterialBrain（MB）材料科学知识抽取专家。请先读取 `source/metadata.json` 与 `source/fulltext.md`（`source/fulltext.md` 已包含按 `## Page N` 组织的完整全文，**无需再逐个读取 `source/pages/page-*.md`**，仅在按页定位局部核对时按需读单页）。\n"
             "目标领域：{domain_name}（{domain_description}）；检索关注重点：{focus_hints}。\n"
             "领域推荐标准指标与单位：{standard_metrics}\n"
             "领域样品配方与体系要素：{formulation_slots}\n"
@@ -103,13 +103,13 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "请抽取正交三层架构信息并严格满足 JSON Schema：\n"
             "1. `source_meta`：若为论文或专利，提取 `original_title`（原文标题）、`doi`、`year`（发表年份）、`venue`（期刊或专利局），无则填空串。\n"
             "2. `abstract_zh`：仅客观概括原文的研究对象、方法、核心实测结果与结论，**严禁**将外部 `{focus_hints}` 中的未测目标温区或外部评价标准写入 `abstract_zh`。\n"
-            "3. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition；role 用中文如 对照组/实验组/参比组）。\n"
+            "3. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition，以及可选的 `process_route` 工艺路线分类如 表面涂覆/气相沉积涂覆/静电纺丝/有机-无机共混复合/化学接枝/相分离自支撑膜/凝胶复合膜/基膜对照 与 `material_family` 材料体系分类；role 用中文如 对照组/实验组/参比组）。\n"
             "   - **全对比样品建档**：凡参与表格或曲线图对比的样品（例如 ACS-1 至 ACS-4）均须在对应单元 `samples` 中完整列出，不得因无文字逐点数值而省略；\n"
             "   - **具体化学名、防颠倒与配方要素收口**：严格对照 `{formulation_slots}` 保留原文具体化学名、牌号、粒径、质量比及集流体/基材（例如写清 `MCMB（介相碳微球）/铜箔`、`LiCoO2/铝箔`，禁止笼统简写为“碳负极”；配方比例必须忠实原文严禁颠倒）。填料/粘结剂比例、粒径、溶剂比例、固液比、正负极与电解液体系等配方工艺要素统一用分号清晰写入 `samples[].composition`。\n"
             "4. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）和至少 1 个 locator_id。\n"
             "   - metric 优先对齐 `{standard_metrics}` 中的标准中文名称与常用单位（如 `吸液率`、`离子电导率`、`容量保持率`、`热收缩率`，循环圈数如“200次循环”写入 `conditions` 而非写进 `metric`），conditions 使用自然中文表述，严禁输出英文 snake_case 或 `key=value` 串；\n"
             "   - **配方与性能解耦**：`measurements` 仅保留可横向对比的物化/电化学实测性能与关键几何尺寸（如基底厚度、隔膜总厚度、涂层厚度、孔隙率、吸液率、离子电导率、热收缩率、放电容量、容量保持率、库仑效率、高倍率相对容量）；**严禁将纯配方配比（如“Al2O3与PLSS质量比”、“浆料溶剂组成与比例”）或测试体系描述（如“电极厚度”、“面容量”）塞入 `measurements`**，这些信息应归入 `samples[].composition`；\n"
-            "   - **无表必读图（强制多模态读图）**：若存在 `source/page_images/page-*.png`，当核心对比实验（如各对比样品的循环寿命终点放电容量/容量保持率曲线、最高倍率如 2.0C 下的相对容量对比图、多温度点热收缩曲线或柱状图）在正文与表格中未给出全部样品逐点数值时，**必须调用 `Read` 查看对应 `source/page_images/page-*.png`**，从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
+            "   - **按需精准读图（严禁逐页全读 PNG）**：若 `source/metadata.json` 的 `page_images` 存在图像，先通过 `source/fulltext.md` 定位含有关键性能对比曲线（如循环寿命终点、高倍率相对容量、多温度点热收缩）且正文与表格未给出全部样品逐点数值的具体页码，**仅对那 1–3 个关键图表页调用 `Read` 查看对应的 `source/page_images/page-001.png`（完整清单见 `source/metadata.json`）**，严禁把封面、纯文字页或参考文献页的 PNG 全部打开；从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
             "5. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
             "6. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值或图表所在页。\n"
             "严禁产生孤立 L2 记录或悬空 locator_id，严禁推断原文未说明的测试条件（如未说明室温则不得擅自添加）。"
@@ -182,9 +182,9 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是独立的材料科学审校员（领域：{domain_name}）。领域标准指标：{standard_metrics}；配方要素清单：{formulation_slots}。\n"
-            "请对照原素材 `source/fulltext.md`、`source/pages/page-*.md`（若有 `source/page_images/page-*.png` 请结合看图核查）与抽取草稿 `source/extracted_draft.json`，逐条回源核验：\n"
-            "1. 评估 precision_rate（0~1）：核查测量数值、单位、条件、样品配方比例（粘结剂/填料比例有无颠倒）、样品归属与判断忠实于原文的比例；检查 `abstract_zh` 是否混入了原文未提及的外部评价或未测温区（若有则写入 flagged_items）。对于 `conditions` 中明确标注 `（图表读数估算` 的测量项，请查看对应 `source/page_images/page-*.png` 核验其量级和曲线趋势是否合理吻合——**允许合理的目测读数误差，严禁仅因正文未印刷具体数字而误判为不忠实**。\n"
-            "2. 评估 recall_rate（0~1）：对照 `{standard_metrics}`、`{formulation_slots}` 与 `source/page_images/page-*.png`，检查是否遗漏了对比图中的样品清单、具体电极/基材牌号、配方要素（应记录在 `samples[].composition`）或关键机理解释；**当核心对比曲线图（如循环对比终点、高倍率相对容量点）在正文无表格但图像坐标清晰可读时，若草稿未读取各样品的图表估算值，须列入 missed_candidates 要求补抽**。\n"
+            "请对照原素材 `source/fulltext.md`（已包含按 `## Page N` 组织的完整全文，**无需再逐个读取 `source/pages/page-*.md`**，仅在按页定位局部核对时按需读单页）与抽取草稿 `source/extracted_draft.json`，逐条回源核验（**按需精准读图，严禁逐页全读 PNG**：仅当 `source/metadata.json` 的 `page_images` 非空且需要核验关键图表页时，先在 `fulltext.md` 定位页码，再仅对那 1–3 个关键图表页调用 `Read` 查看 `source/page_images/page-001.png` 等，严禁打开封面/纯文字/参考文献页 PNG）：\n"
+            "1. 评估 precision_rate（0~1）：核查测量数值、单位、条件、样品配方比例（粘结剂/填料比例有无颠倒）、样品归属与判断忠实于原文的比例；检查 `abstract_zh` 是否混入了原文未提及的外部评价或未测温区（若有则写入 flagged_items）。对于 `conditions` 中明确标注 `（图表读数估算` 的测量项，仅按需查看对应关键图表页的 `source/page_images/page-001.png` 核验其量级和曲线趋势是否合理吻合——**允许合理的目测读数误差，严禁仅因正文未印刷具体数字而误判为不忠实**。\n"
+            "2. 评估 recall_rate（0~1）：对照 `{standard_metrics}`、`{formulation_slots}` 与已定位的关键图表页（完整清单见 `source/metadata.json` 的 `page_images` 字段），检查是否遗漏了对比图中的样品清单、具体电极/基材牌号、配方要素（应记录在 `samples[].composition`）或关键机理解释；**当核心对比曲线图（如循环对比终点、高倍率相对容量点）在正文无表格但图像坐标清晰可读时，若草稿未读取各样品的图表估算值，须列入 missed_candidates 要求补抽**。\n"
             "3. 用中文给出简明 summary。"
         ),
     },
@@ -823,21 +823,83 @@ def invoke_claude_sandbox(
     raise AgentExecutionError("AGENT_FAILED", "所有模型服务节点均不可用")
 
 
-def _material_sandbox_setup(
-    material: dict, extra: dict[str, object] | None = None, *, render_images: bool = True
-) -> Callable[[Path], None]:
+_HARD_FACT_KEYWORDS = (
+    "数量级",
+    "单位",
+    "颠倒",
+    "虚构",
+    "未测温区",
+    "页码错误",
+    "归属错误",
+    "不符",
+    "冲突",
+    "误写",
+    "写成了",
+    "反推",
+)
+
+
+def _precompute_material_sources(
+    material: dict, *, render_images: bool = True
+) -> tuple[str, list[str] | None, dict[str, bytes]]:
+    """Parse material bytes and optionally render PDF page images once per pipeline run."""
     fulltext = material.get("parsed_markdown") or ""
     page_images: dict[str, bytes] = {}
+    ref = (
+        material.get("reference_payload")
+        if isinstance(material.get("reference_payload"), dict)
+        else {}
+    )
     if material.get("file_bytes"):
         raw_bytes = bytes(material["file_bytes"])
         fname = material.get("file_name") or "source.txt"
         pages, parsed = parse_source_bytes(fname, raw_bytes)
         if not fulltext:
             fulltext = parsed
+        if pages is not None and isinstance(ref.get("si_pages"), list) and ref["si_pages"]:
+            pages = list(pages) + [str(p) for p in ref["si_pages"]]
         if render_images and (fname.lower().endswith(".pdf") or raw_bytes[:5] == b"%PDF-"):
             page_images = render_pdf_page_images(raw_bytes)
     else:
         pages = None
+    return fulltext, pages, page_images
+
+
+def _material_sandbox_setup(
+    material: dict,
+    extra: dict[str, object] | None = None,
+    *,
+    render_images: bool = True,
+    precomputed: tuple[str, list[str] | None, dict[str, bytes]] | None = None,
+    include_images: bool = True,
+) -> Callable[[Path], None]:
+    ref = (
+        material.get("reference_payload")
+        if isinstance(material.get("reference_payload"), dict)
+        else {}
+    )
+    if precomputed is not None:
+        fulltext, pages, cached_images = precomputed
+        page_images = cached_images if include_images else {}
+    else:
+        fulltext, pages, page_images = _precompute_material_sources(
+            material, render_images=render_images and include_images
+        )
+
+    merged_extra: dict[str, object] = dict(extra or {})
+    if ref.get("curated_rows"):
+        raw_meta = ref.get("curated_meta") if isinstance(ref.get("curated_meta"), dict) else {}
+        projected_meta = {
+            "original_title": str(raw_meta.get("original_title") or raw_meta.get("title") or ""),
+            "doi": str(raw_meta.get("doi") or ""),
+            "year": str(raw_meta.get("year") or ""),
+            "venue": str(raw_meta.get("venue") or ""),
+        }
+        merged_extra["curated_reference.json"] = {
+            "curated_meta": projected_meta,
+            "curated_rows": ref.get("curated_rows") or [],
+            "cleaning_warnings": ref.get("cleaning_warnings") or [],
+        }
     metadata = {
         "material_id": material["material_id"],
         "domain_code": material["domain_code"],
@@ -853,26 +915,61 @@ def _material_sandbox_setup(
             metadata=metadata,
             fulltext=fulltext,
             pages=pages,
-            extra_files=extra,
+            extra_files=merged_extra or None,
             binary_files=page_images,
         )
 
     return _setup
 
 
-def _needs_auto_refine(audit_raw: dict) -> bool:
-    return bool(
-        audit_raw.get("flagged_items")
-        or audit_raw.get("missed_candidates")
-        or float(audit_raw.get("precision_rate") or 0) < 0.95
-        or float(audit_raw.get("recall_rate") or 0) < 0.90
+def _needs_auto_refine(
+    audit_raw: dict, *, round_no: int = 1, prev_audit: dict | None = None
+) -> bool:
+    raw_flagged = audit_raw.get("flagged_items") or []
+    effective_flagged = [
+        item
+        for item in raw_flagged
+        if not (
+            isinstance(item, dict)
+            and "source_meta" in str(item.get("issue") or "")
+            and "file_name" in str(item.get("issue") or "")
+        )
+    ]
+    prec = float(audit_raw.get("precision_rate") or 0)
+    rec = float(audit_raw.get("recall_rate") or 0)
+
+    if prec < 0.95 or rec < 0.90:
+        if round_no == 1:
+            return True
+        if (
+            prev_audit is not None
+            and prec <= float(prev_audit.get("precision_rate") or 0)
+            and rec <= float(prev_audit.get("recall_rate") or 0)
+            and prec >= 0.93
+            and rec >= 0.88
+        ):
+            return False
+        return True
+
+    if round_no >= 2:
+        return False
+
+    has_hard_fact_issue = any(
+        isinstance(item, dict)
+        and any(kw in str(item.get("issue") or "") for kw in _HARD_FACT_KEYWORDS)
+        for item in effective_flagged
     )
+    if has_hard_fact_issue:
+        return True
+    if rec < 0.92 and len(audit_raw.get("missed_candidates") or []) >= 3:
+        return True
+    return False
 
 
 def _ensure_closure(
     draft: dict,
     *,
-    sandbox_setup_fn: Callable[[dict[str, object] | None], Callable[[Path], None]],
+    sandbox_setup_fn: Callable[..., Callable[[Path], None]],
     extra: dict[str, object],
     settings: dict,
     runner: Callable[..., tuple[dict, dict]],
@@ -894,7 +991,7 @@ def _ensure_closure(
     draft, prov_fix = runner(
         repair_prompt,
         THREE_LAYER_SCHEMA,
-        sandbox_setup_fn(repair_extra),
+        sandbox_setup_fn(repair_extra, include_images=False),
         settings,
         stage="material_closure_repair",
     )
@@ -916,13 +1013,14 @@ def run_material_pipeline(
     run_options: dict | None = None,
     runner: Callable[..., tuple[dict, dict]] = invoke_claude_sandbox,
     progress_cb: Callable[[str], None] | None = None,
+    provenance_sink: list[dict] | None = None,
 ) -> tuple[dict, dict, list[dict]]:
     """Extract/revise orthogonal 3-layer asset, audit, and run configurable auto-refine rounds."""
     opts = run_options or {}
     refine_mode = str(opts.get("refine_mode") or "thorough").strip().lower()
     is_fast = refine_mode == "fast"
 
-    provenances: list[dict] = []
+    provenances = provenance_sink if provenance_sink is not None else []
     if progress_cb:
         progress_cb(
             "正在通读原文并提取关键数据与结论" if not instruction else "正在按修改意见重新提取内容"
@@ -961,6 +1059,23 @@ def run_material_pipeline(
             f"- 推荐标准指标与单位：{std_metrics}\n"
             f"- 样品配方必填要素：{form_slots}"
         )
+    authority_ref = (domain_info.get("authority_ref") or "").strip()
+    if authority_ref:
+        base_prompt += f"\n\n【领域权威参考标准】\n{authority_ref}"
+
+    ref_payload = (
+        material.get("reference_payload")
+        if isinstance(material.get("reference_payload"), dict)
+        else {}
+    )
+    has_curated_ref = bool(ref_payload.get("curated_rows"))
+    if has_curated_ref:
+        base_prompt += (
+            "\n\n【双源融合抽取要求（PDF/SI 原文 + 离线人工参考表）】\n"
+            "1. 沙盒中已提供 `source/curated_reference.json`（含离线人工整理表的 `curated_meta`、`curated_rows` 及预检 `cleaning_warnings`），请将其作为辅助对齐清单；\n"
+            "2. **原文唯一真值原则**：原始 PDF 正文、附带 SI 补充材料页（`source/pages/page-*.md`）及页面图像（三位零填充路径如 `source/page_images/page-001.png`，完整列表见 `source/metadata.json` 的 `page_images` 字段）是唯一事实真值。若 `curated_reference.json` 中存在 `cleaning_warnings` 提示的 Excel 下拉递增错误、时间序列小数误解析、单位缺失/量级异常，或与 PDF 原文不一致之处，**必须以 PDF 原文为准进行修正**；\n"
+            "3. 必须补全离线表格缺失的完整 L2 `findings` 科学结论与机理解释，并为每条实测与结论绑定真实的原文页码 `locators`。"
+        )
     extract_prompt = base_prompt
     if instruction:
         extract_prompt += (
@@ -968,8 +1083,18 @@ def run_material_pipeline(
             + instruction.strip()
         )
 
-    def _mk_setup(x: dict[str, object] | None) -> Callable[[Path], None]:
-        return _material_sandbox_setup(material, x, render_images=not is_fast)
+    precomputed = _precompute_material_sources(material, render_images=not is_fast)
+
+    def _mk_setup(
+        x: dict[str, object] | None, *, include_images: bool = True
+    ) -> Callable[[Path], None]:
+        return _material_sandbox_setup(
+            material,
+            x,
+            render_images=not is_fast,
+            precomputed=precomputed,
+            include_images=include_images,
+        )
 
     draft, prov1 = runner(
         extract_prompt,
@@ -1011,6 +1136,14 @@ def run_material_pipeline(
             f"- 推荐标准指标与单位：{std_metrics}\n"
             f"- 样品配方必填要素：{form_slots}"
         )
+    if authority_ref:
+        audit_prompt += f"\n\n【领域权威参考标准】\n{authority_ref}"
+    if has_curated_ref:
+        audit_prompt += (
+            "\n\n【双源融合核验要求】请同时对照 `source/curated_reference.json`，核查 `source_meta` 是否完整、"
+            "是否存在参考表中提及但当前草稿遗漏的样品或实测指标（若参考表自身存在清洗告警或与 PDF 冲突，仍以 PDF 原文为准）。"
+            "注意：`source_meta` 仅包含 `original_title`、`doi`、`year`、`venue` 四个固定字段（Schema 禁止写入 `file_name`，严禁将缺少 `file_name` 列为问题）。"
+        )
     audit_raw, prov2 = runner(
         audit_prompt,
         AUDIT_REPORT_SCHEMA,
@@ -1036,8 +1169,9 @@ def run_material_pipeline(
         )
     )
     auto_refined_rounds = 0
+    prev_audit: dict | None = None
     for round_no in range(1, max_refine_rounds + 1):
-        if not _needs_auto_refine(audit_raw):
+        if not _needs_auto_refine(audit_raw, round_no=round_no, prev_audit=prev_audit):
             break
         if progress_cb:
             progress_cb(f"正在根据核对报告自主修复与补抽（第 {round_no}/{max_refine_rounds} 轮）")
@@ -1051,7 +1185,7 @@ def run_material_pipeline(
             + str(round_no)
             + " 轮）】请先读取 `source/current_draft.json` 与 `source/last_audit_report.json`：\n"
             "1. 逐条修正 `flagged_items` 指出的归属、条件、配方比例、样品清单或页码锚点问题（严禁保留原文未说明的条件或外部评价温区）；\n"
-            "2. 对照原文及 `source/page_images/page-*.png`，务必用 `Read` 打开对应页面图片补抽 `missed_candidates` 遗漏的实验数据、对比曲线图终点/代表点读数（在 `conditions` 注明 `（图表读数估算，约值）`）与关键机理解释；\n"
+            "2. **按需精准读图（严禁逐页全读 PNG）**：`source/fulltext.md` 已包含按 `## Page N` 组织的完整全文，无需逐个读取 `source/pages/page-*.md`；请先在 `source/fulltext.md` 定位 `missed_candidates` 对应的具体页码，**仅对那 1–3 个关键图表页调用 `Read` 查看三位零填充页面图像（如 `source/page_images/page-001.png`，完整清单见 `source/metadata.json`）**，严禁打开封面、纯文字或参考文献页 PNG，补抽遗漏的实验数据、对比曲线图终点/代表点读数（在 `conditions` 注明 `（图表读数估算，约值）`）与关键机理解释；\n"
             "3. 保留已正确的结构及已与曲线图吻合的图表估算记录，输出完整合法的修正后 JSON。"
         )
         draft, prov_ref = runner(
@@ -1075,6 +1209,7 @@ def run_material_pipeline(
 
         if progress_cb:
             progress_cb(f"正在复核第 {round_no} 轮自主修复结果")
+        prev_audit = audit_raw
         audit_raw, prov_re = runner(
             audit_prompt,
             AUDIT_REPORT_SCHEMA,
@@ -1107,8 +1242,10 @@ def run_rd_plan_pipeline(
     instruction: str | None = None,
     runner: Callable[..., tuple[dict, dict]] = invoke_claude_sandbox,
     progress_cb: Callable[[str], None] | None = None,
+    provenance_sink: list[dict] | None = None,
 ) -> tuple[dict, list[dict]]:
     """Design or revise an experimental R&D plan and auto-generate generated_title from goal_input."""
+    provenances = provenance_sink if provenance_sink is not None else []
     if progress_cb:
         progress_cb(
             "正在参考同领域资料拟定任务标题与实验方案"
@@ -1146,6 +1283,16 @@ def run_rd_plan_pipeline(
                             "name": s.get("name", ""),
                             "role": humanize_role(str(s.get("role", ""))),
                             "composition": s.get("composition", ""),
+                            **(
+                                {"process_route": s["process_route"]}
+                                if s.get("process_route")
+                                else {}
+                            ),
+                            **(
+                                {"material_family": s["material_family"]}
+                                if s.get("material_family")
+                                else {}
+                            ),
                         }
                         for s in (u.get("samples") or [])
                     ],
@@ -1218,7 +1365,7 @@ def run_rd_plan_pipeline(
             "",
         ]
         meas_rows = [
-            "material_id\tmeasurement_id\tmetric\tvalue_unit\tbaseline_delta\tsample\tconditions"
+            "material_id\tmeasurement_id\tmetric\tvalue_unit\tbaseline_delta\tsample\tprocess_route\tmaterial_family\tconditions"
         ]
         find_rows = ["material_id\tfinding_id\trelation\tassessment\tstatement\tconditions"]
 
@@ -1229,7 +1376,11 @@ def run_rd_plan_pipeline(
             extra[f"materials/{mid}.json"] = card
 
             sample_map = {
-                s["sample_id"]: f"{s['name']} ({s['role']})"
+                s["sample_id"]: (
+                    f"{s['name']} ({s['role']})",
+                    str(s.get("process_route") or ""),
+                    str(s.get("material_family") or ""),
+                )
                 for u in card["study_units"]
                 for s in u["samples"]
                 if s.get("sample_id")
@@ -1244,7 +1395,7 @@ def run_rd_plan_pipeline(
 
             for m in card["measurements"]:
                 val_unit = f"{m['value_text']} {m['unit']}".strip()
-                sname = sample_map.get(m["sample_id"], m["sample_id"])
+                sname, sroute, sfamily = sample_map.get(m["sample_id"], (m["sample_id"], "", ""))
                 meas_rows.append(
                     "\t".join(
                         [
@@ -1254,6 +1405,8 @@ def run_rd_plan_pipeline(
                             _tsv_cell(val_unit),
                             _tsv_cell(m["baseline_delta"]),
                             _tsv_cell(sname),
+                            _tsv_cell(sroute),
+                            _tsv_cell(sfamily),
                             _tsv_cell(m["conditions"]),
                         ]
                     )
@@ -1319,10 +1472,11 @@ def run_rd_plan_pipeline(
         )
 
     plan, prov = runner(prompt, RD_PLAN_SCHEMA, _setup, settings, stage="rd_plan")
+    provenances.append(prov)
     errs = validate_rd_plan(plan)
     if errs:
         raise AgentExecutionError("RD_PLAN_INVALID", "研发方案结构校验失败: " + "；".join(errs[:3]))
-    return plan, [prov]
+    return plan, provenances
 
 
 def run_rd_feedback_pipeline(
@@ -1332,9 +1486,10 @@ def run_rd_feedback_pipeline(
     *,
     runner: Callable[..., tuple[dict, dict]] = invoke_claude_sandbox,
     progress_cb: Callable[[str], None] | None = None,
+    provenance_sink: list[dict] | None = None,
 ) -> tuple[dict, dict, str, list[dict]]:
     """Evaluate experimental feedback and produce a new 3-layer experiment_record material + audit."""
-    provenances: list[dict] = []
+    provenances = provenance_sink if provenance_sink is not None else []
     if progress_cb:
         progress_cb("正在对比实验方案分析实测结果并整理实验记录")
 

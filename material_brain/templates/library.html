@@ -37,6 +37,14 @@
     </select>
     {% else %}
     <input type="hidden" name="metric" value="{{ metric_filter }}">
+    {% if proj.top_routes %}
+    <select name="route" style="width:auto;" aria-label="工艺路线筛选">
+      <option value="">全部工艺路线</option>
+      {% for r_name, r_cnt in proj.top_routes %}
+      <option value="{{ r_name }}" {% if route_filter == r_name %}selected{% endif %}>{{ r_name }} ({{ r_cnt }})</option>
+      {% endfor %}
+    </select>
+    {% endif %}
     {% endif %}
     <input type="text" name="q" value="{{ q }}" placeholder="检索指标、样品、数值、条件或结论…" style="width:260px;margin-top:0;">
     <button class="btn btn-sm">筛选</button>
@@ -44,19 +52,19 @@
     {% if view == 'measurements' %}
     <span style="margin-left:auto;display:flex;gap:8px;">
       <a class="btn btn-sm btn-secondary"
-         href="/library/export?format=csv&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&q={{ q|urlencode }}">导出宽表 CSV</a>
+         href="/library/export?format=csv&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&route={{ route_filter|urlencode }}&q={{ q|urlencode }}">导出宽表 CSV</a>
       <a class="btn btn-sm btn-secondary"
-         href="/library/export?format=xlsx&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&q={{ q|urlencode }}">导出宽表 Excel</a>
+         href="/library/export?format=xlsx&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&route={{ route_filter|urlencode }}&q={{ q|urlencode }}">导出宽表 Excel</a>
     </span>
     {% endif %}
   </form>
 
   {% if view == 'measurements' and proj.top_metrics %}
   <div class="pills" aria-label="高频物化指标快捷筛选">
-    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}"
+    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&route={{ route_filter|urlencode }}&q={{ q|urlencode }}"
        class="pill {% if not metric_filter %}active{% endif %}">全部指标</a>
     {% for metric_name, cnt in proj.top_metrics %}
-    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_name|urlencode }}&q={{ q|urlencode }}"
+    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&route={{ route_filter|urlencode }}&metric={{ metric_name|urlencode }}&q={{ q|urlencode }}"
        class="pill {% if metric_filter == metric_name %}active{% endif %}">{{ metric_name }} <span class="mono">({{ cnt }})</span></a>
     {% endfor %}
   </div>
@@ -86,6 +94,8 @@
         <td>
           <strong>{{ row.sample_name }}</strong>
           {% if row.sample_role %}<span class="badge">{{ row.sample_role }}</span>{% endif %}
+          {% if row.sample_process_route %}<span class="badge">{{ row.sample_process_route }}</span>{% endif %}
+          {% if row.sample_material_family %}<span class="badge">{{ row.sample_material_family }}</span>{% endif %}
           {% if row.sample_composition and row.sample_composition != row.sample_name and row.sample_composition not in row.sample_name %}<br><span class="meta">{{ row.sample_composition }}</span>{% endif %}
         </td>
         <td>{{ row.conditions or '-' }}</td>

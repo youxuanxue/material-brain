@@ -15,8 +15,8 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 2. **研发空间闭环**：输入领域与研究问题/产品目标 → 自动生成唯一 `MB-RD-XXXX` 编号 → Agent 检索同领域已确认素材设计对照方案与 `generated_title` → 人工直编/修订并锁定方案 → 登记实验回流数据/附件 → Agent 评估目标达成度并直接产出新的 `experiment_record` 三层素材 → 独立核验后回到素材库确认入库。
 
 ## 2. 数据模型（PostgreSQL）
-- `domains`：动态研发领域字典（`domain_code`、`name`、`description`、`focus_hints`、`standard_metrics`、`formulation_slots`）。
-- `materials`：素材资产与三层草稿（`material_id`、`domain_code`、`material_type`、`origin_kind`、`origin_task_id`、`title`、`parsed_markdown`、`file_bytes`、`three_layer_draft` JSONB、`audit_report` JSONB、`status`、`revision`）。
+- `domains`：动态研发领域字典（`domain_code`、`name`、`domain_group`、`authority_ref`、`description`、`focus_hints`、`standard_metrics`、`formulation_slots`），遵循领域划分三原则（同台竞技原则与 ≥70% 指标重合拦截、产业组件锚定原则、样品 `process_route`/`material_family` 正交双维原则）。
+- `materials`：素材资产与三层草稿（`material_id`、`domain_code`、`material_type`、`origin_kind`、`origin_task_id`、`title`、`parsed_markdown`、`file_bytes`、`three_layer_draft` JSONB、`audit_report` JSONB、`reference_payload` JSONB、`status`、`revision`）；`db.get_material` 默认 `include_bytes=False` 按需延迟加载 `file_bytes` TOAST 列并在 SQL 层计算 `has_file` 与 `is_pdf`。
 - `rd_tasks`：研发任务与方案（`task_id` `MB-RD-XXXX`、`domain_code`、`goal_input`、`title`、`title_customized`、`plan_draft` JSONB、`plan_status`、`feedback_input` JSONB、`iteration_summary` JSONB、`produced_material_id`、`revision`）。
 - `agent_runs`：异步任务队列与版本栅栏（`run_id`、`target_kind`、`target_id`、`expected_revision`、`instruction`、`state`、`stage_detail`、`provenance` JSONB、`error_code`、`error_message`）。
 - `instance_config` / `model_settings` / `model_endpoints` / `agent_profiles` / `accounts`：单例 Fernet 密钥、多节点排序 Failover 模型服务（支持专家专属模型异构节点自适应降级）、运行容错策略（`worker_concurrency` `1–8`、`max_attempts` `1–8`、`auto_refine_rounds` `0–3`）与全产品 6 位 Agent 专家热配置。

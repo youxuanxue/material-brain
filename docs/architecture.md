@@ -2,7 +2,7 @@
 
 ## 1. 正交三层数据模型
 
-- **L1（`study_units[]`）**：研究/技术单元，承载研究问题 `question`、实验设计 `design`、归纳 `summary`、适用边界 `limit_text` 与样品字典 `samples[]`。
+- **L1（`study_units[]`）**：研究/技术单元，承载研究问题 `question`、实验设计 `design`、归纳 `summary`、适用边界 `limit_text` 与样品字典 `samples[]`（支持可选正交维度 `process_route` 工艺路线与 `material_family` 材料体系）。
 - **L2-A（`measurements[]`）**：定量实测记录，绑定 `unit_id`、`sample_id`、`metric`、`value_text`、`unit`、`conditions`、`baseline_delta`（同组对照差值，直接吸收传统单独的“样品对比”表）与 `locator_ids[]`。
 - **L2-B（`findings[]`）**：科学结论与判断，绑定 `unit_id`、`relation_to_l1`、`statement`、`conditions`、`assessment`（`supported | supported_limited | mixed_evidence | refuted | insufficient_evidence | unassessed`）、`assessment_rationale`、`measurement_ids[]` 与 `locator_ids[]`。
 - **L3（`locators[]`）**：原文证据定位，绑定正整数 `page`、`section`、原文 `quote` 与 `evidence_role`。
@@ -39,7 +39,9 @@
   - `model_endpoints` 支持配置多个有序模型服务节点，Agent 调用按 `max_attempts`（1–8，默认 `3`）依次尝试：认证/额度/模型不支持等硬故障立即切下一启用节点，超时/429/5xx 等软故障切换或退避重试，并在 `provenance.attempt_trace` 记录完整切换轨迹；若某专家单独配置了专属模型（`model_override`）且备用异构节点不支持该模型名，系统自动在该备用节点上降级回退为节点自身默认模型重试（不误杀健康备用节点）。
   - `run_material_pipeline` 在首轮抽取与独立核对后，若检出 `flagged_items`、`missed_candidates` 或准确率/覆盖率未达阈值，自动将核对意见反馈给解析专家执行最多 `auto_refine_rounds` 轮（0–3 可配，默认 `2` 轮）定向补抽与纠偏。
   - 针对 PDF 原文，只读沙箱同步渲染每页 PNG（`page_images/`）并强制无表对比曲线图读图估算（标注 `（图表读数估算，约值）`），同时提取轻量文献元数据 `source_meta`（`original_title`、`doi`、`year`、`venue`）；内联预览自动消除 PDF `/PageMode /UseOutlines` 避免大纲栏遮挡正文。
-- **材料领域标准指标词表与配方要素清单（P1）**：`domains` 表扩展 `standard_metrics` 与 `formulation_slots`（在【系统配置 → 材料领域】可热编辑），随领域动态注入素材解析、核对与方案设计专家的上下文，在不写死跨领域宽表列的前提下统一指标命名、首选单位与配方/电极要素颗粒度。
+- **材料领域标准指标词表与配方要素清单（P1）**：`domains` 表扩展 `domain_group`、`authority_ref`、`standard_metrics` 与 `formulation_slots`（在【系统配置 → 材料领域】可热编辑），遵循**领域划分三原则**（同台竞技原则、`authority_ref` 产业组件锚定原则、`process_route`/`material_family` 正交双维原则），并通过 `check_domain_metric_overlap` 在指标重合度 ≥ 70% 时拦截重复建域；随领域动态注入素材解析、核对与方案设计专家的上下文。
+- **`file_bytes` 按需 TOAST 加载与 `reference_payload`**：`materials` 表支持 `reference_payload` JSONB 字段；`db.get_material(..., include_bytes=False)` 默认不读取 `m.file_bytes` 大对象，仅在 SQL 层计算 `has_file` 与 `is_pdf`（避免 PostgreSQL TOAST 解压开销），仅在后台抽取（`worker.py` `material_extract`）与原文件预览（`web.py` `/sources/<id>/file`）显式传 `include_bytes=True`。
+- **费用清单与调用审计（`/settings?tab=costs`）**：基于 `agent_runs.provenance` 实时聚合各任务的模型调用次数、Input/Output/Cache-Read Token、耗时与 USD 费用（`summarize_cost_totals` / `list_cost_ledger`），支持按业务类型、任务状态、时间窗口与关键词筛选，并提供 `GET /settings/costs/export` 导出 UTF-8 BOM 审计 CSV（`material-brain-cost-ledger.csv`）。
 
 ## 6. 研发空间知识检索与海量科学库长期演进路线
 

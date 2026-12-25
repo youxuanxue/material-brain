@@ -58,7 +58,15 @@
           <thead><tr><th>样品名称</th><th>角色</th><th>配方 / 工艺</th></tr></thead>
           <tbody>
             {% for s in unit.samples %}
-            <tr><td><strong>{{ s.name }}</strong></td><td>{{ s.role }}</td><td>{{ s.composition }}</td></tr>
+            <tr>
+              <td>
+                <strong>{{ s.name }}</strong>
+                {% if s.process_route %}<br><span class="badge">{{ s.process_route }}</span>{% endif %}
+                {% if s.material_family %}<span class="badge">{{ s.material_family }}</span>{% endif %}
+              </td>
+              <td>{{ s.role }}</td>
+              <td>{{ s.composition }}</td>
+            </tr>
             {% endfor %}
           </tbody>
         </table>

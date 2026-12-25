@@ -181,11 +181,25 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             page.get_by_role("button", name="保存设置").click()
             page.wait_for_selector("text=4 路并行", timeout=10000)
 
+            page.goto(f"{live_server}/settings?tab=domains", wait_until="networkidle")
+            domains_content = page.content()
+            assert "领域划分三原则" in domains_content
+            assert "同台竞技原则" in domains_content
+            assert "产业组件锚定" in domains_content
+            assert "正交双维" in domains_content
+            assert "CPC H01M 50/40" in domains_content
+
+            page.goto(f"{live_server}/settings?tab=costs", wait_until="networkidle")
+            costs_content = page.content()
+            assert "费用清单" in costs_content
+            assert "导出审计 CSV" in costs_content
+
             page.set_viewport_size({"width": 390, "height": 844})
             for route in (
                 "/settings?tab=agents",
                 "/settings?tab=domains",
                 "/settings?tab=runtime",
+                "/settings?tab=costs",
                 "/sources",
                 "/sources/demo-rubber-exp",
                 "/tasks/MB-RD-0002",

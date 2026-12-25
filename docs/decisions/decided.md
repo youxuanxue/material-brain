@@ -27,3 +27,10 @@
 - **结论**：后台 Worker 采用基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 的线程池多并发调度，默认并发 `3`，在【模型服务】支持 `1–8` 动态可配并实时生效；模型服务支持多节点优先级排序 Failover（`max_attempts` 1–8 可配，默认 3），且当专家专属模型在异构备用节点不支持时自动降级回退为备用节点默认模型。
 - **结论**：素材解析在独立核对检出存疑或漏项时，默认自动执行最多 **2 轮**核对驱动二次修复（`auto_refine_rounds` 0–3 可配）；PDF 沙箱提供页面 PNG 对无表对比曲线图强制读数（标注估算）并提取 `DOI / 年份 / 期刊 / 原文标题`；【材料领域】提供可热编辑的 `standard_metrics` 与 `formulation_slots` 引导（P1），统一指标命名与配方细粒度，同时禁止外部提示词污染客观摘要。
 - **结论**：研发空间方案生成阶段严禁读取原 PDF 全文与全量合并 JSON，现阶段采用 **L0（`00_catalog.md`）/ L1（`measurements.tsv` & `findings.tsv`）/ L2（去引文精简 `materials/<id>.json`）** 三级轻量检索；未来突破千篇进入海量规模时，在 PostgreSQL 演进为「数值归一化区间索引 + 材料同义词表 + `pgvector`/BM25 混合检索 + Agent 只读查询工具」终极方案（详见 [docs/architecture.md](docs/architecture.md) §6）。
+
+## 8. 领域划分三原则与 `file_bytes` 按需 TOAST 加载
+- **结论**：材料领域划分遵循**同台竞技原则**（指标重合度 ≥ 70% 经 `check_domain_metric_overlap` 拦截，合并为同一领域内不同工艺路线）、**产业组件锚定原则**（`domains.domain_group` 分组与 `domains.authority_ref` 标准锚点，如 `电池隔膜` / `药用弹性体密封件`）与**正交双维原则**（样品支持 `process_route` 与 `material_family`）。
+- **结论**：`materials` 表扩展 `reference_payload` JSONB 字段；`db.get_material` 默认 `include_bytes=False` 不读取 `file_bytes` TOAST 列，仅由 SQL 计算 `has_file` / `is_pdf`，仅原文件预览与抽取任务按需加载二进制字节。
+
+## 9. 系统配置 → 费用清单与 CSV 审计导出
+- **结论**：在 `/settings` 新增第 4 个标签页 **「费用清单（`/settings?tab=costs`）」** 及顶部累计费用概览，直接从 `agent_runs.provenance` 聚合单次任务与分阶段模型调用费用、Token 与耗时，并提供 `/settings/costs/export` 导出 UTF-8 BOM 审计 CSV。

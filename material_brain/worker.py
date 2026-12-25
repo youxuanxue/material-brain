@@ -62,13 +62,14 @@ def _execute_claimed_run(
             )
             c.commit()
 
+    collected_provenances: list[dict] = []
     try:
         with conn_factory() as conn:
             settings = db.load_model_settings(conn, include_secret=True)
             kind = run["target_kind"]
             target_id = run["target_id"]
             if kind == "material_extract":
-                material = db.get_material(conn, target_id)
+                material = db.get_material(conn, target_id, include_bytes=True)
                 domain_info = db.get_domain(conn, material["domain_code"])
             elif kind == "rd_plan":
                 task = db.get_rd_task(conn, target_id)
@@ -89,6 +90,7 @@ def _execute_claimed_run(
                 run_options=run.get("run_options") or {},
                 runner=runner,
                 progress_cb=_update_stage,
+                provenance_sink=collected_provenances,
             )
             with conn_factory() as conn:
                 cur = conn.execute(
@@ -136,6 +138,7 @@ def _execute_claimed_run(
                 instruction=run["instruction"] or None,
                 runner=runner,
                 progress_cb=_update_stage,
+                provenance_sink=collected_provenances,
             )
             with conn_factory() as conn:
                 cur = conn.execute(
@@ -179,6 +182,7 @@ def _execute_claimed_run(
                 settings,
                 runner=runner,
                 progress_cb=_update_stage,
+                provenance_sink=collected_provenances,
             )
             new_mat = eval_out["new_material"]
             summary = {
@@ -246,15 +250,27 @@ def _execute_claimed_run(
         msg = str(exc)
         logger.warning("Agent run %s failed: %s", run["run_id"], msg)
         with conn_factory() as conn:
-            conn.execute(
-                """
-                UPDATE agent_runs
-                   SET state = 'failed', stage_detail = '执行失败',
-                       error_code = %s, error_message = %s, completed_at = clock_timestamp()
-                 WHERE run_id = %s
-                """,
-                (code, msg, run["run_id"]),
-            )
+            if collected_provenances:
+                conn.execute(
+                    """
+                    UPDATE agent_runs
+                       SET state = 'failed', stage_detail = '执行失败',
+                           error_code = %s, error_message = %s,
+                           provenance = %s, completed_at = clock_timestamp()
+                     WHERE run_id = %s
+                    """,
+                    (code, msg, Jsonb(collected_provenances), run["run_id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE agent_runs
+                       SET state = 'failed', stage_detail = '执行失败',
+                           error_code = %s, error_message = %s, completed_at = clock_timestamp()
+                     WHERE run_id = %s
+                    """,
+                    (code, msg, run["run_id"]),
+                )
             if run["target_kind"] == "material_extract":
                 conn.execute(
                     """
