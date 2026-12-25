@@ -82,7 +82,9 @@ def _run_batch_import(args) -> dict[str, int]:
         existing_shas = {
             r["file_sha256"]
             for r in conn.execute(
-                "SELECT file_sha256 FROM materials WHERE status != 'deleted' AND file_sha256 != ''"
+                "SELECT file_sha256 FROM materials "
+                "WHERE domain_code = %s AND status != 'deleted' AND file_sha256 != ''",
+                (args.domain_code,),
             ).fetchall()
         }
         for pair in pairs:

@@ -1905,6 +1905,7 @@ def test_web_multifile_upload_si_pairing_and_dedup(temp_pg):
     assert res_batch.status_code == 200
     body = res_batch.get_data(as_text=True)
     assert "批量上传完成" in body
+    assert "自动跳过重复" not in body
 
     with db.connect() as conn:
         assert (
@@ -2039,6 +2040,69 @@ def test_failed_failover_cost_recorded_in_provenance(temp_pg, monkeypatch, tmp_p
         assert run["provenance"][0]["usage"]["input_tokens"] == 1500
         summary = db.summarize_cost_totals(conn)
         assert summary["total_cost_usd"] >= 0.126
+
+
+def test_failover_fail_then_succeed_aggregates_total_cost(temp_pg, monkeypatch, tmp_path: Path):
+    import json as _json
+    from types import SimpleNamespace
+
+    with db.connect() as conn:
+        db.upsert_model_endpoint(
+            conn,
+            endpoint_id="ep-primary",
+            name="主节点",
+            provider_base_url="https://api.example.com",
+            api_key="sk-test-primary-1234",
+            model="gpt-6.3-astra",
+            actor="researcher",
+        )
+        settings = db.load_model_settings(conn, include_secret=True)
+
+    real_popen = agent.subprocess.Popen
+    call_no = {"n": 0}
+
+    def _fake_popen(*args, **kwargs):
+        cmd = args[0] if args else []
+        if not any("claude" in str(part) for part in cmd):
+            return real_popen(*args, **kwargs)
+        call_no["n"] += 1
+        stdout_f = kwargs["stdout"]
+        if call_no["n"] == 1:
+            envelope = {
+                "is_error": True,
+                "subtype": "error_during_execution",
+                "usage": {"input_tokens": 400, "output_tokens": 80},
+                "total_cost_usd": 0.031,
+            }
+        else:
+            envelope = {
+                "is_error": False,
+                "subtype": "success",
+                "usage": {"input_tokens": 600, "output_tokens": 120},
+                "total_cost_usd": 0.049,
+                "structured_output": {"ok": True},
+            }
+        stdout_f.write(_json.dumps(envelope).encode("utf-8"))
+        stdout_f.flush()
+        return SimpleNamespace(pid=99999, returncode=0, poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(agent.shutil, "which", lambda *_a, **_kw: "/usr/bin/claude")
+    monkeypatch.setattr(agent.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(agent, "_stop_process", lambda *_a, **_kw: None)
+
+    out, prov = agent.invoke_claude_sandbox(
+        "test",
+        {"type": "object"},
+        lambda wd: (wd / "source").mkdir(parents=True, exist_ok=True),
+        settings,
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"ok": True}
+    assert prov["attempt_count"] == 2
+    assert prov["usage"]["input_tokens"] == 1000
+    assert prov["usage"]["output_tokens"] == 200
+    assert prov["total_cost_usd"] == pytest.approx(0.08)
 
 
 def test_settings_cost_ledger_and_csv_export(temp_pg):

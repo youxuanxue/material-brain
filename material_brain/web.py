@@ -343,6 +343,13 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         status_filter = request.args.get("status", "").strip()
         q = request.args.get("q", "").strip()
         open_new = request.args.get("new", "").strip() == "1"
+
+        def _nonneg_int(raw: str) -> int:
+            try:
+                return max(0, int(raw))
+            except ValueError:
+                return 0
+
         return render_page(
             "sources.html",
             area="sources",
@@ -363,8 +370,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             msg=request.args.get("msg", "").strip(),
             deleted_id=request.args.get("deleted_id", "").strip(),
             dup_id=request.args.get("dup_id", "").strip(),
-            queued_count=request.args.get("queued", "0").strip(),
-            skipped_count=request.args.get("skipped", "0").strip(),
+            queued_count=_nonneg_int(request.args.get("queued", "0").strip()),
+            skipped_count=_nonneg_int(request.args.get("skipped", "0").strip()),
         )
 
     @app.get("/sources/<material_id>")
