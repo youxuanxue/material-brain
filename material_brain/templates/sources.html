@@ -10,6 +10,14 @@
   </form>
   {% endif %}
 </div>
+{% elif msg == 'dup' %}
+<div class="alert alert-err">
+  <span>该文件已存在于当前领域中，已自动跳过重复导入以避免重复消耗模型费用。{% if dup_id %}<a href="/sources/{{ dup_id }}">查看已有素材 →</a>{% endif %}</span>
+</div>
+{% elif msg == 'batch_uploaded' %}
+<div class="alert alert-ok">
+  <span>批量上传完成：已入队解析 <strong class="mono">{{ queued_count }}</strong> 份{% if skipped_count %}，自动跳过重复 <strong class="mono">{{ skipped_count }}</strong> 份{% endif %}。</span>
+</div>
 {% endif %}
 
 <div class="panel">
@@ -80,9 +88,17 @@
         </select>
       </label>
     </div>
-    <label>素材标题（选填，留空将从文档自动提取）<input type="text" name="title" placeholder="例如：高耐热陶瓷涂覆隔膜试验报告"></label>
     <div class="grid-2">
-      <label>方式 A · 上传文件<input type="file" name="file" accept=".pdf,.docx,.xlsx,.md,.markdown,.txt,.html,.htm,.csv"></label>
+      <label>素材标题（单文件选填，留空或批量上传将自动按文件名/文档提取）<input type="text" name="title" placeholder="例如：高耐热陶瓷涂覆隔膜试验报告"></label>
+      <label>解析精度档位
+        <select name="refine_mode">
+          <option value="thorough" selected>均衡深度（默认，含图表读数与自动修复）</option>
+          <option value="fast">快速解析（仅文本抽取与核验，更省费用）</option>
+        </select>
+      </label>
+    </div>
+    <div class="grid-2">
+      <label>方式 A · 上传文件（支持多选批量上传，同名 <code>-SI.pdf</code> 自动归并）<input type="file" name="file" multiple accept=".pdf,.docx,.xlsx,.md,.markdown,.txt,.html,.htm,.csv"></label>
       <label>方式 B · 公开链接（URL）<input type="url" name="source_url" placeholder="https://example.com/paper-or-patent.html"></label>
     </div>
     <label>方式 C · 直接粘贴正文<textarea name="raw_text" placeholder="可在此直接粘贴论文摘要、专利权利要求或实验记录…"></textarea></label>

@@ -13,7 +13,7 @@
 - **结论**：创建研发任务仅保留「目标领域」与「研究问题或产品目标（必填）」，移除手工任务标题输入；数据库通过序列分配全局唯一不可变 `MB-RD-XXXX` 编号，由 Agent 自动生成 `generated_title` 并支持人工随时编辑覆盖（`title_customized = true`）。
 
 ## 4. 全产品 Agent 热编排与系统配置边界
-- **结论**：全产品 Agent 的 Prompt 模板、追加系统约束、只读沙箱工具白名单、思考深度（`--effort`）及专属模型/超时/预算覆写统一收敛到「系统配置（`/settings`）」集中管理与热生效，一级导航精简为 **「Agent 专家 / 材料领域 / 模型服务」** 三大板块，素材库默认收起「新增素材」抽屉。
+- **结论**：全产品 Agent 的 Prompt 模板、追加系统约束、只读沙箱工具白名单、思考深度（`--effort`）及专属模型/超时/预算覆写统一收敛到「系统配置（`/settings`）」集中管理与热生效，一级导航收敛为 **「Agent 专家 / 材料领域 / 模型服务 / 费用清单」** 四大板块，素材库默认收起「新增素材」抽屉。
 - **结论**：系统配置表单按使用频率分层：高频工作指令与补充要求前置，低频参数与输出结构说明默认折叠收纳，专家列表按核心业务专家在前、核对与修正专家在后排序。
 
 ## 5. 平台治理切换至 CC Switch 离线治理包
@@ -29,8 +29,11 @@
 - **结论**：研发空间方案生成阶段严禁读取原 PDF 全文与全量合并 JSON，现阶段采用 **L0（`00_catalog.md`）/ L1（`measurements.tsv` & `findings.tsv`）/ L2（去引文精简 `materials/<id>.json`）** 三级轻量检索；未来突破千篇进入海量规模时，在 PostgreSQL 演进为「数值归一化区间索引 + 材料同义词表 + `pgvector`/BM25 混合检索 + Agent 只读查询工具」终极方案（详见 [docs/architecture.md](docs/architecture.md) §6）。
 
 ## 8. 领域划分三原则与 `file_bytes` 按需 TOAST 加载
-- **结论**：材料领域划分遵循**同台竞技原则**（指标重合度 ≥ 70% 经 `check_domain_metric_overlap` 拦截，合并为同一领域内不同工艺路线）、**产业组件锚定原则**（`domains.domain_group` 分组与 `domains.authority_ref` 标准锚点，如 `电池隔膜` / `药用弹性体密封件`）与**正交双维原则**（样品支持 `process_route` 与 `material_family`）。
+- **结论**：材料领域划分遵循**同台竞技原则**（对称指标重合度 ≥ 70% 经 `check_domain_metric_overlap` 提示拦截，支持人工确认放行）、**产业组件锚定原则**（`domains.domain_group` 分组与 `domains.authority_ref` 标准锚点，如 `电池隔膜` / `药用弹性体密封件`）与**正交双维原则**（样品支持 `process_route` 与 `material_family`）。
 - **结论**：`materials` 表扩展 `reference_payload` JSONB 字段；`db.get_material` 默认 `include_bytes=False` 不读取 `file_bytes` TOAST 列，仅由 SQL 计算 `has_file` / `is_pdf`，仅原文件预览与抽取任务按需加载二进制字节。
 
 ## 9. 系统配置 → 费用清单与 CSV 审计导出
 - **结论**：在 `/settings` 新增第 4 个标签页 **「费用清单（`/settings?tab=costs`）」** 及顶部累计费用概览，直接从 `agent_runs.provenance` 聚合单次任务与分阶段模型调用费用、Token 与耗时，并提供 `/settings/costs/export` 导出 UTF-8 BOM 审计 CSV。
+
+## 10. 日常以页面录入为主，外部数据适配 MB 标准
+- **结论**：日常素材录入优先通过产品页面（`/sources` 支持多文件批量上传、`<stem>-SI.pdf` 自动归并、SHA256 去重与解析精度档位选择）；若未来有外部离线批量导入，须由外部按 MB 标准格式整理，主仓不再维护一次性历史异构宽表或旧库迁移脚本。

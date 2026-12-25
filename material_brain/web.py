@@ -203,22 +203,98 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             title = request.form.get("title", "").strip()
             source_url = request.form.get("source_url", "").strip()
             raw_text = request.form.get("raw_text", "").strip()
-            upload = request.files.get("file")
+            refine_mode = (
+                "fast"
+                if request.form.get("refine_mode", "").strip().lower() == "fast"
+                else "thorough"
+            )
+            uploads = [f for f in request.files.getlist("file") if f and f.filename]
 
-            file_name = ""
-            file_bytes: bytes | None = None
-            file_sha = ""
-            source_uri = ""
-            if upload and upload.filename:
-                file_name = Path(upload.filename).name
-                file_bytes = upload.read()
-                if not file_bytes:
-                    raise ValueError("上传的文件为空")
-                file_sha = parser.sha256_bytes(file_bytes)
-                _, parsed_md = parser.parse_source_bytes(file_name, file_bytes)
-                origin_kind = "upload"
-                title = title or Path(file_name).stem
-            elif source_url:
+            existing_shas = {
+                r["file_sha256"]: r["material_id"]
+                for r in c.execute(
+                    "SELECT file_sha256, material_id FROM materials "
+                    "WHERE domain_code = %s AND status != 'deleted' AND file_sha256 != ''",
+                    (domain_code,),
+                ).fetchall()
+            }
+
+            if uploads:
+                raw_items: list[tuple[str, bytes]] = []
+                for up in uploads:
+                    fname = Path(up.filename).name
+                    fbytes = up.read()
+                    if not fbytes:
+                        raise ValueError(f"上传的文件为空: {fname}")
+                    raw_items.append((fname, fbytes))
+                paired_items = parser.pair_uploaded_files(raw_items)
+                created_ids: list[str] = []
+                skipped = 0
+                first_dup_id = ""
+                for item in paired_items:
+                    main_name = item["file_name"]
+                    main_bytes = item["file_bytes"]
+                    sha = parser.sha256_bytes(main_bytes)
+                    if sha in existing_shas:
+                        skipped += 1
+                        if not first_dup_id:
+                            first_dup_id = existing_shas[sha]
+                        continue
+                    main_pages, parsed_md = parser.parse_source_bytes(main_name, main_bytes)
+                    ref_payload: dict | None = None
+                    if item["si_bytes"] is not None and item["si_file_name"]:
+                        si_pages, _ = parser.parse_source_bytes(
+                            item["si_file_name"], item["si_bytes"]
+                        )
+                        _, parsed_md, si_pages_list, main_count = parser.merge_main_and_si_pages(
+                            main_pages, si_pages, item["si_file_name"]
+                        )
+                        ref_payload = {
+                            "si_file_name": item["si_file_name"],
+                            "main_page_count": main_count,
+                            "si_pages": si_pages_list,
+                        }
+                    item_title = (
+                        (title or Path(main_name).stem)
+                        if len(paired_items) == 1
+                        else Path(main_name).stem
+                    )
+                    mat = db.create_material(
+                        c,
+                        domain_code=domain_code,
+                        material_type=material_type,
+                        origin_kind="upload",
+                        title=item_title,
+                        source_uri="",
+                        file_name=main_name,
+                        file_sha256=sha,
+                        file_bytes=main_bytes,
+                        parsed_markdown=parsed_md,
+                        created_by=current_actor(),
+                        status="running",
+                        reference_payload=ref_payload,
+                    )
+                    db.enqueue_run(
+                        c,
+                        "material_extract",
+                        mat["material_id"],
+                        mat["revision"],
+                        current_actor(),
+                        run_options={"refine_mode": refine_mode},
+                    )
+                    existing_shas[sha] = mat["material_id"]
+                    created_ids.append(mat["material_id"])
+
+                if len(paired_items) == 1 and len(created_ids) == 1:
+                    return redirect(f"/sources/{created_ids[0]}", code=303)
+                if len(paired_items) == 1 and skipped == 1:
+                    return redirect(f"/sources?msg=dup&dup_id={first_dup_id}", code=303)
+                return redirect(
+                    f"/sources?msg=batch_uploaded&queued={len(created_ids)}&skipped={skipped}",
+                    code=303,
+                )
+
+            if source_url:
                 file_name, file_bytes, _, parsed_md = parser.fetch_url_source(source_url)
                 file_sha = parser.sha256_bytes(file_bytes)
                 source_uri = source_url
@@ -229,10 +305,14 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 file_bytes = raw_text.encode("utf-8")
                 file_sha = parser.sha256_bytes(file_bytes)
                 _, parsed_md = parser.parse_source_bytes(file_name, file_bytes)
+                source_uri = ""
                 origin_kind = "upload"
                 title = title or raw_text.splitlines()[0][:60]
             else:
                 raise ValueError("请上传文件、填写公开链接，或粘贴素材正文")
+
+            if file_sha in existing_shas:
+                return redirect(f"/sources?msg=dup&dup_id={existing_shas[file_sha]}", code=303)
 
             mat = db.create_material(
                 c,
@@ -249,7 +329,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 status="running",
             )
             db.enqueue_run(
-                c, "material_extract", mat["material_id"], mat["revision"], current_actor()
+                c,
+                "material_extract",
+                mat["material_id"],
+                mat["revision"],
+                current_actor(),
+                run_options={"refine_mode": refine_mode},
             )
             return redirect(f"/sources/{mat['material_id']}", code=303)
 
@@ -277,6 +362,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             open_new=open_new,
             msg=request.args.get("msg", "").strip(),
             deleted_id=request.args.get("deleted_id", "").strip(),
+            dup_id=request.args.get("dup_id", "").strip(),
+            queued_count=request.args.get("queued", "0").strip(),
+            skipped_count=request.args.get("skipped", "0").strip(),
         )
 
     @app.get("/sources/<material_id>")
@@ -1058,6 +1146,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def settings_domains():
         c = conn()
         mode = request.form.get("mode", "create").strip()
+        allow_overlap = request.form.get("allow_overlap", "").strip() == "1"
         if mode == "update":
             db.update_domain(
                 c,
@@ -1069,6 +1158,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("formulation_slots", ""),
                 request.form.get("domain_group", ""),
                 request.form.get("authority_ref", ""),
+                allow_overlap=allow_overlap,
             )
         else:
             db.create_domain(
@@ -1081,6 +1171,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("formulation_slots", ""),
                 request.form.get("domain_group", ""),
                 request.form.get("authority_ref", ""),
+                allow_overlap=allow_overlap,
             )
         return redirect("/settings?tab=domains&domain_saved=1", code=303)
 

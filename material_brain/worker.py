@@ -248,6 +248,8 @@ def _execute_claimed_run(
     except (agent.AgentExecutionError, KeyError, LookupError, ValueError, OSError) as exc:
         code = exc.code if isinstance(exc, agent.AgentExecutionError) else "AGENT_ERROR"
         msg = str(exc)
+        if isinstance(exc, agent.AgentExecutionError) and isinstance(exc.failed_provenance, dict):
+            collected_provenances.append(exc.failed_provenance)
         logger.warning("Agent run %s failed: %s", run["run_id"], msg)
         with conn_factory() as conn:
             if collected_provenances:
