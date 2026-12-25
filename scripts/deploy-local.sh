@@ -36,6 +36,26 @@ find_pg_isready() {
   fi
 }
 
+reload_launch_agent() {
+  local label="$1"
+  local plist="$2"
+  launchctl bootout "gui/${UID_NUM}/${label}" 2>/dev/null || true # preflight-allow: swallow
+  for _ in $(seq 1 20); do
+    if ! launchctl print "gui/${UID_NUM}/${label}" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.5
+  done
+  local attempt
+  for attempt in 1 2 3; do
+    if launchctl bootstrap "gui/${UID_NUM}" "$plist" 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  launchctl bootstrap "gui/${UID_NUM}" "$plist"
+}
+
 PG_ISREADY="$(find_pg_isready || true)"
 if [ -z "$PG_ISREADY" ]; then
   echo "Error: pg_isready not found in PATH or /opt/homebrew/opt/postgresql@16/bin" >&2
@@ -50,8 +70,7 @@ echo "==> Checking PostgreSQL readiness at ${SOCKET_DIR}"
 if ! "$PG_ISREADY" -h "$SOCKET_DIR" -U materialspace >/dev/null 2>&1; then
   if [ -f "$PG_PLIST" ]; then
     echo "==> Bootstrapping ${PG_LABEL}"
-    launchctl bootout "gui/${UID_NUM}/${PG_LABEL}" 2>/dev/null || true
-    launchctl bootstrap "gui/${UID_NUM}" "$PG_PLIST"
+    reload_launch_agent "$PG_LABEL" "$PG_PLIST"
     for _ in $(seq 1 10); do
       if "$PG_ISREADY" -h "$SOCKET_DIR" -U materialspace >/dev/null 2>&1; then
         break
@@ -114,8 +133,7 @@ EOF
 chmod 600 "$WEB_PLIST"
 
 echo "==> Reloading ${WEB_LABEL}"
-launchctl bootout "gui/${UID_NUM}/${WEB_LABEL}" 2>/dev/null || true
-launchctl bootstrap "gui/${UID_NUM}" "$WEB_PLIST"
+reload_launch_agent "$WEB_LABEL" "$WEB_PLIST"
 
 if [ -f "$TUNNEL_PLIST" ]; then
   if ! launchctl print "gui/${UID_NUM}/${TUNNEL_LABEL}" >/dev/null 2>&1; then
