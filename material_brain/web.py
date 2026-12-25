@@ -284,10 +284,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         c = conn()
         mat = db.get_material(c, material_id)
         run = db.latest_run(c, "material_extract", material_id)
-        is_pdf = bool(mat.get("file_bytes")) and (
-            str(mat.get("file_name", "")).lower().endswith(".pdf")
-            or bytes(mat["file_bytes"])[:5] == b"%PDF-"
-        )
+        is_pdf = bool(mat.get("is_pdf"))
         sample_names = {}
         if mat.get("three_layer_draft"):
             for u in mat["three_layer_draft"].get("study_units", []):
@@ -306,7 +303,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
 
     @app.get("/sources/<material_id>/file")
     def source_file(material_id: str):
-        mat = db.get_material(conn(), material_id)
+        mat = db.get_material(conn(), material_id, include_bytes=True)
         raw = mat.get("file_bytes")
         if not raw:
             abort(404, "该素材未附带原始二进制文件")
@@ -529,6 +526,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         domain_filter = request.args.get("domain", "").strip()
         type_filter = request.args.get("type", "").strip()
         metric_filter = request.args.get("metric", "").strip()
+        route_filter = request.args.get("route", "").strip()
         assessment_filter = request.args.get("assessment", "").strip()
         q = request.args.get("q", "").strip()
         proj = db.project_library_views(
@@ -536,6 +534,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             domain_code=domain_filter,
             material_type=type_filter,
             metric=metric_filter,
+            process_route=route_filter,
             assessment=assessment_filter,
             query=q,
         )
@@ -549,6 +548,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             domain_filter=domain_filter,
             type_filter=type_filter,
             metric_filter=metric_filter,
+            route_filter=route_filter,
             assessment_filter=assessment_filter,
             q=q,
         )
@@ -562,12 +562,14 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         domain_filter = request.args.get("domain", "").strip()
         type_filter = request.args.get("type", "").strip()
         metric_filter = request.args.get("metric", "").strip()
+        route_filter = request.args.get("route", "").strip()
         q = request.args.get("q", "").strip()
         headers, rows = export.build_library_wide_table(
             c,
             domain_code=domain_filter,
             material_type=type_filter,
             metric=metric_filter,
+            process_route=route_filter,
             query=q,
         )
         safe_domain = re.sub(r"[^A-Za-z0-9_-]+", "", domain_filter)[:40]
@@ -847,7 +849,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             return redirect("/settings?tab=runtime&saved=1", code=303)
 
         tab = request.args.get("tab", "agents").strip()
-        if tab not in ("agents", "runtime", "domains"):
+        if tab not in ("agents", "runtime", "domains", "costs"):
             tab = "agents"
         selected_agent = request.args.get("agent", "material_extract").strip()
         if selected_agent not in agent.DEFAULT_AGENT_PROFILES:
@@ -857,6 +859,26 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         profiles = cfg["agent_profiles"]
         domains = db.list_domains(c)
         customized_count = sum(1 for p in profiles.values() if p["is_customized"])
+        cost_summary = db.summarize_cost_totals(c)
+
+        cost_kind = request.args.get("kind", "").strip()
+        cost_state = request.args.get("state", "").strip()
+        cost_q = request.args.get("q", "").strip()
+        try:
+            cost_days = int(request.args.get("days", "0") or "0")
+        except ValueError:
+            cost_days = 0
+        ledger = (
+            db.list_cost_ledger(
+                c,
+                target_kind=cost_kind,
+                state=cost_state,
+                days=cost_days,
+                query=cost_q,
+            )
+            if tab == "costs"
+            else None
+        )
 
         saved_msg = ""
         if request.args.get("saved") == "1":
@@ -887,7 +909,80 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             allowed_tools=agent.ALLOWED_SANDBOX_TOOLS,
             customized_count=customized_count,
             domains=domains,
+            cost_summary=cost_summary,
+            ledger=ledger,
+            cost_kind=cost_kind,
+            cost_state=cost_state,
+            cost_days=cost_days,
+            cost_q=cost_q,
             saved_msg=saved_msg,
+        )
+
+    @app.get("/settings/costs/export")
+    def settings_costs_export():
+        c = conn()
+        cost_kind = request.args.get("kind", "").strip()
+        cost_state = request.args.get("state", "").strip()
+        cost_q = request.args.get("q", "").strip()
+        try:
+            cost_days = int(request.args.get("days", "0") or "0")
+        except ValueError:
+            cost_days = 0
+        ledger = db.list_cost_ledger(
+            c,
+            target_kind=cost_kind,
+            state=cost_state,
+            days=cost_days,
+            query=cost_q,
+        )
+        headers = [
+            "任务ID",
+            "业务类型",
+            "状态",
+            "关联对象ID",
+            "对象标题",
+            "文件名称",
+            "材料领域",
+            "调用次数",
+            "模型",
+            "服务节点",
+            "输入Token",
+            "输出Token",
+            "缓存读取Token",
+            "耗时(s)",
+            "费用(USD)",
+            "操作人",
+            "完成时间",
+        ]
+        rows = [
+            [
+                item["run_id"],
+                item["target_kind_label"],
+                item["state"],
+                item["target_id"],
+                item["target_title"],
+                item["file_name"],
+                item["domain_name"],
+                str(item["call_count"]),
+                " / ".join(item["models"]),
+                " / ".join(item["endpoints"]),
+                str(item["input_tokens"]),
+                str(item["output_tokens"]),
+                str(item["cache_read_tokens"]),
+                f"{item['duration_ms'] / 1000.0:.2f}",
+                f"{item['cost_usd']:.6f}",
+                item["created_by"],
+                item["completed_at"].isoformat() if item.get("completed_at") else "",
+            ]
+            for item in ledger["items"]
+        ]
+        payload = export.render_csv_bytes(headers, rows)
+        return Response(
+            payload,
+            mimetype="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="material-brain-cost-ledger.csv"'
+            },
         )
 
     @app.post("/settings/runtime")
@@ -972,6 +1067,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("focus_hints", ""),
                 request.form.get("standard_metrics", ""),
                 request.form.get("formulation_slots", ""),
+                request.form.get("domain_group", ""),
+                request.form.get("authority_ref", ""),
             )
         else:
             db.create_domain(
@@ -982,6 +1079,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("focus_hints", ""),
                 request.form.get("standard_metrics", ""),
                 request.form.get("formulation_slots", ""),
+                request.form.get("domain_group", ""),
+                request.form.get("authority_ref", ""),
             )
         return redirect("/settings?tab=domains&domain_saved=1", code=303)
 

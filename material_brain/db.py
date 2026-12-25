@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from collections import Counter
 from urllib.parse import urlsplit
@@ -84,6 +85,8 @@ def init_schema(conn) -> None:
         CREATE TABLE IF NOT EXISTS domains (
             domain_code text PRIMARY KEY,
             name text NOT NULL,
+            domain_group text NOT NULL DEFAULT '',
+            authority_ref text NOT NULL DEFAULT '',
             description text NOT NULL DEFAULT '',
             focus_hints text NOT NULL DEFAULT '',
             standard_metrics text NOT NULL DEFAULT '',
@@ -105,6 +108,7 @@ def init_schema(conn) -> None:
             parsed_markdown text NOT NULL DEFAULT '',
             three_layer_draft jsonb,
             audit_report jsonb,
+            reference_payload jsonb,
             status text NOT NULL DEFAULT 'draft',
             error_message text NOT NULL DEFAULT '',
             revision integer NOT NULL DEFAULT 1,
@@ -177,6 +181,9 @@ def init_schema(conn) -> None:
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS pre_delete_status text;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_by text;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+        ALTER TABLE materials ADD COLUMN IF NOT EXISTS reference_payload jsonb;
+        ALTER TABLE domains ADD COLUMN IF NOT EXISTS domain_group text NOT NULL DEFAULT '';
+        ALTER TABLE domains ADD COLUMN IF NOT EXISTS authority_ref text NOT NULL DEFAULT '';
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS standard_metrics text NOT NULL DEFAULT '';
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS formulation_slots text NOT NULL DEFAULT '';
         ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
@@ -218,31 +225,78 @@ def init_schema(conn) -> None:
     defaults = [
         (
             "separator-coating",
-            "隔膜涂层",
-            "锂电池隔膜陶瓷/聚合物耐热涂层体系",
-            "关注热收缩率（130–180°C）、离子电导率、涂覆配方、粘结剂与表面形貌",
-            "基底厚度 (μm)、隔膜总厚度 (μm)、涂层厚度 (μm，若原文仅给基底与总厚度可注明差值推算)、孔隙率 (%)、平均孔径 (nm 或 μm)、透气度 (s/100 mL)、接触角 (°)、吸液率 (%)、离子电导率 (S cm^-1 或 mS cm^-1)、热收缩率 (%)、拉伸强度 (MPa)、穿刺强度 (N 或 gf)、初始放电容量 (mAh g^-1)、容量保持率 (%)、库仑效率 (%)、高倍率相对容量 (%)",
-            "基底材质与牌号/厚度/孔隙率；改性方式（双面涂覆/单面涂覆/复合）；功能填料化学名、粒径与质量比/含量；粘结剂化学名与质量比/含量（严禁颠倒填料与粘结剂比例）；浆料溶剂组成与比例；电池测试须写明正极活性物质与集流体（如 LiCoO2/铝箔）、负极具体活性材料与集流体（如 MCMB 介相碳微球/铜箔、石墨/铜箔、金属锂，勿笼统写碳负极）、电解液组分浓度及电极厚度/面容量",
+            "电池隔膜",
+            "电化学储能",
+            "CPC H01M 50/40",
+            "电化学电池隔膜与功能复合膜组件（涵盖聚烯烃基膜、表面涂覆、静电纺丝、有机-无机共混复合、化学接枝及兼具隔膜功能的凝胶复合膜体系；锚定 CPC H01M 50/40）",
+            "关注高温热收缩率（130–180°C）、离子电导率、透气度与孔隙结构、电解液润湿与吸液率、机械穿刺/拉伸强度及循环/倍率服役表现",
+            "隔膜总厚度 (μm)、基底厚度 (μm，仅涂覆/接枝路线)、涂层厚度 (μm，若原文仅给基底与总厚度可注明差值推算)、孔隙率 (%)、平均孔径 (nm 或 μm)、透气度 (s/100 mL)、接触角 (°)、吸液率 (%)、离子电导率 (S cm^-1 或 mS cm^-1)、锂离子迁移数、热收缩率 (%)、熔融/分解温度 (°C)、拉伸强度 (MPa)、穿刺强度 (N 或 gf)、初始放电容量 (mAh g^-1)、容量保持率 (%)、库仑效率 (%)、高倍率相对容量 (%)",
+            "【通用要素】技术路线类别（表面涂覆 / 有机-无机共混复合 / 静电纺丝 / 化学接枝 / 相分离自支撑膜 / 凝胶复合膜）、材料体系家族、电池测试正极活性物质与集流体（如 LiCoO2/铝箔）、负极具体活性材料与集流体（如 MCMB 介相碳微球/铜箔、石墨/铜箔、金属锂，勿笼统写碳负极）、电解液组分浓度及电极厚度/面容量；【涂覆/接枝路线】基底材质与牌号/厚度/孔隙率、单/双面改性、改性层厚度、功能填料化学名·粒径与质量比/含量、粘结剂化学名与质量比/含量（严禁颠倒填料与粘结剂比例）、浆料溶剂组成与固液比；【自支撑复合/电纺路线】成膜聚合物基体与浓度、功能填料粒径与配比、成膜工艺参数（静电纺丝/NIPS 相分离/热亚胺化等，无独立基膜时无需强填基底）",
         ),
         (
             "medical-rubber",
-            "医药橡胶",
-            "药用卤化丁基/硅橡胶/EPDM瓶塞与密封件体系",
-            "关注穿刺落屑发生率、平均颗粒宽度、压缩永久变形、溶胀与硫化工艺",
-            "穿刺落屑发生率 (%)、落屑颗粒数 (个)、平均颗粒宽度/粒径 (μm)、穿刺力 (N)、邵氏A硬度 (Shore A)、拉伸强度 (MPa)、拉断伸长率 (%)、压缩永久变形 (%)、溶胀度/质量变化率 (%)、交联密度 (mol cm^-3)、储能模量 (MPa)、硫化温度 (°C)、正硫化时间 t90 (min)",
-            "基体橡胶牌号与卤素含量/门尼粘度（如 BIIR/CIIR/EPDM/硅橡胶）；补强填料种类、改性方式与份数（phr）；硫化体系（硫化剂、促进剂、活性剂种类与 phr）；增塑剂/操作油与防老剂份数；表面硅化或覆膜工艺；混炼与硫化温度/时间；穿刺针规（G）、穿刺角度、穿刺次数与药液介质",
+            "药用弹性体密封件",
+            "医药包装与给药组件",
+            "ISO 8871 / USP <382> / CPC A61J 1/14",
+            "注射剂与药用容器穿刺密封弹性体组件（涵盖卤化丁基橡胶、EPDM、硅橡胶、TPE 本体配方及表面氟膜覆膜、硅化交联工艺；锚定 ISO 8871 / USP <382> / CPC A61J 1/14）",
+            "关注穿刺落屑发生率、平均颗粒宽度、穿刺力与自密封性、压缩永久变形、药液溶胀与硫化/覆膜/硅化工艺",
+            "穿刺落屑发生率 (%)、落屑颗粒数 (个)、平均颗粒宽度/粒径 (μm)、穿刺力 (N)、自密封性/泄漏率 (%)、邵氏A硬度 (Shore A)、拉伸强度 (MPa)、拉断伸长率 (%)、压缩永久变形 (%)、溶胀度/质量变化率 (%)、交联密度 (mol cm^-3)、储能模量 (MPa)、硫化温度 (°C)、正硫化时间 t90 (min)",
+            "【通用要素】技术路线类别（本体混炼硫化 / 表面氟膜覆膜如 ETFE·PTFE / 表面硅化交联）、材料体系家族（BIIR/CIIR/EPDM/硅橡胶/TPE）、穿刺针规（G）·穿刺角度·穿刺次数与药液介质；【本体配方路线】基体橡胶牌号与卤素含量/门尼粘度、补强填料种类·改性方式与份数（phr）、硫化体系（硫化剂/促进剂/活性剂种类与 phr）、增塑剂/操作油与防老剂份数、混炼与硫化温度/时间；【表面覆膜/硅化路线】覆膜材质与厚度或硅油喷涂浓度与固化工艺",
         ),
     ]
-    for code, name, desc, hints, std_metrics, form_slots in defaults:
+    old_names = ("", "隔膜涂层", "医药橡胶")
+    old_descs = (
+        "",
+        "锂电池隔膜陶瓷/聚合物耐热涂层体系",
+        "药用卤化丁基/硅橡胶/EPDM瓶塞与密封件体系",
+    )
+    old_hints = (
+        "",
+        "关注热收缩率（130–180°C）、离子电导率、涂覆配方、粘结剂与表面形貌",
+        "关注穿刺落屑发生率、平均颗粒宽度、压缩永久变形、溶胀与硫化工艺",
+    )
+    old_metrics = (
+        "",
+        "基底厚度 (μm)、隔膜总厚度 (μm)、涂层厚度 (μm，若原文仅给基底与总厚度可注明差值推算)、孔隙率 (%)、平均孔径 (nm 或 μm)、透气度 (s/100 mL)、接触角 (°)、吸液率 (%)、离子电导率 (S cm^-1 或 mS cm^-1)、热收缩率 (%)、拉伸强度 (MPa)、穿刺强度 (N 或 gf)、初始放电容量 (mAh g^-1)、容量保持率 (%)、库仑效率 (%)、高倍率相对容量 (%)",
+        "穿刺落屑发生率 (%)、落屑颗粒数 (个)、平均颗粒宽度/粒径 (μm)、穿刺力 (N)、邵氏A硬度 (Shore A)、拉伸强度 (MPa)、拉断伸长率 (%)、压缩永久变形 (%)、溶胀度/质量变化率 (%)、交联密度 (mol cm^-3)、储能模量 (MPa)、硫化温度 (°C)、正硫化时间 t90 (min)",
+    )
+    old_slots = (
+        "",
+        "基底材质与牌号/厚度/孔隙率；改性方式（双面涂覆/单面涂覆/复合）；功能填料化学名、粒径与质量比/含量；粘结剂化学名与质量比/含量（严禁颠倒填料与粘结剂比例）；浆料溶剂组成与比例；电池测试须写明正极活性物质与集流体（如 LiCoO2/铝箔）、负极具体活性材料与集流体（如 MCMB 介相碳微球/铜箔、石墨/铜箔、金属锂，勿笼统写碳负极）、电解液组分浓度及电极厚度/面容量",
+        "基体橡胶牌号与卤素含量/门尼粘度（如 BIIR/CIIR/EPDM/硅橡胶）；补强填料种类、改性方式与份数（phr）；硫化体系（硫化剂、促进剂、活性剂种类与 phr）；增塑剂/操作油与防老剂份数；表面硅化或覆膜工艺；混炼与硫化温度/时间；穿刺针规（G）、穿刺角度、穿刺次数与药液介质",
+    )
+    for code, name, group, auth_ref, desc, hints, std_metrics, form_slots in defaults:
         conn.execute(
             """
-            INSERT INTO domains (domain_code, name, description, focus_hints, standard_metrics, formulation_slots)
-            VALUES (%s, %s, %s, %s, %s, %s)
+            INSERT INTO domains (
+                domain_code, name, domain_group, authority_ref,
+                description, focus_hints, standard_metrics, formulation_slots
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (domain_code) DO UPDATE
-               SET standard_metrics = CASE WHEN domains.standard_metrics = '' THEN EXCLUDED.standard_metrics ELSE domains.standard_metrics END,
-                   formulation_slots = CASE WHEN domains.formulation_slots = '' THEN EXCLUDED.formulation_slots ELSE domains.formulation_slots END
+               SET name = CASE WHEN domains.name = ANY(%s) THEN EXCLUDED.name ELSE domains.name END,
+                   domain_group = CASE WHEN domains.domain_group = '' THEN EXCLUDED.domain_group ELSE domains.domain_group END,
+                   authority_ref = CASE WHEN domains.authority_ref = '' THEN EXCLUDED.authority_ref ELSE domains.authority_ref END,
+                   description = CASE WHEN domains.description = ANY(%s) THEN EXCLUDED.description ELSE domains.description END,
+                   focus_hints = CASE WHEN domains.focus_hints = ANY(%s) THEN EXCLUDED.focus_hints ELSE domains.focus_hints END,
+                   standard_metrics = CASE WHEN domains.standard_metrics = ANY(%s) THEN EXCLUDED.standard_metrics ELSE domains.standard_metrics END,
+                   formulation_slots = CASE WHEN domains.formulation_slots = ANY(%s) THEN EXCLUDED.formulation_slots ELSE domains.formulation_slots END
             """,
-            (code, name, desc, hints, std_metrics, form_slots),
+            (
+                code,
+                name,
+                group,
+                auth_ref,
+                desc,
+                hints,
+                std_metrics,
+                form_slots,
+                list(old_names),
+                list(old_descs),
+                list(old_hints),
+                list(old_metrics),
+                list(old_slots),
+            ),
         )
 
     for key, meta in DEFAULT_AGENT_PROFILES.items():
@@ -903,6 +957,43 @@ def get_domain(conn, domain_code: str) -> dict:
     return row
 
 
+def parse_metric_tokens(metrics_text: str) -> set[str]:
+    """Parse a domain's standard_metrics text into a normalized set of metric names."""
+    tokens: set[str] = set()
+    for raw in re.split(r"[、,；;\n]+", metrics_text or ""):
+        stripped = re.sub(r"[（(][^）)]*[）)]", "", raw).strip()
+        if not stripped:
+            continue
+        norm = humanize_metric(stripped)
+        if norm:
+            tokens.add(norm)
+    return tokens
+
+
+def check_domain_metric_overlap(
+    conn, standard_metrics: str, *, exclude_domain_code: str = ""
+) -> None:
+    """Reject creating/updating a domain whose metrics overlap >=70% with an existing domain."""
+    cand = parse_metric_tokens(standard_metrics)
+    if len(cand) < 3:
+        return
+    rows = conn.execute("SELECT domain_code, name, standard_metrics FROM domains").fetchall()
+    excl = exclude_domain_code.strip().lower()
+    for row in rows:
+        if excl and row["domain_code"] == excl:
+            continue
+        existing = parse_metric_tokens(row.get("standard_metrics") or "")
+        if not existing:
+            continue
+        overlap = len(cand & existing) / len(cand)
+        if overlap >= 0.70:
+            raise ValueError(
+                f"标准指标与现有领域「{row['name']}」({row['domain_code']}) 重合度达 {overlap:.0%}，"
+                "违反「同台竞技原则」：相同服役测试指标体系应作为工艺路线合并至现有领域的配方要素（formulation_slots），"
+                "而非新建重复领域。"
+            )
+
+
 def create_domain(
     conn,
     domain_code: str,
@@ -911,20 +1002,28 @@ def create_domain(
     focus_hints: str = "",
     standard_metrics: str = "",
     formulation_slots: str = "",
+    domain_group: str = "",
+    authority_ref: str = "",
 ) -> dict:
     code = domain_code.strip().lower()
     if not code or not all(c.isalnum() or c in ("-", "_") for c in code):
         raise ValueError("领域编码仅允许字母、数字、中划线或下划线")
     if not name.strip():
         raise ValueError("领域名称必填")
+    check_domain_metric_overlap(conn, standard_metrics, exclude_domain_code=code)
     conn.execute(
         """
-        INSERT INTO domains (domain_code, name, description, focus_hints, standard_metrics, formulation_slots)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        INSERT INTO domains (
+            domain_code, name, domain_group, authority_ref,
+            description, focus_hints, standard_metrics, formulation_slots
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             code,
             name.strip(),
+            domain_group.strip(),
+            authority_ref.strip(),
             description.strip(),
             focus_hints.strip(),
             standard_metrics.strip(),
@@ -942,14 +1041,19 @@ def update_domain(
     focus_hints: str = "",
     standard_metrics: str = "",
     formulation_slots: str = "",
+    domain_group: str = "",
+    authority_ref: str = "",
 ) -> dict:
     code = domain_code.strip().lower()
     if not name.strip():
         raise ValueError("领域名称必填")
+    check_domain_metric_overlap(conn, standard_metrics, exclude_domain_code=code)
     cur = conn.execute(
         """
         UPDATE domains
            SET name = %s,
+               domain_group = %s,
+               authority_ref = %s,
                description = %s,
                focus_hints = %s,
                standard_metrics = %s,
@@ -958,6 +1062,8 @@ def update_domain(
         """,
         (
             name.strip(),
+            domain_group.strip(),
+            authority_ref.strip(),
             description.strip(),
             focus_hints.strip(),
             standard_metrics.strip(),
@@ -1014,16 +1120,27 @@ def create_material(
     origin_task_id: str | None = None,
     material_id: str | None = None,
     status: str = "running",
+    reference_payload: dict | None = None,
+    three_layer_draft: dict | None = None,
+    audit_report: dict | None = None,
+    confirmed_by: str | None = None,
 ) -> dict:
     mid = material_id or f"mat-{uuid4().hex[:10]}"
+    clean_bytes = bytes(file_bytes) if file_bytes else None
     conn.execute(
         """
         INSERT INTO materials (
             material_id, domain_code, material_type, origin_kind, origin_task_id,
             title, source_uri, file_name, file_sha256, file_bytes,
-            parsed_markdown, status, created_by
+            parsed_markdown, three_layer_draft, audit_report, reference_payload,
+            status, confirmed_by, confirmed_at, created_by
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (
+            %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s,
+            %s, %s, %s, %s,
+            %s, %s, CASE WHEN %s::text IS NOT NULL THEN clock_timestamp() ELSE NULL END, %s
+        )
         """,
         (
             mid,
@@ -1035,19 +1152,35 @@ def create_material(
             source_uri,
             file_name,
             file_sha256,
-            file_bytes,
+            clean_bytes,
             parsed_markdown,
+            Jsonb(three_layer_draft) if three_layer_draft is not None else None,
+            Jsonb(audit_report) if audit_report is not None else None,
+            Jsonb(reference_payload) if reference_payload is not None else None,
             status,
+            confirmed_by,
+            confirmed_by,
             created_by,
         ),
     )
     return get_material(conn, mid)
 
 
-def get_material(conn, material_id: str) -> dict:
+def get_material(conn, material_id: str, *, include_bytes: bool = False) -> dict:
+    bytes_col = "m.file_bytes," if include_bytes else ""
     row = conn.execute(
-        """
-        SELECT m.*, d.name AS domain_name
+        f"""
+        SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
+               m.origin_kind, m.origin_task_id, m.title, m.source_uri, m.file_name,
+               m.file_sha256, {bytes_col} m.parsed_markdown, m.three_layer_draft,
+               m.audit_report, m.reference_payload, m.status, m.pre_delete_status,
+               m.deleted_by, m.deleted_at, m.error_message, m.revision,
+               m.confirmed_by, m.confirmed_at, m.created_by, m.created_at, m.updated_at,
+               (m.file_bytes IS NOT NULL) AS has_file,
+               (m.file_bytes IS NOT NULL AND (
+                   lower(m.file_name) LIKE '%%.pdf'
+                   OR substring(m.file_bytes from 1 for 5) = '\\x255044462d'::bytea
+               )) AS is_pdf
           FROM materials m
           JOIN domains d ON d.domain_code = m.domain_code
          WHERE m.material_id = %s
@@ -1085,7 +1218,7 @@ def list_materials(
     sql = f"""
         SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
                m.origin_kind, m.origin_task_id, m.title, m.file_name, m.source_uri,
-               (m.file_bytes IS NOT NULL AND length(m.file_bytes) > 0) AS has_file,
+               (m.file_bytes IS NOT NULL) AS has_file,
                m.status, m.pre_delete_status, m.deleted_by, m.deleted_at,
                m.revision, m.audit_report, m.three_layer_draft,
                m.confirmed_by, m.confirmed_at, m.created_by, m.created_at, m.updated_at
@@ -1199,13 +1332,16 @@ def project_library_views(
     domain_code: str = "",
     material_type: str = "",
     metric: str = "",
+    process_route: str = "",
     assessment: str = "",
     query: str = "",
 ) -> dict:
     """Project confirmed materials into two orthogonal Science Library views: measurements & findings."""
     rows = _confirmed_materials(conn, domain_code=domain_code, material_type=material_type)
     q = query.strip().lower()
+    route_filter = process_route.strip()
     metric_counts: Counter[str] = Counter()
+    route_counts: Counter[str] = Counter()
     measurement_rows: list[dict] = []
     finding_rows: list[dict] = []
     total_measurements = 0
@@ -1234,10 +1370,16 @@ def project_library_views(
             metric_name = humanize_metric(str(m.get("metric", "")).strip())
             if metric_name:
                 metric_counts[metric_name] += 1
-            if metric and metric_name != humanize_metric(metric):
-                continue
             unit = units.get(m.get("unit_id"), {})
             sample = samples.get(m.get("sample_id"), {})
+            sample_route = str(sample.get("process_route") or "").strip()
+            sample_family = str(sample.get("material_family") or "").strip()
+            if sample_route:
+                route_counts[sample_route] += 1
+            if metric and metric_name != humanize_metric(metric):
+                continue
+            if route_filter and sample_route != route_filter:
+                continue
             cond_text = humanize_conditions(str(m.get("conditions", "")))
             role_text = humanize_role(str(sample.get("role", "")))
             if q:
@@ -1250,6 +1392,8 @@ def project_library_views(
                         cond_text,
                         str(m.get("baseline_delta", "")),
                         str(sample.get("name", "")),
+                        sample_route,
+                        sample_family,
                         str(sample.get("composition", "")),
                         str(unit.get("question", "")),
                     ]
@@ -1269,6 +1413,8 @@ def project_library_views(
                     "unit_question": unit.get("question", ""),
                     "sample_name": sample.get("name", m.get("sample_id", "")),
                     "sample_role": role_text,
+                    "sample_process_route": sample_route,
+                    "sample_material_family": sample_family,
                     "sample_composition": sample.get("composition", ""),
                     "measurement_id": m.get("measurement_id", ""),
                     "metric": metric_name,
@@ -1325,6 +1471,7 @@ def project_library_views(
         "measurements": measurement_rows,
         "findings": finding_rows,
         "top_metrics": metric_counts.most_common(12),
+        "top_routes": route_counts.most_common(12),
         "total_measurements": total_measurements,
         "total_findings": total_findings,
     }
@@ -1526,3 +1673,252 @@ def recover_stale_runs(
                 (msg, tid, rev),
             )
     return len(rows)
+
+
+_TARGET_KIND_LABELS = {
+    "material_extract": "素材解析与核对",
+    "rd_plan": "研发方案设计",
+    "rd_feedback": "实验回流评估",
+}
+
+
+def summarize_cost_totals(conn) -> dict:
+    """Return lightweight aggregate cost, call count, and run count from agent_runs.provenance."""
+    rows = conn.execute(
+        """
+        SELECT provenance
+          FROM agent_runs
+         WHERE provenance IS NOT NULL
+           AND jsonb_typeof(provenance) = 'array'
+        """
+    ).fetchall()
+    total_cost_usd = 0.0
+    total_calls = 0
+    total_runs = 0
+    for row in rows:
+        prov = row.get("provenance")
+        if not isinstance(prov, list):
+            continue
+        total_runs += 1
+        for st in prov:
+            if not isinstance(st, dict):
+                continue
+            total_calls += 1
+            cost = st.get("total_cost_usd")
+            if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                total_cost_usd += float(cost)
+    return {
+        "total_cost_usd": round(total_cost_usd, 6),
+        "total_calls": total_calls,
+        "total_runs": total_runs,
+    }
+
+
+def list_cost_ledger(
+    conn,
+    *,
+    target_kind: str = "",
+    state: str = "",
+    days: int = 0,
+    query: str = "",
+) -> dict:
+    """Query per-run LLM cost ledger joined with materials/rd_tasks and domains."""
+    clauses = ["1=1"]
+    params: list[object] = []
+    if target_kind.strip():
+        clauses.append("r.target_kind = %s")
+        params.append(target_kind.strip())
+    if state.strip():
+        clauses.append("r.state = %s")
+        params.append(state.strip())
+    if days > 0:
+        clauses.append(
+            "COALESCE(r.completed_at, r.started_at) >= clock_timestamp() - make_interval(days => %s)"
+        )
+        params.append(int(days))
+
+    rows = conn.execute(
+        f"""
+        SELECT r.run_id, r.target_kind, r.target_id, r.state, r.created_by,
+               r.started_at, r.completed_at, r.provenance,
+               COALESCE(m.title, t.title, '') AS target_title,
+               COALESCE(m.file_name, '') AS file_name,
+               COALESCE(d.name, '') AS domain_name
+          FROM agent_runs r
+          LEFT JOIN materials m
+            ON r.target_kind = 'material_extract' AND m.material_id = r.target_id
+          LEFT JOIN rd_tasks t
+            ON r.target_kind IN ('rd_plan', 'rd_feedback') AND t.task_id = r.target_id
+          LEFT JOIN domains d
+            ON d.domain_code = COALESCE(m.domain_code, t.domain_code)
+         WHERE {" AND ".join(clauses)}
+         ORDER BY COALESCE(r.completed_at, r.started_at) DESC, r.run_id DESC
+        """,
+        params,
+    ).fetchall()
+
+    q = query.strip().lower()
+    items: list[dict] = []
+    total_cost_usd = 0.0
+    total_calls = 0
+    succeeded_runs = 0
+    sum_in_tokens = 0
+    sum_out_tokens = 0
+    sum_cache_read = 0
+    sum_cache_create = 0
+    sum_duration_ms = 0
+    kind_agg: dict[str, dict] = {}
+
+    for row in rows:
+        prov = row.get("provenance")
+        prov_list = prov if isinstance(prov, list) else []
+        models: list[str] = []
+        endpoints: list[str] = []
+        stages: list[dict] = []
+        run_duration_ms = 0
+        run_in_tokens = 0
+        run_out_tokens = 0
+        run_cache_read = 0
+        run_cache_create = 0
+        run_cost_usd = 0.0
+        call_count = 0
+
+        for st in prov_list:
+            if not isinstance(st, dict):
+                continue
+            call_count += 1
+            model_name = str(st.get("model") or "").strip()
+            ep_name = str(st.get("endpoint_name") or "").strip()
+            if model_name and model_name not in models:
+                models.append(model_name)
+            if ep_name and ep_name not in endpoints:
+                endpoints.append(ep_name)
+            dur_raw = st.get("duration_ms")
+            dur_ms = (
+                int(dur_raw)
+                if isinstance(dur_raw, (int, float)) and not isinstance(dur_raw, bool)
+                else 0
+            )
+            cost_raw = st.get("total_cost_usd")
+            cost_val = (
+                float(cost_raw)
+                if isinstance(cost_raw, (int, float)) and not isinstance(cost_raw, bool)
+                else 0.0
+            )
+            usage = st.get("usage") if isinstance(st.get("usage"), dict) else {}
+            st_in = int(usage.get("input_tokens") or 0)
+            st_out = int(usage.get("output_tokens") or 0)
+            st_cr = int(usage.get("cache_read_input_tokens") or 0)
+            st_cc = int(usage.get("cache_creation_input_tokens") or 0)
+
+            run_duration_ms += dur_ms
+            run_cost_usd += cost_val
+            run_in_tokens += st_in
+            run_out_tokens += st_out
+            run_cache_read += st_cr
+            run_cache_create += st_cc
+            stages.append(
+                {
+                    "stage": str(st.get("stage") or ""),
+                    "model": model_name,
+                    "endpoint_name": ep_name,
+                    "duration_ms": dur_ms,
+                    "cost_usd": round(cost_val, 6),
+                }
+            )
+
+        if q:
+            haystack = " ".join(
+                [
+                    str(row["run_id"]),
+                    str(row["target_id"]),
+                    str(row["target_title"]),
+                    str(row["file_name"]),
+                    str(row["domain_name"]),
+                    str(row["created_by"]),
+                    *models,
+                    *endpoints,
+                ]
+            ).lower()
+            if q not in haystack:
+                continue
+
+        kind = row["target_kind"]
+        kind_label = _TARGET_KIND_LABELS.get(kind, kind)
+        target_id = row["target_id"]
+        target_url = (
+            f"/sources/{target_id}" if kind == "material_extract" else f"/tasks/{target_id}"
+        )
+
+        item = {
+            "run_id": row["run_id"],
+            "target_kind": kind,
+            "target_kind_label": kind_label,
+            "target_id": target_id,
+            "target_url": target_url,
+            "target_title": row["target_title"],
+            "file_name": row["file_name"],
+            "domain_name": row["domain_name"],
+            "state": row["state"],
+            "created_by": row["created_by"],
+            "started_at": row["started_at"],
+            "completed_at": row["completed_at"],
+            "call_count": call_count,
+            "models": models,
+            "endpoints": endpoints,
+            "duration_ms": run_duration_ms,
+            "input_tokens": run_in_tokens,
+            "output_tokens": run_out_tokens,
+            "cache_read_tokens": run_cache_read,
+            "cache_creation_tokens": run_cache_create,
+            "cost_usd": round(run_cost_usd, 6),
+            "stages": stages,
+        }
+        items.append(item)
+
+        total_cost_usd += run_cost_usd
+        total_calls += call_count
+        if row["state"] == "succeeded":
+            succeeded_runs += 1
+        sum_in_tokens += run_in_tokens
+        sum_out_tokens += run_out_tokens
+        sum_cache_read += run_cache_read
+        sum_cache_create += run_cache_create
+        sum_duration_ms += run_duration_ms
+
+        bucket = kind_agg.setdefault(
+            kind,
+            {
+                "target_kind": kind,
+                "label": kind_label,
+                "runs": 0,
+                "calls": 0,
+                "cost_usd": 0.0,
+            },
+        )
+        bucket["runs"] += 1
+        bucket["calls"] += call_count
+        bucket["cost_usd"] = round(bucket["cost_usd"] + run_cost_usd, 6)
+
+    total_runs = len(items)
+    ordered_kinds = [k for k in _TARGET_KIND_LABELS if k in kind_agg] + [
+        k for k in kind_agg if k not in _TARGET_KIND_LABELS
+    ]
+    by_kind = [kind_agg[k] for k in ordered_kinds]
+
+    return {
+        "summary": {
+            "total_cost_usd": round(total_cost_usd, 6),
+            "total_calls": total_calls,
+            "total_runs": total_runs,
+            "succeeded_runs": succeeded_runs,
+            "avg_cost_per_run": round(total_cost_usd / total_runs, 6) if total_runs else 0.0,
+            "input_tokens": sum_in_tokens,
+            "output_tokens": sum_out_tokens,
+            "cache_read_tokens": sum_cache_read,
+            "cache_creation_tokens": sum_cache_create,
+            "total_duration_ms": sum_duration_ms,
+            "by_kind": by_kind,
+        },
+        "items": items,
+    }

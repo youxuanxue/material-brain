@@ -378,7 +378,7 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
     )
     assert worker.process_next_run(runner=_recording_runner)
     extract_call = next(c for c in seen_calls if c[0] == "material_extract")
-    assert extract_call[1].startswith("HOT_RELOADED_PROMPT 领域：隔膜涂层 类型：paper")
+    assert extract_call[1].startswith("HOT_RELOADED_PROMPT 领域：电池隔膜 类型：paper")
     assert extract_call[2] == ["Read"]
     assert extract_call[3] == "gpt-6.3-astra-hot"
 
@@ -1293,7 +1293,8 @@ def test_heterogeneous_model_override_fallback_and_domain_standards(temp_pg, mon
         "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
     )
     dom_html = client.get("/settings?tab=domains").get_data(as_text=True)
-    assert "基底厚度 (μm)" in dom_html
+    assert "隔膜总厚度 (μm)" in dom_html
+    assert "基底厚度" in dom_html
     assert "穿刺落屑发生率 (%)" in dom_html
 
     res_dom = client.post(
@@ -1756,3 +1757,499 @@ def test_library_wide_table_export_normalize_legacy_and_fast_mode(temp_pg, monke
         ).fetchone()
         assert run_row is not None
         assert run_row["run_options"] == {"refine_mode": "fast"}
+
+
+def test_domain_taxonomy_three_principles_and_overlap_guard(temp_pg):
+    # Positive: preset domains carry taxonomy group & authority_ref
+    with db.connect() as conn:
+        sep = db.get_domain(conn, "separator-coating")
+        assert sep["name"] == "电池隔膜"
+        assert sep["domain_group"] == "电化学储能"
+        assert sep["authority_ref"] == "CPC H01M 50/40"
+
+        med = db.get_domain(conn, "medical-rubber")
+        assert med["name"] == "药用弹性体密封件"
+        assert med["authority_ref"] == "ISO 8871 / USP <382> / CPC A61J 1/14"
+
+        # Negative (DB level): >=70% metric overlap rejected
+        with pytest.raises(ValueError) as exc_info:
+            db.create_domain(
+                conn,
+                domain_code="electrospun-separator",
+                name="静电纺丝隔膜",
+                standard_metrics="孔隙率, 平均孔径, 吸液率, 离子电导率, 热收缩率",
+            )
+        assert "重合度" in str(exc_info.value) or "同台竞技" in str(exc_info.value)
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    dom_html = client.get("/settings?tab=domains").get_data(as_text=True)
+
+    # Positive (Web): low-overlap domain succeeds (200 OK)
+    res_ok = client.post(
+        "/settings/domains",
+        data={
+            "_csrf": _csrf(dom_html),
+            "mode": "create",
+            "domain_code": "cathode-material",
+            "name": "正极材料",
+            "domain_group": "电化学储能",
+            "authority_ref": "CPC H01M 4/505",
+            "description": "层状氧化物与磷酸铁锂正极材料",
+            "focus_hints": "比容量、倍率性能、循环稳定性",
+            "standard_metrics": "压实密度, 首次放电比容量, 倍率性能, 循环保持率",
+            "formulation_slots": "前驱体组分、掺杂元素、包覆层、烧结温度",
+        },
+        follow_redirects=True,
+    )
+    assert res_ok.status_code == 200
+    assert "正极材料" in res_ok.get_data(as_text=True)
+
+    # Negative (Web): single-process duplicate domain rejected (400)
+    res_dup = client.post(
+        "/settings/domains",
+        data={
+            "_csrf": _csrf(dom_html),
+            "mode": "create",
+            "domain_code": "electrospun-separator",
+            "name": "静电纺丝隔膜",
+            "standard_metrics": "孔隙率, 平均孔径, 吸液率, 离子电导率, 热收缩率",
+        },
+    )
+    assert res_dup.status_code == 400
+    dup_body = res_dup.get_data(as_text=True)
+    assert "重合度" in dup_body or "同台竞技" in dup_body
+
+
+def test_material_file_bytes_ondemand_toast_loading(temp_pg):
+    import io as _io
+
+    import pypdfium2 as pdfium
+
+    pdf_doc = pdfium.PdfDocument.new()
+    pdf_doc.new_page(200, 200)
+    pdf_buf = _io.BytesIO()
+    pdf_doc.save(pdf_buf)
+    pdf_bytes = pdf_buf.getvalue()
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="TOAST 按需加载测试文献",
+            source_uri="",
+            file_name="toast_test.pdf",
+            file_sha256="toast-sha-1",
+            file_bytes=pdf_bytes,
+            parsed_markdown="## Page 1\n\ntest",
+            created_by="researcher",
+        )
+        mid = mat["material_id"]
+
+        lite = db.get_material(conn, mid)
+        assert "file_bytes" not in lite
+        assert lite["has_file"] is True
+        assert lite["is_pdf"] is True
+
+        full = db.get_material(conn, mid, include_bytes=True)
+        assert bytes(full["file_bytes"]) == pdf_bytes
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    res = client.get(f"/sources/{mid}/file")
+    assert res.status_code == 200
+    assert res.data == pdf_bytes
+
+
+def test_dual_source_fusion_import_end_to_end(temp_pg, tmp_path: Path):
+    import io as _io
+    import urllib.parse
+    import zipfile as _zipfile
+
+    import pypdfium2 as pdfium
+
+    from material_brain import dual_import, schemas
+    from tests.test_schemas_and_sandbox import _build_synthetic_xlsx
+
+    def _make_pdf() -> bytes:
+        doc = pdfium.PdfDocument.new()
+        doc.new_page(200, 200)
+        buf = _io.BytesIO()
+        doc.save(buf)
+        return buf.getvalue()
+
+    pdf_dir = tmp_path / "corpus"
+    pdf_dir.mkdir()
+    (pdf_dir / "141.pdf").write_bytes(_make_pdf())
+    (pdf_dir / "141-SI.pdf").write_bytes(_make_pdf())
+
+    headers = [
+        "File_name",
+        "DOI",
+        "Title",
+        "Year",
+        "Journal",
+        "Material Type (Bare Separator)",
+        "Modification Type",
+        "Modification Component",
+        "Modified Thermal Treatment Temperature",
+        "Modified Thermal Shrinkage",
+    ]
+    rows = [
+        [
+            ("141.pdf", "inlineStr", ""),
+            ("10.1000/141", "inlineStr", ""),
+            ("Dual Fusion Paper 141", "inlineStr", ""),
+            ("2024", "inlineStr", ""),
+            ("JPS", "inlineStr", ""),
+            ("PE", "inlineStr", ""),
+            ("Coating", "inlineStr", ""),
+            ("Al2O3", "inlineStr", ""),
+            ("140", "inlineStr", ""),
+            ("4.0", "inlineStr", ""),
+        ],
+        [
+            ("141.pdf", "inlineStr", ""),
+            ("10.1000/141", "inlineStr", ""),
+            ("Dual Fusion Paper 141", "inlineStr", ""),
+            ("2024", "inlineStr", ""),
+            ("JPS", "inlineStr", ""),
+            ("PE", "inlineStr", ""),
+            ("Coating", "inlineStr", ""),
+            ("Al2O4", "inlineStr", ""),
+            ("140", "inlineStr", ""),
+            ("4.5", "inlineStr", ""),
+        ],
+        [
+            ("141.pdf", "inlineStr", ""),
+            ("10.1000/141", "inlineStr", ""),
+            ("Dual Fusion Paper 141", "inlineStr", ""),
+            ("2024", "inlineStr", ""),
+            ("JPS", "inlineStr", ""),
+            ("PE", "inlineStr", ""),
+            ("Coating", "inlineStr", ""),
+            ("Al2O5", "inlineStr", ""),
+            ("140", "inlineStr", ""),
+            ("5.0", "inlineStr", ""),
+        ],
+        [
+            ("107.pdf", "inlineStr", ""),
+            ("10.1000/107", "inlineStr", ""),
+            ("Offline Curated Paper 107", "inlineStr", ""),
+            ("2023", "inlineStr", ""),
+            ("JES", "inlineStr", ""),
+            ("PP", "inlineStr", ""),
+            ("Coating", "inlineStr", ""),
+            ("SiO2", "inlineStr", ""),
+            ("150", "inlineStr", ""),
+            ("3.2", "inlineStr", ""),
+        ],
+    ]
+    xlsx_path = tmp_path / "curated.xlsx"
+    xlsx_path.write_bytes(_build_synthetic_xlsx(headers, rows))
+
+    with db.connect() as conn:
+        summary = dual_import.run_dual_source_import(
+            conn,
+            excel_path=xlsx_path,
+            pdf_dir=pdf_dir,
+            domain_code="separator-coating",
+            actor="researcher",
+            mode="fast",
+        )
+
+        assert summary["matched_pdfs"] == 1
+        assert summary["merged_si_pdfs"] == 1
+        assert summary["queued"] == 1
+        assert summary["fallback_no_pdf"] == 1
+        assert summary["fallback_imported"] == 1
+        assert summary["failed"] == 0
+
+        # 141-SI.pdf must NOT create a separate material
+        si_row = conn.execute(
+            "SELECT material_id FROM materials WHERE file_name = '141-SI.pdf'"
+        ).fetchone()
+        assert si_row is None
+
+        mat_141_row = conn.execute(
+            "SELECT material_id FROM materials WHERE file_name = '141.pdf'"
+        ).fetchone()
+        assert mat_141_row is not None
+        mat_141 = db.get_material(conn, mat_141_row["material_id"])
+        assert "Page 2 (Supporting Information: 141-SI.pdf Page 1)" in mat_141["parsed_markdown"]
+        assert len(mat_141["reference_payload"]["curated_rows"]) == 3
+
+        # 107.pdf fallback -> waiting_human passing validate_three_layer with process_route & material_family
+        mat_107_row = conn.execute(
+            "SELECT material_id FROM materials WHERE file_name = '107.pdf'"
+        ).fetchone()
+        assert mat_107_row is not None
+        mat_107 = db.get_material(conn, mat_107_row["material_id"])
+        assert mat_107["origin_kind"] == "offline_curated"
+        assert mat_107["status"] == "waiting_human"
+        assert schemas.validate_three_layer(mat_107["three_layer_draft"]) == []
+        samples_107 = mat_107["three_layer_draft"]["study_units"][0]["samples"]
+        assert any(s.get("process_route") for s in samples_107)
+        assert any(s.get("material_family") for s in samples_107)
+        meas_sample_id = mat_107["three_layer_draft"]["measurements"][0]["sample_id"]
+        target_route = next(
+            s["process_route"] for s in samples_107 if s["sample_id"] == meas_sample_id
+        )
+        target_family = next(
+            s["material_family"] for s in samples_107 if s["sample_id"] == meas_sample_id
+        )
+        mat_107_id = mat_107["material_id"]
+
+    # Process queued run for 141.pdf and inspect built read-only sandbox + prompt
+    captured_sandboxes: list[tuple[str, bool, bool, str]] = []
+
+    def _capturing_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        if stage == "material_extract":
+            sb_dir = tmp_path / f"sb_{len(captured_sandboxes)}"
+            sb_dir.mkdir(parents=True, exist_ok=True)
+            sandbox_setup(sb_dir)
+            has_curated = (sb_dir / "source" / "curated_reference.json").is_file()
+            has_page2 = (sb_dir / "source" / "pages" / "page-002.md").is_file()
+            captured_sandboxes.append((stage, has_curated, has_page2, prompt))
+        return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+
+    assert worker.process_next_run(runner=_capturing_runner)
+    assert len(captured_sandboxes) == 1
+    _, has_curated, has_page2, extract_prompt = captured_sandboxes[0]
+    assert has_curated is True
+    assert has_page2 is True
+    assert "curated_reference.json" in extract_prompt
+    assert "原文唯一真值原则" in extract_prompt
+
+    # Confirm 107.pdf and verify /library?view=measurements&route=... and /library/export?format=xlsx
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    src_107_html = client.get(f"/sources/{mat_107_id}").get_data(as_text=True)
+    res_confirm = client.post(
+        f"/sources/{mat_107_id}/confirm",
+        data={"_csrf": _csrf(src_107_html)},
+        follow_redirects=True,
+    )
+    assert res_confirm.status_code == 200
+
+    lib_html = client.get(
+        f"/library?view=measurements&route={urllib.parse.quote(target_route)}"
+    ).get_data(as_text=True)
+    assert "Offline Curated Paper 107" in lib_html
+    assert target_route in lib_html
+    assert target_family in lib_html
+
+    res_xlsx = client.get("/library/export?format=xlsx")
+    assert res_xlsx.status_code == 200
+    with _zipfile.ZipFile(_io.BytesIO(res_xlsx.data)) as zf:
+        sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        assert "工艺路线" in sheet_xml
+        assert "材料体系" in sheet_xml
+        assert target_route in sheet_xml
+        assert target_family in sheet_xml
+
+
+def test_settings_cost_ledger_and_csv_export(temp_pg):
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="=SUM(A1:A2) 隔膜成本审计文献",
+            source_uri="",
+            file_name="cost_test.pdf",
+            file_sha256="cost-sha-1",
+            file_bytes=None,
+            parsed_markdown="## Page 1\n\ntest",
+            created_by="researcher",
+        )
+        task = db.create_rd_task(
+            conn,
+            domain_code="separator-coating",
+            goal_input="降低 150°C 热收缩率至 3% 以下",
+            created_by="researcher",
+        )
+        conn.execute(
+            "UPDATE rd_tasks SET title = %s WHERE task_id = %s",
+            ("高耐热涂覆研发任务", task["task_id"]),
+        )
+
+        mat_prov = [
+            {
+                "stage": "material_extract",
+                "model": "gpt-6.3-astra",
+                "endpoint_name": "主节点",
+                "duration_ms": 1200,
+                "total_cost_usd": 0.125,
+                "usage": {
+                    "input_tokens": 1000,
+                    "output_tokens": 400,
+                    "cache_read_input_tokens": 200,
+                },
+            },
+            {
+                "stage": "material_audit",
+                "model": "gpt-6.3-astra",
+                "endpoint_name": "主节点",
+                "duration_ms": 800,
+                "total_cost_usd": 0.075,
+                "usage": {
+                    "input_tokens": 600,
+                    "output_tokens": 250,
+                    "cache_read_input_tokens": 100,
+                },
+            },
+        ]
+        rd_prov = [
+            {
+                "stage": "rd_plan",
+                "model": "claude-opus-custom",
+                "endpoint_name": "备用节点",
+                "duration_ms": 1500,
+                "total_cost_usd": 0.3,
+                "usage": {
+                    "input_tokens": 2000,
+                    "output_tokens": 800,
+                    "cache_read_input_tokens": 500,
+                },
+            }
+        ]
+
+        conn.execute(
+            """
+            INSERT INTO agent_runs (
+                run_id, target_kind, target_id, expected_revision, state, created_by,
+                started_at, completed_at, provenance
+            )
+            VALUES (
+                'run-cost-mat-1', 'material_extract', %s, 1, 'succeeded', 'researcher',
+                clock_timestamp() - interval '2 minutes', clock_timestamp(), %s::jsonb
+            )
+            """,
+            (mat["material_id"], json.dumps(mat_prov)),
+        )
+        conn.execute(
+            """
+            INSERT INTO agent_runs (
+                run_id, target_kind, target_id, expected_revision, state, created_by,
+                started_at, completed_at, provenance
+            )
+            VALUES (
+                'run-cost-rd-1', 'rd_plan', %s, 1, 'succeeded', 'researcher',
+                clock_timestamp() - interval '1 minute', clock_timestamp(), %s::jsonb
+            )
+            """,
+            (task["task_id"], json.dumps(rd_prov)),
+        )
+        conn.commit()
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    # 1. Full cost ledger view: 0.125 + 0.075 + 0.3 = 0.5000 USD, 3 calls, 3600 in + 1450 out tokens
+    res_all = client.get("/settings?tab=costs")
+    assert res_all.status_code == 200
+    html_all = res_all.get_data(as_text=True)
+    assert "$0.5000" in html_all
+    assert "3 次" in html_all
+    assert "3,600" in html_all or "3600" in html_all
+    assert "1,450" in html_all or "1450" in html_all
+    assert "=SUM(A1:A2) 隔膜成本审计文献" in html_all
+    assert "高耐热涂覆研发任务" in html_all
+
+    # 2. Filter by kind=rd_plan and q=高耐热
+    res_rd = client.get("/settings?tab=costs&kind=rd_plan&q=%E9%AB%98%E8%80%90%E7%83%AD")
+    assert res_rd.status_code == 200
+    html_rd = res_rd.get_data(as_text=True)
+    assert "$0.3000" in html_rd
+    assert "1 次" in html_rd
+    assert "高耐热涂覆研发任务" in html_rd
+    assert "run-cost-mat-1" not in html_rd
+
+    # 3. CSV audit export with formula injection protection
+    res_csv = client.get("/settings/costs/export?kind=material_extract")
+    assert res_csv.status_code == 200
+    assert "text/csv" in res_csv.content_type
+    csv_text = res_csv.data.decode("utf-8-sig")
+    assert "任务ID,业务类型,状态,关联对象ID,对象标题" in csv_text
+    assert "费用(USD)" in csv_text
+    assert "run-cost-mat-1" in csv_text
+    assert "0.2" in csv_text
+    assert "'=SUM(A1:A2) 隔膜成本审计文献" in csv_text
+    assert "run-cost-rd-1" not in csv_text
+
+
+def test_worker_persists_partial_provenance_on_mid_pipeline_failure(temp_pg):
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="中途失败费用留存测试文献",
+            source_uri="",
+            file_name="partial_fail.pdf",
+            file_sha256="partial-fail-sha-1",
+            file_bytes=None,
+            parsed_markdown="## Page 1\n\nPE-Al2O3 shrinkage 5% at 140 C.",
+            created_by="researcher",
+            status="running",
+        )
+        run_id = db.enqueue_run(
+            conn, "material_extract", mat["material_id"], mat["revision"], "researcher"
+        )
+        conn.commit()
+
+    def _partial_fail_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        if stage == "material_extract":
+            return sample_three_layer("中途失败费用留存测试文献"), {
+                "stage": "material_extract",
+                "model": "gpt-6.3-astra",
+                "endpoint_name": "主节点",
+                "duration_ms": 1100,
+                "total_cost_usd": 0.42,
+                "usage": {"input_tokens": 1200, "output_tokens": 350},
+            }
+        if stage == "material_audit":
+            raise agent.AgentExecutionError("AGENT_TIMEOUT", "audit timeout")
+        raise AssertionError(f"Unexpected stage: {stage}")
+
+    assert worker.process_next_run(runner=_partial_fail_runner) is True
+
+    with db.connect() as conn:
+        run_row = conn.execute(
+            "SELECT state FROM agent_runs WHERE run_id = %s", (run_id,)
+        ).fetchone()
+        assert run_row is not None
+        assert run_row["state"] == "failed"
+
+        ledger = db.list_cost_ledger(conn)
+        assert ledger["summary"]["total_cost_usd"] == pytest.approx(0.42)
+        matching = [item for item in ledger["items"] if item["run_id"] == run_id]
+        assert len(matching) == 1
+        assert matching[0]["state"] == "failed"
+        assert matching[0]["cost_usd"] == pytest.approx(0.42)
+        assert matching[0]["call_count"] == 1

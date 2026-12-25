@@ -34,6 +34,39 @@ _UNIT_MAP = {
     "degc": "°C",
     "℃": "°C",
     "°c": "°C",
+    "s m^-1": "S/m",
+    "s m-1": "S/m",
+    "s/m": "S/m",
+    "wt%": "wt%",
+    "wt.%": "wt%",
+    "percent": "%",
+    "mg cm^-2": "mg/cm²",
+    "mg cm-2": "mg/cm²",
+    "mg/cm^2": "mg/cm²",
+    "g cm^-3": "g/cm³",
+    "g cm-3": "g/cm³",
+    "g/cm^3": "g/cm³",
+    "mpa": "MPa",
+    "kgf cm^-2": "kgf/cm²",
+    "kgf cm-2": "kgf/cm²",
+    "kgf/cm^2": "kgf/cm²",
+    "kgf/cm2": "kgf/cm²",
+    "gf mm^-2": "gf/mm²",
+    "gf mm-2": "gf/mm²",
+    "gf/mil": "gf/mil",
+    "n": "N",
+    "gf": "gf",
+    "s/100ml": "s/100 mL",
+    "s/100 ml": "s/100 mL",
+    "s 100ml^-1": "s/100 mL",
+    "s 100ml-1": "s/100 mL",
+    "sec/100ml": "s/100 mL",
+    "deg": "°",
+    "degree": "°",
+    "degrees": "°",
+    "nm": "nm",
+    "mm": "mm",
+    "cm": "cm",
 }
 
 
@@ -42,6 +75,13 @@ def normalize_unit(unit: str) -> str:
     cleaned = re.sub(r"\s+", " ", (unit or "").strip())
     if not cleaned:
         return ""
+    cleaned = (
+        cleaned.replace("⁻¹", "^-1")
+        .replace("⁻²", "^-2")
+        .replace("⁻³", "^-3")
+        .replace("²", "^2")
+        .replace("³", "^3")
+    )
     return _UNIT_MAP.get(cleaned.lower(), cleaned)
 
 
@@ -78,11 +118,13 @@ def build_library_wide_table(
     domain_code: str = "",
     material_type: str = "",
     metric: str = "",
+    process_route: str = "",
     query: str = "",
 ) -> tuple[list[str], list[list[str]]]:
     """Pivot confirmed materials into a sample-per-row wide table ordered by metric frequency."""
     rows = db._confirmed_materials(conn, domain_code=domain_code, material_type=material_type)
     q = query.strip().lower()
+    route_filter = process_route.strip()
     target_metric = schemas.humanize_metric(metric) if metric.strip() else ""
 
     metric_counts: Counter[str] = Counter()
@@ -117,6 +159,10 @@ def build_library_wide_table(
                 if not isinstance(sample, dict) or not sample.get("sample_id"):
                     continue
                 sid = str(sample["sample_id"])
+                sample_route = str(sample.get("process_route") or "").strip()
+                sample_family = str(sample.get("material_family") or "").strip()
+                if route_filter and sample_route != route_filter:
+                    continue
                 sample_meas = meas_by_sample.get((uid, sid), [])
                 if target_metric and not sample_meas:
                     continue
@@ -126,6 +172,8 @@ def build_library_wide_table(
                         str(source_meta.get("doi", "")),
                         str(unit.get("question", "")),
                         str(sample.get("name", "")),
+                        sample_route,
+                        sample_family,
                         str(sample.get("composition", "")),
                     ]
                     for m in sample_meas:
@@ -178,6 +226,8 @@ def build_library_wide_table(
                         "unit_question": str(unit.get("question", "")),
                         "sample_name": str(sample.get("name", sid)),
                         "sample_role": schemas.humanize_role(str(sample.get("role", ""))),
+                        "sample_process_route": sample_route,
+                        "sample_material_family": sample_family,
                         "sample_composition": str(sample.get("composition", "")),
                         "cells": {k: "；".join(v) for k, v in cells.items()},
                         "pages": "、".join(str(p) for p in sorted(pages)),
@@ -196,6 +246,8 @@ def build_library_wide_table(
         "研究问题",
         "样品名称",
         "样品角色",
+        "工艺路线",
+        "材料体系",
         "样品配方",
     ]
     headers = fixed_headers + ordered_metrics + ["页码溯源"]
@@ -213,6 +265,8 @@ def build_library_wide_table(
             rec["unit_question"],
             rec["sample_name"],
             rec["sample_role"],
+            rec["sample_process_route"],
+            rec["sample_material_family"],
             rec["sample_composition"],
         ]
         row_vals.extend(rec["cells"].get(m_name, "") for m_name in ordered_metrics)

@@ -89,6 +89,8 @@ THREE_LAYER_SCHEMA: dict = {
                                 "name": {"type": "string", "minLength": 1},
                                 "role": {"type": "string"},
                                 "composition": {"type": "string"},
+                                "process_route": {"type": "string"},
+                                "material_family": {"type": "string"},
                             },
                         },
                     },
@@ -383,6 +385,10 @@ def validate_three_layer(doc: object) -> list[str]:
                 sample_ids.add(sid)
             if not isinstance(sample.get("name"), str) or not sample["name"].strip():
                 errors.append(f"study_units[{idx}].samples[{s_idx}] 缺少 name")
+            for opt_key in ("process_route", "material_family"):
+                val = sample.get(opt_key)
+                if val is not None and not isinstance(val, str):
+                    errors.append(f"study_units[{idx}].samples[{s_idx}].{opt_key} 必须是字符串")
         unit_samples[uid] = sample_ids
         fig = unit.get("figure")
         if fig is not None and (
@@ -551,6 +557,24 @@ METRIC_ZH_MAP = {
     "thermal_puncture_strength": "热穿刺强度",
     "thermal_retention": "热稳定保持率",
     "total_ionic_conductance": "总离子电导",
+    "thickness": "厚度",
+    "total_thickness": "隔膜总厚度",
+    "substrate_thickness": "基底厚度",
+    "bare_thickness": "基底厚度",
+    "coating_thickness": "涂层厚度",
+    "modification_layer_thickness": "改性层厚度",
+    "porosity": "孔隙率",
+    "pore_size": "平均孔径",
+    "contact_angle": "接触角",
+    "puncture_strength": "穿刺强度",
+    "puncture_force": "穿刺力",
+    "coulombic_efficiency": "库仑效率",
+    "initial_coulombic_efficiency": "首次库仑效率",
+    "decomposition_temperature": "分解温度",
+    "melting_decomposition_temperature": "熔融/分解温度",
+    "shore_a_hardness": "邵氏A硬度",
+    "hardness": "邵氏A硬度",
+    "self_sealing": "自密封性",
 }
 
 ROLE_ZH_MAP = {

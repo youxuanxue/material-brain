@@ -99,7 +99,7 @@ def neutralize_pdf_outline_pagemode(raw: bytes) -> bytes:
 
 
 def render_pdf_page_images(
-    raw: bytes, *, max_pages: int = 20, scale: float = 1.5
+    raw: bytes, *, max_pages: int = 20, scale: float = 1.2
 ) -> dict[str, bytes]:
     """Render PDF pages to PNG bytes for multimodal chart/figure reading inside sandbox."""
     if not raw:
@@ -113,6 +113,7 @@ def render_pdf_page_images(
         for idx in range(count):
             bmp = doc[idx].render(scale=scale)
             pil_img = bmp.to_pil()
+            pil_img = pil_img.quantize(colors=128)
             buf = io.BytesIO()
             pil_img.save(buf, format="PNG", optimize=True)
             images[f"page_images/page-{idx + 1:03d}.png"] = buf.getvalue()

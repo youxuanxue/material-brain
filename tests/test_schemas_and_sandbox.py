@@ -419,3 +419,330 @@ def test_export_normalize_numeric_and_render_csv_xlsx():
         import xml.etree.ElementTree as ET
 
         ET.fromstring(sheet_xml)
+
+
+def test_validate_three_layer_sample_process_route_and_material_family():
+    doc = sample_three_layer()
+    doc["study_units"][0]["samples"][0]["process_route"] = "基膜对照"
+    doc["study_units"][0]["samples"][0]["material_family"] = "聚乙烯 (PE)"
+    doc["study_units"][0]["samples"][1]["process_route"] = "表面涂覆"
+    doc["study_units"][0]["samples"][1]["material_family"] = "PE / Al2O3 陶瓷涂覆"
+    assert schemas.validate_three_layer(doc) == []
+
+    bad_route = sample_three_layer()
+    bad_route["study_units"][0]["samples"][0]["process_route"] = 123
+    assert any("process_route" in e for e in schemas.validate_three_layer(bad_route))
+
+    bad_family = sample_three_layer()
+    bad_family["study_units"][0]["samples"][0]["material_family"] = 123
+    assert any("material_family" in e for e in schemas.validate_three_layer(bad_family))
+
+
+def test_expanded_humanize_metric_and_normalize_unit():
+    from material_brain import export
+
+    assert schemas.humanize_metric("porosity") == "孔隙率"
+    assert schemas.humanize_metric("puncture_strength") == "穿刺强度"
+    assert schemas.humanize_metric("coulombic_efficiency") == "库仑效率"
+
+    assert export.normalize_unit("mg cm⁻²") == "mg/cm²"
+    assert export.normalize_unit("kgf cm-2") == "kgf/cm²"
+    assert export.normalize_unit("s/100ml") == "s/100 mL"
+    assert export.normalize_unit("S m^-1") == "S/m"
+
+
+def _build_synthetic_xlsx(headers: list[str], rows: list[list[tuple[str, str, str]]]) -> bytes:
+    """Build a minimal valid XLSX with inlineStr / numeric cells and style numFmtId=20."""
+    from xml.sax.saxutils import escape
+
+    def _col_letter(idx: int) -> str:
+        res = ""
+        n = idx + 1
+        while n > 0:
+            n, rem = divmod(n - 1, 26)
+            res = chr(65 + rem) + res
+        return res
+
+    row_xml_parts: list[str] = []
+    header_cells = "".join(
+        f'<c r="{_col_letter(c)}1" t="inlineStr"><is><t>{escape(h)}</t></is></c>'
+        for c, h in enumerate(headers)
+    )
+    row_xml_parts.append(f'<row r="1">{header_cells}</row>')
+
+    for r_idx, row in enumerate(rows, start=2):
+        cells: list[str] = []
+        for c_idx, (val, c_type, style_idx) in enumerate(row):
+            if val == "":
+                continue
+            ref = f"{_col_letter(c_idx)}{r_idx}"
+            s_attr = f' s="{style_idx}"' if style_idx else ""
+            if c_type == "inlineStr":
+                cells.append(
+                    f'<c r="{ref}"{s_attr} t="inlineStr"><is><t>{escape(val)}</t></is></c>'
+                )
+            else:
+                cells.append(f'<c r="{ref}"{s_attr} t="n"><v>{escape(val)}</v></c>')
+        row_xml_parts.append(f'<row r="{r_idx}">{"".join(cells)}</row>')
+
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"<sheetData>{''.join(row_xml_parts)}</sheetData>"
+        "</worksheet>"
+    )
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<cellXfs count="2">'
+        '<xf numFmtId="0"/>'
+        '<xf numFmtId="20"/>'
+        "</cellXfs>"
+        "</styleSheet>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/styles.xml", styles_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    return buf.getvalue()
+
+
+def test_dual_import_load_curated_workbook_dirty_detectors(tmp_path: Path):
+    from material_brain import dual_import
+
+    headers = [
+        "File_name",
+        "DOI",
+        "Title",
+        "Year",
+        "Journal",
+        "Material Type (Bare Separator)",
+        "Modification Type",
+        "Modification Component",
+        "Solid-to-Liquid Ratio",
+        "Modified Thermal Treatment Temperature",
+        "Modified Thermal Shrinkage",
+    ]
+    rows = [
+        [
+            ("141.pdf", "inlineStr", ""),
+            ("10.1000/141", "inlineStr", ""),
+            ("Test Separator Paper", "inlineStr", ""),
+            ("2024", "inlineStr", ""),
+            ("JPS", "inlineStr", ""),
+            ("PP", "inlineStr", ""),
+            ("Coating", "inlineStr", ""),
+            ("Al2O3", "inlineStr", ""),
+            ("0.0479166667", "n", "1"),
+            ("120, 140, 160", "inlineStr", ""),
+            ("1.2, 3.4", "inlineStr", ""),
+        ],
+        [
+            ("141.pdf", "inlineStr", ""),
+            ("10.1000/141", "inlineStr", ""),
+            ("Test Separator Paper", "inlineStr", ""),
+            ("2024", "inlineStr", ""),
+            ("JPS", "inlineStr", ""),
+            ("PP", "inlineStr", ""),
+            ("Coating", "inlineStr", ""),
+            ("Al2O4", "inlineStr", ""),
+            ("", "inlineStr", ""),
+            ("120", "inlineStr", ""),
+            ("1.5", "inlineStr", ""),
+        ],
+        [
+            ("141.pdf", "inlineStr", ""),
+            ("10.1000/141", "inlineStr", ""),
+            ("Test Separator Paper", "inlineStr", ""),
+            ("2024", "inlineStr", ""),
+            ("JPS", "inlineStr", ""),
+            ("PP", "inlineStr", ""),
+            ("Coating", "inlineStr", ""),
+            ("Al2O5", "inlineStr", ""),
+            ("", "inlineStr", ""),
+            ("120", "inlineStr", ""),
+            ("1.6", "inlineStr", ""),
+        ],
+    ]
+    xlsx_path = tmp_path / "dirty_curated.xlsx"
+    xlsx_path.write_bytes(_build_synthetic_xlsx(headers, rows))
+
+    bundles = dual_import.load_curated_workbook(xlsx_path)
+    assert len(bundles) == 1
+    bundle = bundles[0]
+    assert bundle.file_name == "141.pdf"
+    assert len(bundle.rows) == 3
+
+    kinds = {w["kind"] for w in bundle.cleaning_warnings}
+    assert "drag_fill_suspect" in kinds
+    assert "excel_serial_format" in kinds
+    assert "array_length_mismatch" in kinds
+
+    drag_w = next(w for w in bundle.cleaning_warnings if w["kind"] == "drag_fill_suspect")
+    assert "Al2O3" in drag_w["message"] and "Al2O5" in drag_w["message"]
+
+    serial_w = next(w for w in bundle.cleaning_warnings if w["kind"] == "excel_serial_format")
+    assert serial_w["column"] == "Solid-to-Liquid Ratio"
+    assert "0.0479166667" in serial_w["message"]
+
+    arr_w = next(w for w in bundle.cleaning_warnings if w["kind"] == "array_length_mismatch")
+    assert "3 项" in arr_w["message"] and "2 项" in arr_w["message"]
+
+
+def test_agent_needs_auto_refine_gate_behavior():
+    # 1. High score without hard fact errors (even with minor suggestions or source_meta.file_name noise) -> fast pass
+    high_clean = {
+        "precision_rate": 0.96,
+        "recall_rate": 0.94,
+        "flagged_items": [
+            {"issue": "source_meta 缺少 file_name 字段", "severity": "minor"},
+            {"issue": "建议补充实验背景描述", "severity": "minor"},
+        ],
+        "missed_candidates": [],
+    }
+    assert agent._needs_auto_refine(high_clean, round_no=1) is False
+
+    # 2. High score WITH hard numerical/page error -> round 1 triggers refine, round 2 stops
+    high_hard_mag = {
+        "precision_rate": 0.95,
+        "recall_rate": 0.91,
+        "flagged_items": [{"issue": "离子电导率数量级错误", "severity": "major"}],
+        "missed_candidates": [],
+    }
+    assert agent._needs_auto_refine(high_hard_mag, round_no=1) is True
+    assert agent._needs_auto_refine(high_hard_mag, round_no=2) is False
+
+    high_hard_page = {
+        "precision_rate": 0.95,
+        "recall_rate": 0.91,
+        "flagged_items": [{"issue": "locator 页码错误，应为第3页", "severity": "major"}],
+        "missed_candidates": [],
+    }
+    assert agent._needs_auto_refine(high_hard_page, round_no=1) is True
+    assert agent._needs_auto_refine(high_hard_page, round_no=2) is False
+
+    # 3. Low score below threshold -> round 1 and round 2 both return True unless no improvement above usable floor
+    low_draft = {
+        "precision_rate": 0.90,
+        "recall_rate": 0.80,
+        "flagged_items": [],
+        "missed_candidates": [],
+    }
+    assert agent._needs_auto_refine(low_draft, round_no=1) is True
+    assert agent._needs_auto_refine(low_draft, round_no=2) is True
+
+    usable_stagnant = {
+        "precision_rate": 0.94,
+        "recall_rate": 0.89,
+        "flagged_items": [],
+        "missed_candidates": [],
+    }
+    assert (
+        agent._needs_auto_refine(usable_stagnant, round_no=2, prev_audit=usable_stagnant) is False
+    )
+
+
+def test_run_material_pipeline_sandbox_optimizations(tmp_path: Path):
+    import json
+
+    import pypdfium2 as pdfium
+
+    pdf_doc = pdfium.PdfDocument.new()
+    pdf_doc.new_page(200, 200)
+    pdf_buf = io.BytesIO()
+    pdf_doc.save(pdf_buf)
+    pdf_bytes = pdf_buf.getvalue()
+
+    material = {
+        "material_id": "mat-sb-opt-1",
+        "domain_code": "separator-coating",
+        "material_type": "paper",
+        "title": "沙箱优化测试文献",
+        "file_name": "141.pdf",
+        "file_bytes": pdf_bytes,
+        "parsed_markdown": "## Page 1\n\nPE-Al2O3 shrinkage 5% at 140 C.",
+        "reference_payload": {
+            "curated_meta": {
+                "file_name": "141.pdf",
+                "title": "Original Paper Title",
+                "doi": "10.1000/141",
+                "year": "2024",
+                "venue": "Journal of Power Sources",
+            },
+            "curated_rows": [{"bare": {"Material": "PE"}, "modified": {"Shrinkage": "5%"}}],
+            "cleaning_warnings": [],
+        },
+    }
+    domain_info = {
+        "domain_code": "separator-coating",
+        "name": "电池隔膜",
+        "description": "锂电池隔膜",
+        "focus_hints": "热收缩率",
+        "standard_metrics": "热收缩率 (%)",
+        "formulation_slots": "基底材质、涂覆填料",
+    }
+    settings = {
+        "auto_refine_rounds": 0,
+        "agent_profiles": {},
+    }
+
+    inspected: dict[str, dict] = {}
+
+    def _sandbox_inspecting_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ) -> tuple[dict, dict]:
+        sb_dir = tmp_path / f"sb_{stage}_{len(inspected)}"
+        sb_dir.mkdir(parents=True, exist_ok=True)
+        sandbox_setup(sb_dir)
+
+        has_png = (sb_dir / "source" / "page_images" / "page-001.png").is_file()
+        has_img_dir = (sb_dir / "source" / "page_images").exists()
+        curated_path = sb_dir / "source" / "curated_reference.json"
+        curated_meta_keys = None
+        if curated_path.is_file():
+            curated_data = json.loads(curated_path.read_text(encoding="utf-8"))
+            curated_meta_keys = set((curated_data.get("curated_meta") or {}).keys())
+
+        inspected[stage] = {
+            "has_png": has_png,
+            "has_img_dir": has_img_dir,
+            "curated_meta_keys": curated_meta_keys,
+        }
+
+        if stage == "material_extract":
+            unclosed = sample_three_layer("未闭合草稿")
+            unclosed["measurements"][0]["unit_id"] = "u999"
+            return unclosed, {"stage": stage}
+        if stage == "material_closure_repair":
+            return sample_three_layer("闭合修复草稿"), {"stage": stage}
+        if stage == "material_audit":
+            return {
+                "precision_rate": 0.98,
+                "recall_rate": 0.96,
+                "summary": "passed",
+                "flagged_items": [],
+                "missed_candidates": [],
+            }, {"stage": stage}
+        raise AssertionError(f"Unexpected stage: {stage}")
+
+    draft, audit, _ = agent.run_material_pipeline(
+        material,
+        domain_info,
+        settings,
+        run_options={"refine_mode": "thorough"},
+        runner=_sandbox_inspecting_runner,
+    )
+
+    assert schemas.validate_three_layer(draft) == []
+    assert audit["precision_rate"] == 0.98
+
+    assert "material_extract" in inspected
+    assert "material_closure_repair" in inspected
+    assert "material_audit" in inspected
+
+    for st in ("material_extract", "material_audit"):
+        assert inspected[st]["has_png"] is True
+        assert inspected[st]["curated_meta_keys"] == {"original_title", "doi", "year", "venue"}
+
+    assert inspected["material_closure_repair"]["has_img_dir"] is False
+    assert inspected["material_closure_repair"]["has_png"] is False
