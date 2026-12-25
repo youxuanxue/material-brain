@@ -4,6 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 
+if [ -f "$PROJECT_DIR/.git" ] && [ "${ALLOW_WORKTREE_DEPLOY:-0}" != "1" ]; then
+  echo "Error: refusing to deploy from a git worktree (${PROJECT_DIR}). Run from the main checkout or set ALLOW_WORKTREE_DEPLOY=1." >&2
+  exit 1
+fi
+
 HOST="127.0.0.1"
 PORT="8768"
 DATA_DIR="${MB_DATA_DIR:-$HOME/.local/share/material-brain-8768}"
@@ -113,7 +118,7 @@ launchctl bootout "gui/${UID_NUM}/${WEB_LABEL}" 2>/dev/null || true
 launchctl bootstrap "gui/${UID_NUM}" "$WEB_PLIST"
 
 if [ -f "$TUNNEL_PLIST" ]; then
-  if ! launchctl list | grep -q "${TUNNEL_LABEL}"; then
+  if ! launchctl print "gui/${UID_NUM}/${TUNNEL_LABEL}" >/dev/null 2>&1; then
     echo "==> Bootstrapping ${TUNNEL_LABEL}"
     launchctl bootstrap "gui/${UID_NUM}" "$TUNNEL_PLIST"
   fi
