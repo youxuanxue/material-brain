@@ -63,6 +63,7 @@ alwaysApply: true
 - PR body 用中文，默认仅 `摘要`、`风险`、`验证`、`提交`；高风险才展开设计/契约/迁移。技术词、命令、错误码、commit subject 可保留英文。
 - `提交` 列 `git log --oneline <base>..HEAD` 和 `最新提交：<HEAD short SHA>`；新 commit 先更新正文再推送/复审。
 - 有 Web surface 时，后端/业务行为须同 PR 对齐 Web/config/contract/Story；确无影响在 commit message 写 `no-web-impact` 或 `Web impact: none`。
+- 推送 PR 前，若改动触及公共契约、多入口行为、架构/业务边界或替代旧路径，须按 diff 中的关键符号与旧概念定向反搜全仓，同 PR 收口文档/台账、退役旧路径、并行入口与全局配置/Prompt 的 SSOT 漂移，再进入 review。
 - 高风险改动必须绑定 `docs/approved/*` 或等价审批 anchor；release 语境禁止方括号形式的 skip-ci / ci-skip marker。
 - review 只报阻塞问题、真实风险、缺失验证。合并后盯目标分支 CI 至全绿；失败、取消、长时间 pending 及时报告并修复或交人工判断。
 
@@ -89,4 +90,4 @@ Background/Long-running Agent 每完成可验证里程碑立即提交推送，�
 
 ### 人工自检（脚本无法机械化的部分）
 
-核对跨文件语义、approved/规则一致性、重复 owner、示例准确性、commit/PR/设计文档分工。发现问题直接修复，不确定的标入 PR。反复遗漏的检查必须落进 preflight 或机械检查，不能累积口头纪律。
+核对跨文件语义、approved/规则一致性、示例准确性，以及上述全仓 SSOT 反向核对（由 `xj-review` 在 PR 出口把关）。发现问题直接同 PR 修复，不确定的标入 PR。反复遗漏的检查必须落进 preflight 或机械检查，不能累积口头纪律。

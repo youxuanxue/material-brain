@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Block file deletions that leave dangling references in build/packaging config.
+"""Block file deletions that leave dangling references in build/packaging config or repo docs/CI/rules.
 
-Trigger: a commit/diff deletes file X, but build-config or doc frontmatter still
-references X by path. preflight passes locally won't catch this — the wheel
-builder / package manager will at CI / install time.
+Trigger: a commit/diff deletes file X, but build-config, docs/README, .github/, or
+.cursor/rules/ still references X by path. preflight passes locally won't catch
+this — the wheel builder / package manager / CI will at build or review time.
 
 Rationale: mechanical preflight hardening for consumer projects.
 """
@@ -93,6 +93,32 @@ def find_frontmatter_md_files(repo_root: pathlib.Path) -> list[pathlib.Path]:
     return [p for p in candidates if p.is_file()]
 
 
+def find_repo_doc_and_ci_files(repo_root: pathlib.Path) -> list[pathlib.Path]:
+    """Active root entry docs, .github workflows/docs, and .cursor/rules files."""
+    candidates: list[pathlib.Path] = []
+    for pattern in ("README.md", "README_*.md", "README-*.md", "CONTRIBUTING.md", "CLAUDE.md", "AGENTS.md"):
+        candidates.extend(repo_root.glob(pattern))
+    for sub, patterns in (
+        (".github", ("*.yml", "*.yaml", "*.md")),
+        (".cursor/rules", ("*.mdc", "*.md")),
+    ):
+        d = repo_root / sub
+        if d.is_dir():
+            for pat in patterns:
+                candidates.extend(d.rglob(pat))
+
+    seen: set[pathlib.Path] = set()
+    out: list[pathlib.Path] = []
+    for p in sorted(candidates):
+        if ".git/" in str(p) or "node_modules/" in str(p) or ".venv" in str(p):
+            continue
+        if p.name == "CHANGELOG.md" or p in seen or not p.is_file():
+            continue
+        seen.add(p)
+        out.append(p)
+    return out
+
+
 def scan_file_for_refs(
     config_path: pathlib.Path, deleted: list[str], repo_root: pathlib.Path
 ) -> list[tuple[str, int, str]]:
@@ -108,7 +134,7 @@ def scan_file_for_refs(
         # comma / colon / start-end) to avoid false positives like prototype/ matching
         # prototype/* (a branch pattern, not a path).
         pat = re.compile(
-            r"""(^|[\s"',:=\[\(])""" + re.escape(deleted_path) + r"""(\s|["',:\]\)]|$)"""
+            r"""(^|[\s"',:=\[\(`])""" + re.escape(deleted_path) + r"""(\s|["',:\]\)`]|$)"""
         )
         for i, line in enumerate(lines, start=1):
             if pat.search(line):
@@ -159,6 +185,32 @@ def _self_test() -> int:
         if no_hits:
             failures.append(f"scan_file_for_refs boundary FP: expected no hit, got {no_hits}")
 
+        # Root docs, .github/, and .cursor/rules/ discovery (excluding CHANGELOG.md)
+        (root / "README.md").write_text("Run `scripts/old_tool.py`.\n", encoding="utf-8")
+        (root / "README_ZH.md").write_text("说明\n", encoding="utf-8")
+        (root / "CHANGELOG.md").write_text("Removed `scripts/old_tool.py`.\n", encoding="utf-8")
+        gh = root / ".github" / "workflows"
+        gh.mkdir(parents=True)
+        (gh / "ci.yml").write_text("run: python3 scripts/old_tool.py\n", encoding="utf-8")
+        rules = root / ".cursor" / "rules"
+        rules.mkdir(parents=True)
+        (rules / "sample.mdc").write_text("rule\n", encoding="utf-8")
+
+        discovered = {p.relative_to(root).as_posix() for p in find_repo_doc_and_ci_files(root)}
+        expected_discovered = {
+            "README.md",
+            "README_ZH.md",
+            ".github/workflows/ci.yml",
+            ".cursor/rules/sample.mdc",
+        }
+        if discovered != expected_discovered:
+            failures.append(f"find_repo_doc_and_ci_files: expected {expected_discovered}, got {discovered}")
+
+        for rel in ("README.md", ".github/workflows/ci.yml"):
+            ref_hits = scan_file_for_refs(root / rel, ["scripts/old_tool.py"], root)
+            if len(ref_hits) != 1 or ref_hits[0][0] != "scripts/old_tool.py":
+                failures.append(f"scan_file_for_refs in {rel}: expected 1 hit, got {ref_hits}")
+
     if failures:
         for f in failures:
             sys.stderr.write(f"  FAIL: {f}\n")
@@ -203,7 +255,17 @@ def main() -> int:
         print("[check_deleted_file_refs] no file deletions in diff")
         return 0
 
-    config_files = find_config_files(repo_root) + find_frontmatter_md_files(repo_root)
+    raw_files = (
+        find_config_files(repo_root)
+        + find_frontmatter_md_files(repo_root)
+        + find_repo_doc_and_ci_files(repo_root)
+    )
+    config_files: list[pathlib.Path] = []
+    seen_cf: set[pathlib.Path] = set()
+    for cf in raw_files:
+        if cf not in seen_cf:
+            seen_cf.add(cf)
+            config_files.append(cf)
 
     all_hits: list[tuple[pathlib.Path, str, int, str]] = []
     for cf in config_files:
@@ -229,8 +291,8 @@ def main() -> int:
     return cli_fail(
         "check_deleted_file_refs",
         (
-            "deleted files still referenced in build/packaging config or doc "
-            "frontmatter — fix the reference(s) or restore the file"
+            "deleted files still referenced in build/packaging config, docs/README, "
+            ".github/, or .cursor/rules/ — fix the reference(s) or restore the file"
         ),
         *details,
     )
