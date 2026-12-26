@@ -1206,9 +1206,24 @@ def get_material(conn, material_id: str, *, include_bytes: bool = False) -> dict
     return row
 
 
-def list_materials(
-    conn, *, domain_code: str = "", material_type: str = "", status: str = "", query: str = ""
-) -> list[dict]:
+def get_material_file_meta(conn, material_id: str) -> dict:
+    """Fetch only file metadata for ETag/304 checks without loading file_bytes or JSONB drafts."""
+    row = conn.execute(
+        """
+        SELECT material_id, file_name, file_sha256, (file_bytes IS NOT NULL) AS has_file
+          FROM materials
+         WHERE material_id = %s
+        """,
+        (material_id,),
+    ).fetchone()
+    if not row:
+        raise LookupError(f"未找到素材: {material_id}")
+    return row
+
+
+def _material_filter_clauses(
+    *, domain_code: str = "", material_type: str = "", status: str = "", query: str = ""
+) -> tuple[list[str], list[object]]:
     clauses = ["1=1"]
     params: list[object] = []
     if domain_code:
@@ -1229,6 +1244,18 @@ def list_materials(
             "(m.title ILIKE %s OR m.file_name ILIKE %s OR m.parsed_markdown ILIKE %s OR COALESCE(m.three_layer_draft->>'abstract_zh', '') ILIKE %s OR COALESCE(m.three_layer_draft->'source_meta'->>'doi', '') ILIKE %s OR COALESCE(m.three_layer_draft->'source_meta'->>'original_title', '') ILIKE %s)"
         )
         params.extend([like, like, like, like, like, like])
+    return clauses, params
+
+
+def list_materials(
+    conn, *, domain_code: str = "", material_type: str = "", status: str = "", query: str = ""
+) -> list[dict]:
+    clauses, params = _material_filter_clauses(
+        domain_code=domain_code,
+        material_type=material_type,
+        status=status,
+        query=query,
+    )
     sql = f"""
         SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
                m.origin_kind, m.origin_task_id, m.title, m.file_name, m.source_uri,
@@ -1242,6 +1269,64 @@ def list_materials(
          ORDER BY m.updated_at DESC, m.created_at DESC
     """
     return conn.execute(sql, params).fetchall()
+
+
+def list_materials_page(
+    conn,
+    *,
+    domain_code: str = "",
+    material_type: str = "",
+    status: str = "",
+    query: str = "",
+    page: int = 1,
+    per_page: int = 24,
+) -> dict:
+    """Return a paginated slice of materials without loading full three_layer_draft JSONB."""
+    clauses, params = _material_filter_clauses(
+        domain_code=domain_code,
+        material_type=material_type,
+        status=status,
+        query=query,
+    )
+    where_sql = " AND ".join(clauses)
+    total = int(
+        conn.execute(f"SELECT COUNT(*) AS n FROM materials m WHERE {where_sql}", params).fetchone()[
+            "n"
+        ]
+    )
+    safe_per_page = max(1, int(per_page))
+    total_pages = max(1, (total + safe_per_page - 1) // safe_per_page)
+    safe_page = min(max(1, int(page)), total_pages)
+    offset = (safe_page - 1) * safe_per_page
+
+    sql = f"""
+        SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
+               m.origin_kind, m.origin_task_id, m.title, m.file_name, m.source_uri,
+               (m.file_bytes IS NOT NULL) AS has_file,
+               m.status, m.pre_delete_status, m.deleted_by, m.deleted_at,
+               m.revision, m.audit_report,
+               (m.three_layer_draft IS NOT NULL) AS has_draft,
+               CASE WHEN jsonb_typeof(m.three_layer_draft->'measurements') = 'array'
+                    THEN jsonb_array_length(m.three_layer_draft->'measurements')
+                    ELSE 0 END AS measurement_count,
+               CASE WHEN jsonb_typeof(m.three_layer_draft->'findings') = 'array'
+                    THEN jsonb_array_length(m.three_layer_draft->'findings')
+                    ELSE 0 END AS finding_count,
+               m.confirmed_by, m.confirmed_at, m.created_by, m.created_at, m.updated_at
+          FROM materials m
+          JOIN domains d ON d.domain_code = m.domain_code
+         WHERE {where_sql}
+         ORDER BY m.updated_at DESC, m.created_at DESC
+         LIMIT %s OFFSET %s
+    """
+    items = conn.execute(sql, [*params, safe_per_page, offset]).fetchall()
+    return {
+        "items": items,
+        "total": total,
+        "page": safe_page,
+        "per_page": safe_per_page,
+        "total_pages": total_pages,
+    }
 
 
 def soft_delete_material(conn, material_id: str, *, actor: str) -> dict:
@@ -1318,7 +1403,9 @@ def list_confirmed_domain_materials(conn, domain_code: str) -> list[dict]:
     ).fetchall()
 
 
-def _confirmed_materials(conn, *, domain_code: str = "", material_type: str = "") -> list[dict]:
+def _confirmed_materials(
+    conn, *, domain_code: str = "", material_type: str = "", view: str = "all"
+) -> list[dict]:
     clauses = ["m.status = 'confirmed'", "m.three_layer_draft IS NOT NULL"]
     params: list[object] = []
     if domain_code:
@@ -1327,10 +1414,33 @@ def _confirmed_materials(conn, *, domain_code: str = "", material_type: str = ""
     if material_type:
         clauses.append("m.material_type = %s")
         params.append(material_type)
+    if view == "measurements":
+        extra_cols = """
+               m.three_layer_draft->'study_units' AS study_units,
+               m.three_layer_draft->'locators' AS locators,
+               m.three_layer_draft->'measurements' AS measurements,
+               CASE WHEN jsonb_typeof(m.three_layer_draft->'findings') = 'array'
+                    THEN jsonb_array_length(m.three_layer_draft->'findings')
+                    ELSE 0 END AS findings_count
+        """
+    elif view == "findings":
+        extra_cols = """
+               m.three_layer_draft->'study_units' AS study_units,
+               m.three_layer_draft->'locators' AS locators,
+               m.three_layer_draft->'findings' AS findings,
+               CASE WHEN jsonb_typeof(m.three_layer_draft->'measurements') = 'array'
+                    THEN jsonb_array_length(m.three_layer_draft->'measurements')
+                    ELSE 0 END AS measurements_count
+        """
+    else:
+        extra_cols = """
+               m.three_layer_draft
+        """
     return conn.execute(
         f"""
         SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
-               m.title, m.confirmed_by, m.confirmed_at, m.three_layer_draft
+               m.title, m.confirmed_by, m.confirmed_at,
+               {extra_cols}
           FROM materials m
           JOIN domains d ON d.domain_code = m.domain_code
          WHERE {" AND ".join(clauses)}
@@ -1349,9 +1459,16 @@ def project_library_views(
     process_route: str = "",
     assessment: str = "",
     query: str = "",
+    view: str = "all",
+    page: int | None = None,
+    per_page: int | None = None,
 ) -> dict:
-    """Project confirmed materials into two orthogonal Science Library views: measurements & findings."""
-    rows = _confirmed_materials(conn, domain_code=domain_code, material_type=material_type)
+    """Project confirmed materials into Science Library views, optionally scoped to one view & page."""
+    if view not in ("all", "measurements", "findings"):
+        view = "all"
+    rows = _confirmed_materials(
+        conn, domain_code=domain_code, material_type=material_type, view=view
+    )
     q = query.strip().lower()
     route_filter = process_route.strip()
     metric_counts: Counter[str] = Counter()
@@ -1362,10 +1479,12 @@ def project_library_views(
     total_findings = 0
 
     for row in rows:
-        draft = row["three_layer_draft"] or {}
+        draft = row.get("three_layer_draft") or {}
+        raw_units = row["study_units"] if view != "all" else draft.get("study_units")
+        raw_locators = row["locators"] if view != "all" else draft.get("locators")
         units: dict[str, dict] = {}
         samples: dict[str, dict] = {}
-        for u in draft.get("study_units", []):
+        for u in raw_units or []:
             if isinstance(u, dict) and u.get("unit_id"):
                 units[u["unit_id"]] = u
                 for s in u.get("samples", []):
@@ -1373,121 +1492,154 @@ def project_library_views(
                         samples[s["sample_id"]] = s
         locators = {
             loc["locator_id"]: loc
-            for loc in draft.get("locators", [])
+            for loc in (raw_locators or [])
             if isinstance(loc, dict) and loc.get("locator_id")
         }
 
-        for m in draft.get("measurements", []):
-            if not isinstance(m, dict):
-                continue
-            total_measurements += 1
-            metric_name = humanize_metric(str(m.get("metric", "")).strip())
-            if metric_name:
-                metric_counts[metric_name] += 1
-            unit = units.get(m.get("unit_id"), {})
-            sample = samples.get(m.get("sample_id"), {})
-            sample_route = str(sample.get("process_route") or "").strip()
-            sample_family = str(sample.get("material_family") or "").strip()
-            if sample_route:
-                route_counts[sample_route] += 1
-            if metric and metric_name != humanize_metric(metric):
-                continue
-            if route_filter and sample_route != route_filter:
-                continue
-            cond_text = humanize_conditions(str(m.get("conditions", "")))
-            role_text = humanize_role(str(sample.get("role", "")))
-            if q:
-                haystack = " ".join(
-                    [
-                        row["title"],
-                        metric_name,
-                        str(m.get("value_text", "")),
-                        str(m.get("unit", "")),
-                        cond_text,
-                        str(m.get("baseline_delta", "")),
-                        str(sample.get("name", "")),
-                        sample_route,
-                        sample_family,
-                        str(sample.get("composition", "")),
-                        str(unit.get("question", "")),
-                    ]
-                ).lower()
-                if q not in haystack:
+        if view in ("all", "measurements"):
+            raw_measurements = row["measurements"] if view != "all" else draft.get("measurements")
+            for m in raw_measurements or []:
+                if not isinstance(m, dict):
                     continue
-            pages = sorted(
-                {locators[lid]["page"] for lid in m.get("locator_ids", []) if lid in locators}
-            )
-            measurement_rows.append(
-                {
-                    "material_id": row["material_id"],
-                    "material_title": row["title"],
-                    "material_type": row["material_type"],
-                    "domain_code": row["domain_code"],
-                    "domain_name": row["domain_name"],
-                    "unit_question": unit.get("question", ""),
-                    "sample_name": sample.get("name", m.get("sample_id", "")),
-                    "sample_role": role_text,
-                    "sample_process_route": sample_route,
-                    "sample_material_family": sample_family,
-                    "sample_composition": sample.get("composition", ""),
-                    "measurement_id": m.get("measurement_id", ""),
-                    "metric": metric_name,
-                    "value_text": m.get("value_text", ""),
-                    "unit": m.get("unit", ""),
-                    "baseline_delta": m.get("baseline_delta", ""),
-                    "conditions": cond_text,
-                    "pages": pages,
-                }
-            )
+                total_measurements += 1
+                metric_name = humanize_metric(str(m.get("metric", "")).strip())
+                if metric_name:
+                    metric_counts[metric_name] += 1
+                unit = units.get(m.get("unit_id"), {})
+                sample = samples.get(m.get("sample_id"), {})
+                sample_route = str(sample.get("process_route") or "").strip()
+                sample_family = str(sample.get("material_family") or "").strip()
+                if sample_route:
+                    route_counts[sample_route] += 1
+                if metric and metric_name != humanize_metric(metric):
+                    continue
+                if route_filter and sample_route != route_filter:
+                    continue
+                cond_text = humanize_conditions(str(m.get("conditions", "")))
+                role_text = humanize_role(str(sample.get("role", "")))
+                if q:
+                    haystack = " ".join(
+                        [
+                            row["title"],
+                            metric_name,
+                            str(m.get("value_text", "")),
+                            str(m.get("unit", "")),
+                            cond_text,
+                            str(m.get("baseline_delta", "")),
+                            str(sample.get("name", "")),
+                            sample_route,
+                            sample_family,
+                            str(sample.get("composition", "")),
+                            str(unit.get("question", "")),
+                        ]
+                    ).lower()
+                    if q not in haystack:
+                        continue
+                pages = sorted(
+                    {locators[lid]["page"] for lid in m.get("locator_ids", []) if lid in locators}
+                )
+                measurement_rows.append(
+                    {
+                        "material_id": row["material_id"],
+                        "material_title": row["title"],
+                        "material_type": row["material_type"],
+                        "domain_code": row["domain_code"],
+                        "domain_name": row["domain_name"],
+                        "unit_question": unit.get("question", ""),
+                        "sample_name": sample.get("name", m.get("sample_id", "")),
+                        "sample_role": role_text,
+                        "sample_process_route": sample_route,
+                        "sample_material_family": sample_family,
+                        "sample_composition": sample.get("composition", ""),
+                        "measurement_id": m.get("measurement_id", ""),
+                        "metric": metric_name,
+                        "value_text": m.get("value_text", ""),
+                        "unit": m.get("unit", ""),
+                        "baseline_delta": m.get("baseline_delta", ""),
+                        "conditions": cond_text,
+                        "pages": pages,
+                    }
+                )
+        else:
+            total_measurements += int(row.get("measurements_count") or 0)
 
-        for f in draft.get("findings", []):
-            if not isinstance(f, dict):
-                continue
-            total_findings += 1
-            if assessment and f.get("assessment") != assessment:
-                continue
-            unit = units.get(f.get("unit_id"), {})
-            if q:
-                haystack = " ".join(
-                    [
-                        row["title"],
-                        str(f.get("statement", "")),
-                        str(f.get("conditions", "")),
-                        str(f.get("assessment_rationale", "")),
-                        str(unit.get("question", "")),
-                    ]
-                ).lower()
-                if q not in haystack:
+        if view in ("all", "findings"):
+            raw_findings = row["findings"] if view != "all" else draft.get("findings")
+            for f in raw_findings or []:
+                if not isinstance(f, dict):
                     continue
-            pages = sorted(
-                {locators[lid]["page"] for lid in f.get("locator_ids", []) if lid in locators}
-            )
-            finding_rows.append(
-                {
-                    "material_id": row["material_id"],
-                    "material_title": row["title"],
-                    "material_type": row["material_type"],
-                    "domain_code": row["domain_code"],
-                    "domain_name": row["domain_name"],
-                    "unit_question": unit.get("question", ""),
-                    "finding_id": f.get("finding_id", ""),
-                    "relation_to_l1": f.get("relation_to_l1", "supports"),
-                    "statement": f.get("statement", ""),
-                    "conditions": f.get("conditions", ""),
-                    "assessment": f.get("assessment", "unassessed"),
-                    "assessment_rationale": f.get("assessment_rationale", ""),
-                    "measurement_count": len(f.get("measurement_ids", [])),
-                    "pages": pages,
-                }
-            )
+                total_findings += 1
+                if assessment and f.get("assessment") != assessment:
+                    continue
+                unit = units.get(f.get("unit_id"), {})
+                if q:
+                    haystack = " ".join(
+                        [
+                            row["title"],
+                            str(f.get("statement", "")),
+                            str(f.get("conditions", "")),
+                            str(f.get("assessment_rationale", "")),
+                            str(unit.get("question", "")),
+                        ]
+                    ).lower()
+                    if q not in haystack:
+                        continue
+                pages = sorted(
+                    {locators[lid]["page"] for lid in f.get("locator_ids", []) if lid in locators}
+                )
+                finding_rows.append(
+                    {
+                        "material_id": row["material_id"],
+                        "material_title": row["title"],
+                        "material_type": row["material_type"],
+                        "domain_code": row["domain_code"],
+                        "domain_name": row["domain_name"],
+                        "unit_question": unit.get("question", ""),
+                        "finding_id": f.get("finding_id", ""),
+                        "relation_to_l1": f.get("relation_to_l1", "supports"),
+                        "statement": f.get("statement", ""),
+                        "conditions": f.get("conditions", ""),
+                        "assessment": f.get("assessment", "unassessed"),
+                        "assessment_rationale": f.get("assessment_rationale", ""),
+                        "measurement_count": len(f.get("measurement_ids", [])),
+                        "pages": pages,
+                    }
+                )
+        else:
+            total_findings += int(row.get("findings_count") or 0)
+
+    filtered_measurements = len(measurement_rows)
+    filtered_findings = len(finding_rows)
+    safe_page = 1
+    safe_per_page = per_page or 0
+    total_pages = 1
+    if page is not None and per_page is not None and per_page > 0:
+        safe_per_page = max(1, int(per_page))
+        active_total = filtered_findings if view == "findings" else filtered_measurements
+        total_pages = max(1, (active_total + safe_per_page - 1) // safe_per_page)
+        safe_page = min(max(1, int(page)), total_pages)
+        start = (safe_page - 1) * safe_per_page
+        end = start + safe_per_page
+        if view == "findings":
+            finding_rows = finding_rows[start:end]
+        elif view == "measurements":
+            measurement_rows = measurement_rows[start:end]
+        else:
+            measurement_rows = measurement_rows[start:end]
+            finding_rows = finding_rows[start:end]
 
     return {
         "measurements": measurement_rows,
         "findings": finding_rows,
-        "top_metrics": metric_counts.most_common(12),
-        "top_routes": route_counts.most_common(12),
+        "top_metrics": metric_counts.most_common(12) if view != "findings" else [],
+        "top_routes": route_counts.most_common(12) if view != "findings" else [],
         "total_measurements": total_measurements,
         "total_findings": total_findings,
+        "filtered_measurements": filtered_measurements,
+        "filtered_findings": filtered_findings,
+        "page": safe_page,
+        "per_page": safe_per_page,
+        "total_pages": total_pages,
     }
 
 
@@ -1735,6 +1887,8 @@ def list_cost_ledger(
     state: str = "",
     days: int = 0,
     query: str = "",
+    page: int | None = None,
+    per_page: int | None = None,
 ) -> dict:
     """Query per-run LLM cost ledger joined with materials/rd_tasks and domains."""
     clauses = ["1=1"]
@@ -1920,6 +2074,16 @@ def list_cost_ledger(
     ]
     by_kind = [kind_agg[k] for k in ordered_kinds]
 
+    safe_page = 1
+    safe_per_page = per_page or 0
+    total_pages = 1
+    if page is not None and per_page is not None and per_page > 0:
+        safe_per_page = max(1, int(per_page))
+        total_pages = max(1, (total_runs + safe_per_page - 1) // safe_per_page)
+        safe_page = min(max(1, int(page)), total_pages)
+        start = (safe_page - 1) * safe_per_page
+        items = items[start : start + safe_per_page]
+
     return {
         "summary": {
             "total_cost_usd": round(total_cost_usd, 6),
@@ -1935,4 +2099,8 @@ def list_cost_ledger(
             "by_kind": by_kind,
         },
         "items": items,
+        "total_items": total_runs,
+        "page": safe_page,
+        "per_page": safe_per_page,
+        "total_pages": total_pages,
     }

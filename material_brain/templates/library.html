@@ -7,15 +7,16 @@
       <p class="meta" style="margin:0;">汇总全部已入库素材的实验测试数据与研究结论，支持按材料领域、关键指标和关键词快速检索对比。</p>
     </div>
     <div class="seg-tabs" role="tablist" aria-label="科学库视角切换">
-      <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}"
+      <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}&per_page={{ pagination.per_page }}"
          class="{% if view == 'measurements' %}active{% endif %}">定量实测（<span class="mono">{{ proj.total_measurements }}</span>）</a>
-      <a href="/library?view=findings&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}"
+      <a href="/library?view=findings&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}&per_page={{ pagination.per_page }}"
          class="{% if view == 'findings' %}active{% endif %}">科学结论（<span class="mono">{{ proj.total_findings }}</span>）</a>
     </div>
   </div>
 
   <form method="get" action="/library" class="row-actions" style="margin-top:12px;">
     <input type="hidden" name="view" value="{{ view }}">
+    <input type="hidden" name="per_page" value="{{ pagination.per_page }}">
     <select name="domain" style="width:auto;" aria-label="领域筛选">
       <option value="">全部领域</option>
       {% for d in domains %}
@@ -61,10 +62,10 @@
 
   {% if view == 'measurements' and proj.top_metrics %}
   <div class="pills" aria-label="高频物化指标快捷筛选">
-    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&route={{ route_filter|urlencode }}&q={{ q|urlencode }}"
+    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&route={{ route_filter|urlencode }}&q={{ q|urlencode }}&per_page={{ pagination.per_page }}"
        class="pill {% if not metric_filter %}active{% endif %}">全部指标</a>
     {% for metric_name, cnt in proj.top_metrics %}
-    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&route={{ route_filter|urlencode }}&metric={{ metric_name|urlencode }}&q={{ q|urlencode }}"
+    <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&route={{ route_filter|urlencode }}&metric={{ metric_name|urlencode }}&q={{ q|urlencode }}&per_page={{ pagination.per_page }}"
        class="pill {% if metric_filter == metric_name %}active{% endif %}">{{ metric_name }} <span class="mono">({{ cnt }})</span></a>
     {% endfor %}
   </div>
@@ -146,5 +147,6 @@
     </tbody>
   </table>
   {% endif %}
+  {% include "_pagination.html" %}
 </div>
 {% endblock %}

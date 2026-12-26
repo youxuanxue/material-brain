@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import hmac
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import secrets
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlencode
 
 from flask import Flask, Response, abort, g, redirect, render_template, request, session
 from psycopg.types.json import Jsonb
@@ -80,11 +82,100 @@ def create_app(*, conn_factory=db.connect) -> Flask:
 
     app.config.update(
         MAX_CONTENT_LENGTH=32 * 1024 * 1024,
+        SEND_FILE_MAX_AGE_DEFAULT=86400,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.getenv("MATERIALSPACE_HTTPS") == "1",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     )
+
+    static_hashes: dict[str, str] = {}
+    static_dir = Path(app.static_folder or "")
+    if static_dir.is_dir():
+        for p in static_dir.rglob("*"):
+            if p.is_file():
+                rel = p.relative_to(static_dir).as_posix()
+                static_hashes[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:12]
+
+    def static_url(filename: str) -> str:
+        rel = filename.lstrip("/")
+        digest = static_hashes.get(rel)
+        return f"/static/{rel}?v={digest}" if digest else f"/static/{rel}"
+
+    app.jinja_env.globals["static_url"] = static_url
+
+    def _parse_page_args(default_per_page: int, *, max_per_page: int = 200) -> tuple[int, int]:
+        try:
+            page = max(1, int(request.args.get("page", "1") or "1"))
+        except ValueError:
+            page = 1
+        try:
+            raw_pp = int(request.args.get("per_page", str(default_per_page)) or default_per_page)
+        except ValueError:
+            raw_pp = default_per_page
+        per_page = raw_pp if 1 <= raw_pp <= max_per_page else default_per_page
+        return page, per_page
+
+    def _build_pagination(
+        total: int,
+        page: int,
+        per_page: int,
+        base_path: str,
+        params: dict[str, object],
+        per_page_choices: tuple[int, ...] = (50, 100),
+    ) -> dict:
+        safe_per_page = max(1, per_page)
+        total_pages = max(1, (total + safe_per_page - 1) // safe_per_page)
+        safe_page = min(max(1, page), total_pages)
+
+        def make_url(target_page: int, target_pp: int) -> str:
+            query_items: list[tuple[str, str]] = []
+            for k, v in params.items():
+                if v is None:
+                    continue
+                sv = str(v)
+                if sv != "":
+                    query_items.append((k, sv))
+            query_items.append(("page", str(target_page)))
+            query_items.append(("per_page", str(target_pp)))
+            return f"{base_path}?{urlencode(query_items)}"
+
+        page_nums: list[int | None] = []
+        if total_pages <= 7:
+            page_nums = list(range(1, total_pages + 1))
+        else:
+            window = sorted(
+                {1, total_pages, max(1, safe_page - 1), safe_page, min(total_pages, safe_page + 1)}
+            )
+            prev = 0
+            for num in window:
+                if prev and num - prev > 1:
+                    page_nums.append(None)
+                page_nums.append(num)
+                prev = num
+
+        return {
+            "total": total,
+            "page": safe_page,
+            "per_page": safe_per_page,
+            "total_pages": total_pages,
+            "start_item": (safe_page - 1) * safe_per_page + 1 if total else 0,
+            "end_item": min(total, safe_page * safe_per_page),
+            "has_prev": safe_page > 1,
+            "has_next": safe_page < total_pages,
+            "prev_url": make_url(safe_page - 1, safe_per_page) if safe_page > 1 else "",
+            "next_url": make_url(safe_page + 1, safe_per_page) if safe_page < total_pages else "",
+            "pages": [
+                {"num": p, "url": make_url(p, safe_per_page), "active": p == safe_page}
+                if p is not None
+                else {"num": None, "url": "", "active": False}
+                for p in page_nums
+            ],
+            "per_page_links": [
+                {"size": sz, "url": make_url(1, sz), "active": sz == safe_per_page}
+                for sz in per_page_choices
+            ],
+        }
 
     def conn():
         if "conn" not in g:
@@ -133,7 +224,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 g.conn.rollback()
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
-        response.headers["Cache-Control"] = "private, no-store"
+        if request.endpoint == "static" and response.status_code in (200, 304):
+            response.headers["Cache-Control"] = "public, max-age=86400"
+            if response.status_code == 200 and not response.headers.get("ETag"):
+                response.add_etag()
+        elif "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "private, no-store"
         return response
 
     @app.teardown_request
@@ -343,6 +439,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         status_filter = request.args.get("status", "").strip()
         q = request.args.get("q", "").strip()
         open_new = request.args.get("new", "").strip() == "1"
+        page, per_page = _parse_page_args(24)
 
         def _nonneg_int(raw: str) -> int:
             try:
@@ -350,18 +447,36 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             except ValueError:
                 return 0
 
+        page_data = db.list_materials_page(
+            c,
+            domain_code=domain_filter,
+            material_type=type_filter,
+            status=status_filter,
+            query=q,
+            page=page,
+            per_page=per_page,
+        )
+        pagination = _build_pagination(
+            page_data["total"],
+            page_data["page"],
+            page_data["per_page"],
+            "/sources",
+            {
+                "domain": domain_filter,
+                "type": type_filter,
+                "status": status_filter,
+                "q": q,
+            },
+            per_page_choices=(24, 50, 100),
+        )
+
         return render_page(
             "sources.html",
             area="sources",
             title="素材库",
             domains=db.list_domains(c),
-            materials=db.list_materials(
-                c,
-                domain_code=domain_filter,
-                material_type=type_filter,
-                status=status_filter,
-                query=q,
-            ),
+            materials=page_data["items"],
+            pagination=pagination,
             domain_filter=domain_filter,
             type_filter=type_filter,
             status_filter=status_filter,
@@ -398,16 +513,48 @@ def create_app(*, conn_factory=db.connect) -> Flask:
 
     @app.get("/sources/<material_id>/file")
     def source_file(material_id: str):
-        mat = db.get_material(conn(), material_id, include_bytes=True)
+        c = conn()
+        meta = db.get_material_file_meta(c, material_id)
+        if not meta.get("has_file"):
+            abort(404, "该素材未附带原始二进制文件")
+
+        raw_mode = request.args.get("raw") == "1"
+        sha = str(meta.get("file_sha256") or "").strip()
+        if sha:
+            etag_token = f"{sha}-{'raw' if raw_mode else 'view'}"
+            if request.if_none_match.contains(etag_token):
+                resp = Response(
+                    status=304,
+                    headers={
+                        "Cache-Control": "private, max-age=3600",
+                        "Accept-Ranges": "bytes",
+                    },
+                )
+                resp.set_etag(etag_token)
+                return resp
+
+        mat = db.get_material(c, material_id, include_bytes=True)
         raw = mat.get("file_bytes")
         if not raw:
             abort(404, "该素材未附带原始二进制文件")
         data = bytes(raw)
         is_pdf = str(mat.get("file_name", "")).lower().endswith(".pdf") or data[:5] == b"%PDF-"
-        if is_pdf and request.args.get("raw") != "1":
+        if is_pdf and not raw_mode:
             data = parser.neutralize_pdf_outline_pagemode(data)
+        if not sha:
+            sha = parser.sha256_bytes(data)
+        etag_token = f"{sha}-{'raw' if raw_mode else 'view'}"
         ctype = "application/pdf" if is_pdf else "text/plain; charset=utf-8"
-        return Response(data, mimetype=ctype, headers={"Content-Disposition": "inline"})
+        resp = Response(
+            data,
+            mimetype=ctype,
+            headers={
+                "Content-Disposition": "inline",
+                "Cache-Control": "private, max-age=3600",
+            },
+        )
+        resp.set_etag(etag_token)
+        return resp.make_conditional(request, accept_ranges=True, complete_length=len(data))
 
     @app.post("/sources/<material_id>/revise")
     def source_revise(material_id: str):
@@ -624,6 +771,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         route_filter = request.args.get("route", "").strip()
         assessment_filter = request.args.get("assessment", "").strip()
         q = request.args.get("q", "").strip()
+        page, per_page = _parse_page_args(50)
         proj = db.project_library_views(
             c,
             domain_code=domain_filter,
@@ -632,6 +780,28 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             process_route=route_filter,
             assessment=assessment_filter,
             query=q,
+            view=view,
+            page=page,
+            per_page=per_page,
+        )
+        filtered_total = (
+            proj["filtered_findings"] if view == "findings" else proj["filtered_measurements"]
+        )
+        pagination = _build_pagination(
+            filtered_total,
+            proj["page"],
+            proj["per_page"],
+            "/library",
+            {
+                "view": view,
+                "domain": domain_filter,
+                "type": type_filter,
+                "metric": metric_filter if view == "measurements" else "",
+                "route": route_filter if view == "measurements" else "",
+                "assessment": assessment_filter if view == "findings" else "",
+                "q": q,
+            },
+            per_page_choices=(50, 100),
         )
         return render_page(
             "library.html",
@@ -640,6 +810,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             view=view,
             domains=db.list_domains(c),
             proj=proj,
+            pagination=pagination,
             domain_filter=domain_filter,
             type_filter=type_filter,
             metric_filter=metric_filter,
@@ -963,6 +1134,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             cost_days = int(request.args.get("days", "0") or "0")
         except ValueError:
             cost_days = 0
+        cost_page, cost_per_page = _parse_page_args(50)
         ledger = (
             db.list_cost_ledger(
                 c,
@@ -970,8 +1142,28 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 state=cost_state,
                 days=cost_days,
                 query=cost_q,
+                page=cost_page,
+                per_page=cost_per_page,
             )
             if tab == "costs"
+            else None
+        )
+        cost_pagination = (
+            _build_pagination(
+                ledger["total_items"],
+                ledger["page"],
+                ledger["per_page"],
+                "/settings",
+                {
+                    "tab": "costs",
+                    "kind": cost_kind,
+                    "state": cost_state,
+                    "days": cost_days if cost_days else "",
+                    "q": cost_q,
+                },
+                per_page_choices=(50, 100),
+            )
+            if ledger is not None
             else None
         )
 
@@ -1006,6 +1198,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             domains=domains,
             cost_summary=cost_summary,
             ledger=ledger,
+            cost_pagination=cost_pagination,
             cost_kind=cost_kind,
             cost_state=cost_state,
             cost_days=cost_days,

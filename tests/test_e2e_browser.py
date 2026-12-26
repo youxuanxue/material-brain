@@ -201,6 +201,8 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
                 "/settings?tab=runtime",
                 "/settings?tab=costs",
                 "/sources",
+                "/library?view=measurements",
+                "/library?view=findings",
                 "/sources/demo-rubber-exp",
                 "/tasks/MB-RD-0002",
             ):

@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {% if auto_refresh %}<meta http-equiv="refresh" content="3">{% endif %}
   <title>{{ title }} · MB (MaterialBrain)</title>
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" type="image/svg+xml" href="{{ static_url('favicon.svg') }}">
+  <link rel="stylesheet" href="{{ static_url('style.css') }}">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="/" style="text-decoration:none;">
-        <img src="/static/logo.svg" alt="MB Logo">
+        <img src="{{ static_url('logo.svg') }}" alt="MB Logo">
         <span>MB</span>
         <small>MaterialBrain · 材料研发智脑</small>
       </a>

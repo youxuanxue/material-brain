@@ -2293,3 +2293,165 @@ def test_worker_persists_partial_provenance_on_mid_pipeline_failure(temp_pg):
         assert matching[0]["state"] == "failed"
         assert matching[0]["cost_usd"] == pytest.approx(0.42)
         assert matching[0]["call_count"] == 1
+
+
+def test_library_sources_and_costs_server_pagination(temp_pg):
+    with db.connect() as conn:
+        for i in range(1, 6):
+            draft = sample_three_layer(f"分页测试文献-{i:02d}")
+            draft["measurements"][0]["value_text"] = f"10.{i}"
+            draft["findings"][0]["statement"] = f"分页结论-{i:02d}"
+            db.create_material(
+                conn,
+                domain_code="separator-coating",
+                material_type="paper",
+                origin_kind="upload",
+                title=f"分页测试文献-{i:02d}",
+                source_uri="",
+                file_name=f"page_{i:02d}.md",
+                file_sha256=f"page-sha-{i:02d}",
+                file_bytes=None,
+                parsed_markdown=f"Page {i}",
+                created_by="researcher",
+                status="confirmed",
+                three_layer_draft=draft,
+            )
+        for i in range(1, 6):
+            run_id = db.enqueue_run(conn, "rd_plan", f"MB-RD-PG-{i:02d}", 1, "researcher")
+            conn.execute(
+                """
+                UPDATE agent_runs
+                   SET state = 'succeeded',
+                       completed_at = clock_timestamp(),
+                       provenance = %s::jsonb
+                 WHERE run_id = %s
+                """,
+                (
+                    '[{"stage": "rd_plan", "model": "gpt-6.3-astra", "endpoint_name": "主节点", "duration_ms": 500, "total_cost_usd": 0.10, "usage": {"input_tokens": 100, "output_tokens": 50}}]',
+                    run_id,
+                ),
+            )
+        conn.commit()
+
+        # project_library_views on-demand view projection + pagination
+        proj_m = db.project_library_views(conn, view="measurements", page=2, per_page=2)
+        assert proj_m["findings"] == []
+        assert len(proj_m["measurements"]) == 2
+        assert proj_m["total_measurements"] >= 5
+        assert proj_m["total_findings"] >= 5
+        assert proj_m["page"] == 2
+
+        proj_f = db.project_library_views(conn, view="findings", page=999, per_page=3)
+        assert proj_f["measurements"] == []
+        assert proj_f["top_metrics"] == []
+        assert proj_f["page"] == proj_f["total_pages"]
+        assert 1 <= len(proj_f["findings"]) <= 3
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    # /library pagination & filter retention
+    res_lib1 = client.get("/library?view=measurements&per_page=2&page=1")
+    assert res_lib1.status_code == 200
+    html_lib1 = res_lib1.get_data(as_text=True)
+    assert '<span class="mono">1–2</span>' in html_lib1
+    assert "下一页" in html_lib1
+
+    res_lib2 = client.get("/library?view=findings&per_page=2&page=2")
+    assert res_lib2.status_code == 200
+    html_lib2 = res_lib2.get_data(as_text=True)
+    assert '<span class="mono">3–4</span>' in html_lib2
+
+    # /sources pagination & lightweight count
+    res_src1 = client.get("/sources?per_page=2&page=1")
+    assert res_src1.status_code == 200
+    html_src1 = res_src1.get_data(as_text=True)
+    assert html_src1.count('<article class="card') == 2
+    assert '<span class="mono">1–2</span>' in html_src1
+
+    # /settings?tab=costs pagination: summary remains full, table is sliced, CSV export remains full
+    res_cost = client.get("/settings?tab=costs&per_page=2&page=1")
+    assert res_cost.status_code == 200
+    html_cost = res_cost.get_data(as_text=True)
+    assert "$0.5000" in html_cost
+    assert "5 次" in html_cost
+    assert '<span class="mono">1–2</span>' in html_cost
+    assert html_cost.count('href="/tasks/MB-RD-PG-') == 2
+
+    res_csv = client.get("/settings/costs/export")
+    assert res_csv.status_code == 200
+    csv_text = res_csv.data.decode("utf-8-sig")
+    for i in range(1, 6):
+        assert f"MB-RD-PG-{i:02d}" in csv_text
+
+
+def test_static_cache_and_source_file_etag_range(temp_pg):
+    payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="note",
+            origin_kind="upload",
+            title="缓存与分片测试文件",
+            source_uri="",
+            file_name="range_test.txt",
+            file_sha256="abcdef0123456789abcdef0123456789",
+            file_bytes=payload,
+            parsed_markdown="range test",
+            created_by="researcher",
+            status="waiting_human",
+        )
+        conn.commit()
+        mid = mat["material_id"]
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    # HTML keeps private, no-store and references fingerprinted static URLs
+    login_res = client.get("/login")
+    assert "private, no-store" in login_res.headers.get("Cache-Control", "")
+    assert "/static/style.css?v=" in login_html
+
+    # Static asset cache + ETag + 304
+    css_res = client.get("/static/style.css")
+    assert css_res.status_code == 200
+    assert css_res.headers.get("Cache-Control") == "public, max-age=86400"
+    css_etag = css_res.headers.get("ETag")
+    assert css_etag
+    css_304 = client.get("/static/style.css", headers={"If-None-Match": css_etag})
+    assert css_304.status_code == 304
+    assert css_304.headers.get("Cache-Control") == "public, max-age=86400"
+
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    # /sources/<id>/file ETag, Cache-Control, 304, and Range
+    f_res = client.get(f"/sources/{mid}/file")
+    assert f_res.status_code == 200
+    assert f_res.data == payload
+    assert f_res.headers.get("Cache-Control") == "private, max-age=3600"
+    assert f_res.headers.get("Accept-Ranges") == "bytes"
+    f_etag = f_res.headers.get("ETag")
+    assert f_etag and "abcdef0123456789abcdef0123456789-view" in f_etag
+
+    f_raw = client.get(f"/sources/{mid}/file?raw=1")
+    assert f_raw.status_code == 200
+    assert "abcdef0123456789abcdef0123456789-raw" in (f_raw.headers.get("ETag") or "")
+
+    f_304 = client.get(f"/sources/{mid}/file", headers={"If-None-Match": f_etag})
+    assert f_304.status_code == 304
+    assert f_304.headers.get("Cache-Control") == "private, max-age=3600"
+
+    f_206 = client.get(f"/sources/{mid}/file", headers={"Range": "bytes=0-9"})
+    assert f_206.status_code == 206
+    assert f_206.data == b"0123456789"
+    assert f_206.headers.get("Content-Range") == f"bytes 0-9/{len(payload)}"
+
+    f_416 = client.get(f"/sources/{mid}/file", headers={"Range": "bytes=999-1005"})
+    assert f_416.status_code == 416

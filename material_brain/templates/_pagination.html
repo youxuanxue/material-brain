@@ -1,0 +1,36 @@
+{% if pagination and (pagination.total > 0) %}
+<nav class="pagination-bar" aria-label="分页导航">
+  <div class="pagination-info meta">
+    第 <span class="mono">{{ pagination.start_item }}–{{ pagination.end_item }}</span> 条，共 <span class="mono">{{ pagination.total }}</span> 条
+    <span class="pagination-sep">·</span>
+    每页
+    {% for pp in pagination.per_page_links %}
+      <a href="{{ pp.url }}" class="page-size-link {% if pp.active %}active{% endif %}">{{ pp.size }}</a>
+    {% endfor %}
+    条
+  </div>
+  {% if pagination.total_pages > 1 %}
+  <div class="pagination-pages">
+    {% if pagination.has_prev %}
+      <a href="{{ pagination.prev_url }}" class="page-btn">‹ 上一页</a>
+    {% else %}
+      <span class="page-btn disabled">‹ 上一页</span>
+    {% endif %}
+    {% for p in pagination.pages %}
+      {% if p.num is none %}
+        <span class="page-ellipsis">…</span>
+      {% elif p.active %}
+        <span class="page-btn active">{{ p.num }}</span>
+      {% else %}
+        <a href="{{ p.url }}" class="page-btn">{{ p.num }}</a>
+      {% endif %}
+    {% endfor %}
+    {% if pagination.has_next %}
+      <a href="{{ pagination.next_url }}" class="page-btn">下一页 ›</a>
+    {% else %}
+      <span class="page-btn disabled">下一页 ›</span>
+    {% endif %}
+  </div>
+  {% endif %}
+</nav>
+{% endif %}

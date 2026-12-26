@@ -384,6 +384,7 @@
 
       <form method="get" action="/settings" class="row-actions" style="flex-wrap:wrap;gap:8px;margin-bottom:14px;">
         <input type="hidden" name="tab" value="costs">
+        <input type="hidden" name="per_page" value="{{ cost_pagination.per_page }}">
         <select name="kind" style="width:auto;" aria-label="业务类型筛选">
           <option value="">全部业务类型</option>
           <option value="material_extract" {% if cost_kind == 'material_extract' %}selected{% endif %}>素材解析与核对</option>
@@ -468,6 +469,7 @@
           </tbody>
         </table>
       </div>
+      {% with pagination = cost_pagination %}{% include "_pagination.html" %}{% endwith %}
     </div>
 
     {% else %}
