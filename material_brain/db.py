@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 import re
 import secrets
-from collections import Counter
+import threading
+from collections import Counter, OrderedDict
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -119,6 +120,8 @@ def init_schema(conn) -> None:
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
         CREATE INDEX IF NOT EXISTS idx_materials_domain_status ON materials(domain_code, status);
+        CREATE INDEX IF NOT EXISTS idx_materials_status_updated ON materials(status, updated_at DESC, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_materials_confirmed_at ON materials(confirmed_at DESC NULLS LAST, updated_at DESC) WHERE status = 'confirmed';
 
         CREATE SEQUENCE IF NOT EXISTS rd_task_seq START 1;
 
@@ -158,6 +161,7 @@ def init_schema(conn) -> None:
             completed_at timestamptz
         );
         CREATE INDEX IF NOT EXISTS idx_agent_runs_state ON agent_runs(state, target_kind, target_id);
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_completed ON agent_runs(COALESCE(completed_at, started_at) DESC, run_id DESC);
 
         CREATE TABLE IF NOT EXISTS agent_profiles (
             agent_key text PRIMARY KEY,
@@ -190,6 +194,25 @@ def init_schema(conn) -> None:
         ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS run_options jsonb NOT NULL DEFAULT '{}'::jsonb;
         """
     )
+    trgm_row = conn.execute(
+        """
+        SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') AS installed,
+               EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm') AS available,
+               (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS is_super
+        """
+    ).fetchone()
+    if trgm_row and (trgm_row["installed"] or (trgm_row["available"] and trgm_row["is_super"])):
+        if not trgm_row["installed"]:
+            conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_materials_title_trgm ON materials USING gin (title gin_trgm_ops)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_materials_file_name_trgm ON materials USING gin (file_name gin_trgm_ops)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_materials_parsed_md_trgm ON materials USING gin (parsed_markdown gin_trgm_ops)"
+        )
     conn.execute(
         """
         INSERT INTO instance_config (singleton, signing_key, fernet_key)
@@ -1426,31 +1449,36 @@ def _confirmed_materials(
     ).fetchall()
 
 
-def project_library_views(
-    conn,
-    *,
-    domain_code: str = "",
-    material_type: str = "",
-    metric: str = "",
-    process_route: str = "",
-    assessment: str = "",
-    query: str = "",
-    view: str = "all",
-    page: int | None = None,
-    per_page: int | None = None,
+_LIBRARY_PROJ_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_LIBRARY_PROJ_LOCK = threading.Lock()
+_LIBRARY_PROJ_CACHE_MAX = 16
+
+
+def _library_cache_watermark(conn) -> tuple:
+    row = conn.execute(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM materials WHERE status = 'confirmed' AND three_layer_draft IS NOT NULL) AS cnt,
+            (SELECT COALESCE(MAX(updated_at), to_timestamp(0)) FROM materials WHERE status = 'confirmed' AND three_layer_draft IS NOT NULL) AS max_u,
+            (SELECT COALESCE(SUM(revision), 0) FROM materials WHERE status = 'confirmed' AND three_layer_draft IS NOT NULL) AS sum_rev,
+            (SELECT COALESCE(string_agg(domain_code || ':' || name, ',' ORDER BY domain_code), '') FROM domains) AS doms
+        """
+    ).fetchone()
+    return (int(row["cnt"]), row["max_u"], int(row["sum_rev"]), str(row["doms"]))
+
+
+def _build_library_base_projection(
+    conn, *, domain_code: str = "", material_type: str = "", view: str = "all"
 ) -> dict:
-    """Project confirmed materials into Science Library views, optionally scoped to one view & page."""
-    if view not in ("all", "measurements", "findings"):
-        view = "all"
     rows = _confirmed_materials(
         conn, domain_code=domain_code, material_type=material_type, view=view
     )
-    q = query.strip().lower()
-    route_filter = process_route.strip()
     metric_counts: Counter[str] = Counter()
     route_counts: Counter[str] = Counter()
     measurement_rows: list[dict] = []
+    measurement_haystacks: list[str] = []
     finding_rows: list[dict] = []
+    finding_haystacks: list[str] = []
     total_measurements = 0
     total_findings = 0
 
@@ -1487,33 +1515,27 @@ def project_library_views(
                 sample_family = str(sample.get("material_family") or "").strip()
                 if sample_route:
                     route_counts[sample_route] += 1
-                if metric and metric_name != humanize_metric(metric):
-                    continue
-                if route_filter and sample_route != route_filter:
-                    continue
                 cond_text = humanize_conditions(str(m.get("conditions", "")))
                 role_text = humanize_role(str(sample.get("role", "")))
-                if q:
-                    haystack = " ".join(
-                        [
-                            row["title"],
-                            metric_name,
-                            str(m.get("value_text", "")),
-                            str(m.get("unit", "")),
-                            cond_text,
-                            str(m.get("baseline_delta", "")),
-                            str(sample.get("name", "")),
-                            sample_route,
-                            sample_family,
-                            str(sample.get("composition", "")),
-                            str(unit.get("question", "")),
-                        ]
-                    ).lower()
-                    if q not in haystack:
-                        continue
+                haystack = " ".join(
+                    [
+                        row["title"],
+                        metric_name,
+                        str(m.get("value_text", "")),
+                        str(m.get("unit", "")),
+                        cond_text,
+                        str(m.get("baseline_delta", "")),
+                        str(sample.get("name", "")),
+                        sample_route,
+                        sample_family,
+                        str(sample.get("composition", "")),
+                        str(unit.get("question", "")),
+                    ]
+                ).lower()
                 pages = sorted(
                     {locators[lid]["page"] for lid in m.get("locator_ids", []) if lid in locators}
                 )
+                measurement_haystacks.append(haystack)
                 measurement_rows.append(
                     {
                         "material_id": row["material_id"],
@@ -1545,24 +1567,20 @@ def project_library_views(
                 if not isinstance(f, dict):
                     continue
                 total_findings += 1
-                if assessment and f.get("assessment") != assessment:
-                    continue
                 unit = units.get(f.get("unit_id"), {})
-                if q:
-                    haystack = " ".join(
-                        [
-                            row["title"],
-                            str(f.get("statement", "")),
-                            str(f.get("conditions", "")),
-                            str(f.get("assessment_rationale", "")),
-                            str(unit.get("question", "")),
-                        ]
-                    ).lower()
-                    if q not in haystack:
-                        continue
+                haystack = " ".join(
+                    [
+                        row["title"],
+                        str(f.get("statement", "")),
+                        str(f.get("conditions", "")),
+                        str(f.get("assessment_rationale", "")),
+                        str(unit.get("question", "")),
+                    ]
+                ).lower()
                 pages = sorted(
                     {locators[lid]["page"] for lid in f.get("locator_ids", []) if lid in locators}
                 )
+                finding_haystacks.append(haystack)
                 finding_rows.append(
                     {
                         "material_id": row["material_id"],
@@ -1583,6 +1601,83 @@ def project_library_views(
                 )
         else:
             total_findings += int(row.get("findings_count") or 0)
+
+    return {
+        "measurements": measurement_rows,
+        "m_haystacks": measurement_haystacks,
+        "findings": finding_rows,
+        "f_haystacks": finding_haystacks,
+        "top_metrics": metric_counts.most_common(12) if view != "findings" else [],
+        "top_routes": route_counts.most_common(12) if view != "findings" else [],
+        "total_measurements": total_measurements,
+        "total_findings": total_findings,
+    }
+
+
+def project_library_views(
+    conn,
+    *,
+    domain_code: str = "",
+    material_type: str = "",
+    metric: str = "",
+    process_route: str = "",
+    assessment: str = "",
+    query: str = "",
+    view: str = "all",
+    page: int | None = None,
+    per_page: int | None = None,
+) -> dict:
+    """Project confirmed materials into Science Library views, optionally scoped to one view & page."""
+    if view not in ("all", "measurements", "findings"):
+        view = "all"
+
+    conn_info = getattr(conn, "info", None)
+    conn_key = (
+        getattr(conn_info, "host", ""),
+        getattr(conn_info, "port", 0),
+        getattr(conn_info, "dbname", ""),
+    )
+    watermark = _library_cache_watermark(conn)
+    cache_key = (conn_key, watermark, view, domain_code, material_type)
+
+    with _LIBRARY_PROJ_LOCK:
+        base = _LIBRARY_PROJ_CACHE.get(cache_key)
+        if base is not None:
+            _LIBRARY_PROJ_CACHE.move_to_end(cache_key)
+
+    if base is None:
+        base = _build_library_base_projection(
+            conn, domain_code=domain_code, material_type=material_type, view=view
+        )
+        with _LIBRARY_PROJ_LOCK:
+            _LIBRARY_PROJ_CACHE[cache_key] = base
+            _LIBRARY_PROJ_CACHE.move_to_end(cache_key)
+            while len(_LIBRARY_PROJ_CACHE) > _LIBRARY_PROJ_CACHE_MAX:
+                _LIBRARY_PROJ_CACHE.popitem(last=False)
+
+    q = query.strip().lower()
+    route_filter = process_route.strip()
+    target_metric = humanize_metric(metric) if metric else ""
+
+    if not target_metric and not route_filter and not q:
+        measurement_rows = base["measurements"]
+    else:
+        measurement_rows = [
+            row
+            for row, hay in zip(base["measurements"], base["m_haystacks"], strict=True)
+            if (not target_metric or row["metric"] == target_metric)
+            and (not route_filter or row["sample_process_route"] == route_filter)
+            and (not q or q in hay)
+        ]
+
+    if not assessment and not q:
+        finding_rows = base["findings"]
+    else:
+        finding_rows = [
+            row
+            for row, hay in zip(base["findings"], base["f_haystacks"], strict=True)
+            if (not assessment or row["assessment"] == assessment) and (not q or q in hay)
+        ]
 
     filtered_measurements = len(measurement_rows)
     filtered_findings = len(finding_rows)
@@ -1605,12 +1700,12 @@ def project_library_views(
             finding_rows = finding_rows[start:end]
 
     return {
-        "measurements": measurement_rows,
-        "findings": finding_rows,
-        "top_metrics": metric_counts.most_common(12) if view != "findings" else [],
-        "top_routes": route_counts.most_common(12) if view != "findings" else [],
-        "total_measurements": total_measurements,
-        "total_findings": total_findings,
+        "measurements": list(measurement_rows),
+        "findings": list(finding_rows),
+        "top_metrics": base["top_metrics"],
+        "top_routes": base["top_routes"],
+        "total_measurements": base["total_measurements"],
+        "total_findings": base["total_findings"],
         "filtered_measurements": filtered_measurements,
         "filtered_findings": filtered_findings,
         "page": safe_page,

@@ -2455,3 +2455,79 @@ def test_static_cache_and_source_file_etag_range(temp_pg):
 
     f_416 = client.get(f"/sources/{mid}/file", headers={"Range": "bytes=999-1005"})
     assert f_416.status_code == 416
+
+
+def test_p2_library_cache_invalidation_indexes_and_lazy_pdf(temp_pg, monkeypatch):
+    with db.connect() as conn:
+        # 1. Verify P2 indexes exist
+        idx_names = {
+            r["indexname"]
+            for r in conn.execute(
+                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
+            ).fetchall()
+        }
+        assert "idx_materials_status_updated" in idx_names
+        assert "idx_materials_confirmed_at" in idx_names
+        assert "idx_agent_runs_completed" in idx_names
+
+        # 2. Seed confirmed material and verify cache hit + invalidation on mutation
+        draft = sample_three_layer("缓存失效测试文献")
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="缓存失效测试文献",
+            source_uri="",
+            file_name="cache_test.pdf",
+            file_sha256="cache-test-sha-1",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="Page 1",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=draft,
+        )
+        conn.commit()
+        mid = mat["material_id"]
+
+        build_calls = 0
+        orig_build = db._build_library_base_projection
+
+        def _counting_build(*args, **kwargs):
+            nonlocal build_calls
+            build_calls += 1
+            return orig_build(*args, **kwargs)
+
+        monkeypatch.setattr(db, "_build_library_base_projection", _counting_build)
+
+        p1 = db.project_library_views(conn, view="measurements", page=1, per_page=50)
+        p2 = db.project_library_views(conn, view="measurements", page=1, per_page=50)
+        assert build_calls == 1
+        assert p1["total_measurements"] == p2["total_measurements"]
+
+        # Mutate via soft_delete -> watermark changes -> cache misses and rebuilds
+        db.soft_delete_material(conn, mid, actor="researcher")
+        conn.commit()
+        p3 = db.project_library_views(conn, view="measurements", page=1, per_page=50)
+        assert build_calls == 2
+        assert p3["total_measurements"] == p1["total_measurements"] - len(draft["measurements"])
+
+        # Restore -> watermark changes again
+        db.restore_material(conn, mid, actor="researcher")
+        conn.commit()
+        p4 = db.project_library_views(conn, view="measurements", page=1, per_page=50)
+        assert build_calls == 3
+        assert p4["total_measurements"] == p1["total_measurements"]
+
+    # 3. Verify /sources/<id> renders lazy PDF placeholder instead of eager iframe src
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+    detail_html = client.get(f"/sources/{mid}").get_data(as_text=True)
+    assert 'id="pdf-lazy-placeholder"' in detail_html
+    assert 'id="btn-load-pdf"' in detail_html
+    assert f'data-pdf-base="/sources/{mid}/file"' in detail_html
+    assert f'src="/sources/{mid}/file#' not in detail_html
