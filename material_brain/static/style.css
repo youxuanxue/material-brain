@@ -740,6 +740,47 @@ a.page-btn:hover {
   padding: 12px 14px;
   margin-top: 10px;
 }
+.pdf-page-viewer {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #1e293b;
+}
+.pdf-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--surface-sub);
+  border-bottom: 1px solid var(--border);
+}
+input[type="number"].pdf-page-input {
+  width: 56px;
+  margin-top: 0;
+  padding: 2px 6px;
+  font-size: 13px;
+  text-align: center;
+}
+.pdf-stage {
+  max-height: 760px;
+  overflow: auto;
+  background: #334155;
+  padding: 8px;
+  text-align: center;
+}
+.split-view-wide-pdf .pdf-stage {
+  max-height: 860px;
+}
+.pdf-page-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
 .audit-fold {
   padding: 12px 16px;
 }

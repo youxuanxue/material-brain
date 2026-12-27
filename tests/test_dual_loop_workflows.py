@@ -2530,7 +2530,8 @@ def test_p2_library_cache_invalidation_indexes_and_lazy_pdf(temp_pg, monkeypatch
     assert 'id="pdf-lazy-hint"' in detail_html
     assert 'id="btn-load-pdf"' in detail_html
     assert 'id="pdf-evidence-banner"' in detail_html
-    assert f'data-pdf-base="/sources/{mid}/file"' in detail_html
+    assert 'id="pdf-page-viewer"' in detail_html
+    assert f'data-pdf-page-base="/sources/{mid}/page"' in detail_html
     assert f'src="/sources/{mid}/file#' not in detail_html
 
 
@@ -2629,3 +2630,58 @@ def test_neutralize_pdf_open_action_and_page_labels():
     assert b"/OpenActOff" in out
     assert b"/PageLabels" not in out
     assert b"/PageLblOff" in out
+
+
+def test_source_pdf_single_page_png_cache_and_bounds(temp_pg):
+    import io as _io
+
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument.new()
+    doc.new_page(200, 300)
+    doc.new_page(200, 300)
+    buf = _io.BytesIO()
+    doc.save(buf)
+    pdf_bytes = buf.getvalue()
+    sha = parser.sha256_bytes(pdf_bytes)
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="单页PNG渲染测试",
+            source_uri="",
+            file_name="two_pages.pdf",
+            file_sha256=sha,
+            file_bytes=pdf_bytes,
+            parsed_markdown="Page 1\nPage 2",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("单页PNG渲染测试"),
+        )
+        conn.commit()
+        mid = mat["material_id"]
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    res1 = client.get(f"/sources/{mid}/page/2.png")
+    assert res1.status_code == 200
+    assert res1.mimetype == "image/png"
+    assert res1.data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert res1.headers.get("X-PDF-Page-Count") == "2"
+    assert res1.headers.get("Cache-Control") == "private, max-age=3600"
+    etag = res1.headers.get("ETag")
+    assert etag and f"{sha}-p2-s2" in etag
+
+    res_304 = client.get(f"/sources/{mid}/page/2.png", headers={"If-None-Match": etag})
+    assert res_304.status_code == 304
+
+    res_oob = client.get(f"/sources/{mid}/page/3.png")
+    assert res_oob.status_code == 404

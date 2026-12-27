@@ -530,49 +530,123 @@
       </div>
       <p id="pdf-evidence-quote" class="pdf-evidence-quote"></p>
     </div>
-    <iframe id="pdf-viewer" class="pdf-frame" loading="lazy" data-pdf-base="/sources/{{ mat.material_id }}/file" title="原版 PDF 阅读器" hidden></iframe>
+    <div id="pdf-page-viewer" class="pdf-page-viewer" data-pdf-page-base="/sources/{{ mat.material_id }}/page" hidden>
+      <div class="pdf-toolbar">
+        <div class="row-actions" style="gap:6px;">
+          <button type="button" id="pdf-prev-btn" class="btn btn-secondary btn-sm">‹ 上一页</button>
+          <span class="meta" style="display:inline-flex;align-items:center;gap:4px;">
+            第 <input type="number" id="pdf-page-input" min="1" value="1" aria-label="当前页码" class="pdf-page-input mono"> / <span id="pdf-page-total" class="mono">-</span> 页
+          </span>
+          <button type="button" id="pdf-next-btn" class="btn btn-secondary btn-sm">下一页 ›</button>
+        </div>
+        <div class="row-actions" style="gap:8px;">
+          <span id="pdf-loading-status" class="meta" hidden>加载中…</span>
+          <a class="meta" href="/sources/{{ mat.material_id }}/file" target="_blank">原版 PDF ↗</a>
+        </div>
+      </div>
+      <div class="pdf-stage">
+        <img id="pdf-page-img" class="pdf-page-img" alt="原版 PDF 单页预览">
+      </div>
+    </div>
     <script>
-      function jumpPdf(page, section, quote) {
-        const frame = document.getElementById('pdf-viewer');
+      (function () {
+        const viewer = document.getElementById('pdf-page-viewer');
+        const img = document.getElementById('pdf-page-img');
         const hint = document.getElementById('pdf-lazy-hint');
         const loadBtn = document.getElementById('btn-load-pdf');
         const banner = document.getElementById('pdf-evidence-banner');
-        if (!frame) return;
-        const base = frame.getAttribute('data-pdf-base') || '/sources/{{ mat.material_id }}/file';
-        const targetPage = Math.max(1, parseInt(page || '1', 10) || 1);
-        if (hint) hint.hidden = true;
-        if (loadBtn) loadBtn.hidden = true;
-        const fresh = document.createElement('iframe');
-        fresh.id = 'pdf-viewer';
-        fresh.className = frame.className || 'pdf-frame';
-        fresh.title = frame.title || '原版 PDF 阅读器';
-        fresh.setAttribute('data-pdf-base', base);
-        fresh.src = base + '#page=' + targetPage + '&pagemode=none&navpanes=0&view=FitH';
-        frame.replaceWith(fresh);
-        if (banner && quote) {
-          document.getElementById('pdf-evidence-page').textContent = '第 ' + targetPage + ' 页';
-          const secEl = document.getElementById('pdf-evidence-section');
-          secEl.textContent = section || '';
-          secEl.hidden = !section;
-          document.getElementById('pdf-evidence-quote').textContent = '「' + quote + '」';
-          banner.hidden = false;
+        const pageInput = document.getElementById('pdf-page-input');
+        const totalEl = document.getElementById('pdf-page-total');
+        const prevBtn = document.getElementById('pdf-prev-btn');
+        const nextBtn = document.getElementById('pdf-next-btn');
+        const statusEl = document.getElementById('pdf-loading-status');
+        if (!viewer || !img) return;
+
+        const base = viewer.getAttribute('data-pdf-page-base') || '/sources/{{ mat.material_id }}/page';
+        let currentPage = 1;
+        let totalPages = 0;
+        let reqSeq = 0;
+        let currentBlobUrl = '';
+
+        function updateNavButtons() {
+          if (pageInput) pageInput.value = String(currentPage);
+          if (prevBtn) prevBtn.disabled = currentPage <= 1;
+          if (nextBtn) nextBtn.disabled = totalPages > 0 && currentPage >= totalPages;
         }
-      }
-      function jumpPdfEvidence(btn) {
-        document.querySelectorAll('.page-jump-chip.active').forEach((el) => el.classList.remove('active'));
-        if (btn) btn.classList.add('active');
-        const page = parseInt(btn.getAttribute('data-page') || '1', 10);
-        const section = btn.getAttribute('data-section') || '';
-        const quote = btn.getAttribute('data-quote') || '';
-        jumpPdf(page, section, quote);
-      }
-      (function () {
-        const loadBtn = document.getElementById('btn-load-pdf');
-        if (loadBtn) loadBtn.addEventListener('click', () => jumpPdf(1));
+
+        async function loadPdfPage(targetPage) {
+          const safePage = Math.max(1, parseInt(targetPage || '1', 10) || 1);
+          const seq = ++reqSeq;
+          if (hint) hint.hidden = true;
+          if (loadBtn) loadBtn.hidden = true;
+          viewer.hidden = false;
+          if (statusEl) {
+            statusEl.textContent = '加载中…';
+            statusEl.hidden = false;
+          }
+          try {
+            const resp = await fetch(base + '/' + safePage + '.png', { credentials: 'same-origin' });
+            if (seq !== reqSeq) return;
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const hdrTotal = parseInt(resp.headers.get('X-PDF-Page-Count') || '0', 10);
+            if (hdrTotal > 0) {
+              totalPages = hdrTotal;
+              if (totalEl) totalEl.textContent = String(totalPages);
+              if (pageInput) pageInput.max = String(totalPages);
+            }
+            const blob = await resp.blob();
+            if (seq !== reqSeq) return;
+            if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+            currentBlobUrl = URL.createObjectURL(blob);
+            img.src = currentBlobUrl;
+            img.alt = '第 ' + safePage + ' 页预览';
+            currentPage = safePage;
+            updateNavButtons();
+            if (statusEl) statusEl.hidden = true;
+          } catch (err) {
+            if (seq !== reqSeq) return;
+            if (statusEl) {
+              statusEl.textContent = '加载失败';
+              statusEl.hidden = false;
+            }
+          }
+        }
+
+        window.jumpPdf = function (page, section, quote) {
+          const targetPage = Math.max(1, parseInt(page || '1', 10) || 1);
+          loadPdfPage(targetPage);
+          if (banner && quote) {
+            document.getElementById('pdf-evidence-page').textContent = '第 ' + targetPage + ' 页';
+            const secEl = document.getElementById('pdf-evidence-section');
+            secEl.textContent = section || '';
+            secEl.hidden = !section;
+            document.getElementById('pdf-evidence-quote').textContent = '「' + quote + '」';
+            banner.hidden = false;
+          }
+        };
+
+        window.jumpPdfEvidence = function (btn) {
+          document.querySelectorAll('.page-jump-chip.active').forEach((el) => el.classList.remove('active'));
+          if (btn) btn.classList.add('active');
+          const page = parseInt(btn.getAttribute('data-page') || '1', 10);
+          const section = btn.getAttribute('data-section') || '';
+          const quote = btn.getAttribute('data-quote') || '';
+          window.jumpPdf(page, section, quote);
+        };
+
+        if (loadBtn) loadBtn.addEventListener('click', () => window.jumpPdf(1));
+        if (prevBtn) prevBtn.addEventListener('click', () => { if (currentPage > 1) loadPdfPage(currentPage - 1); });
+        if (nextBtn) nextBtn.addEventListener('click', () => { if (!totalPages || currentPage < totalPages) loadPdfPage(currentPage + 1); });
+        if (pageInput) {
+          pageInput.addEventListener('change', () => {
+            let p = parseInt(pageInput.value || '1', 10) || 1;
+            if (totalPages > 0) p = Math.min(totalPages, Math.max(1, p));
+            loadPdfPage(p);
+          });
+        }
         const closeEv = document.getElementById('btn-close-evidence');
         if (closeEv) {
           closeEv.addEventListener('click', () => {
-            const banner = document.getElementById('pdf-evidence-banner');
             if (banner) banner.hidden = true;
           });
         }
@@ -590,11 +664,12 @@
         }
         const btn = document.getElementById('btn-toggle-wide-pdf');
         const grid = document.querySelector('.split-view');
-        if (!btn || !grid) return;
-        btn.addEventListener('click', () => {
-          const wide = grid.classList.toggle('split-view-wide-pdf');
-          btn.textContent = wide ? '⇔ 恢复分栏' : '⇔ 宽屏阅读';
-        });
+        if (btn && grid) {
+          btn.addEventListener('click', () => {
+            const wide = grid.classList.toggle('split-view-wide-pdf');
+            btn.textContent = wide ? '⇔ 恢复分栏' : '⇔ 宽屏阅读';
+          });
+        }
       })();
     </script>
     {% else %}

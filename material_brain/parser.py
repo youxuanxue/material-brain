@@ -102,6 +102,26 @@ def neutralize_pdf_outline_pagemode(raw: bytes) -> bytes:
     return out
 
 
+def render_pdf_single_page_png(raw: bytes, page: int, *, scale: float = 2.0) -> tuple[bytes, int]:
+    """Render a single 1-indexed PDF page to PNG bytes and return (png_bytes, total_pages)."""
+    if not raw:
+        raise ValueError("PDF 内容为空")
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(raw)
+    try:
+        total_pages = len(doc)
+        if page < 1 or page > total_pages:
+            raise LookupError(f"页码超出范围: {page}（共 {total_pages} 页）")
+        bmp = doc[page - 1].render(scale=scale)
+        pil_img = bmp.to_pil()
+        buf = io.BytesIO()
+        pil_img.save(buf, format="PNG", compress_level=6)
+        return buf.getvalue(), total_pages
+    finally:
+        doc.close()
+
+
 def render_pdf_page_images(
     raw: bytes, *, max_pages: int = 20, scale: float = 1.2
 ) -> dict[str, bytes]:

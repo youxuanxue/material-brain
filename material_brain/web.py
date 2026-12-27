@@ -9,6 +9,8 @@ import json
 import os
 import re
 import secrets
+import threading
+from collections import OrderedDict
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlencode
@@ -21,6 +23,10 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from . import agent, db, export, parser, schemas
 
 DUMMY_HASH = generate_password_hash(secrets.token_hex(24))
+
+_PDF_PAGE_CACHE: OrderedDict[tuple[str, int], tuple[bytes, int]] = OrderedDict()
+_PDF_PAGE_LOCK = threading.Lock()
+_PDF_PAGE_CACHE_MAX = 64
 
 SECTIONS = (
     ("sources", "素材库", "sources"),
@@ -601,6 +607,72 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         resp.set_etag(etag_token)
         return resp.make_conditional(request, accept_ranges=True, complete_length=len(data))
+
+    @app.get("/sources/<material_id>/page/<int:page>.png")
+    def source_pdf_page(material_id: str, page: int):
+        if page < 1:
+            abort(404, "页码必须为正整数")
+        c = conn()
+        meta = db.get_material_file_meta(c, material_id)
+        if not meta.get("has_file"):
+            abort(404, "该素材未附带原始 PDF 文件")
+
+        sha = str(meta.get("file_sha256") or "").strip()
+        if sha:
+            etag_token = f"{sha}-p{page}-s2"
+            if request.if_none_match.contains(etag_token):
+                resp = Response(
+                    status=304,
+                    headers={"Cache-Control": "private, max-age=3600"},
+                )
+                resp.set_etag(etag_token)
+                return resp
+            with _PDF_PAGE_LOCK:
+                cached = _PDF_PAGE_CACHE.get((sha, page))
+                if cached is not None:
+                    _PDF_PAGE_CACHE.move_to_end((sha, page))
+            if cached is not None:
+                png_bytes, page_count = cached
+                resp = Response(
+                    png_bytes,
+                    mimetype="image/png",
+                    headers={
+                        "Cache-Control": "private, max-age=3600",
+                        "X-PDF-Page-Count": str(page_count),
+                    },
+                )
+                resp.set_etag(etag_token)
+                return resp
+
+        mat = db.get_material(c, material_id, include_bytes=True)
+        raw = mat.get("file_bytes")
+        if not raw:
+            abort(404, "该素材未附带原始 PDF 文件")
+        data = bytes(raw)
+        is_pdf = str(mat.get("file_name", "")).lower().endswith(".pdf") or data[:5] == b"%PDF-"
+        if not is_pdf:
+            abort(404, "该素材非 PDF 文件")
+
+        png_bytes, page_count = parser.render_pdf_single_page_png(data, page, scale=2.0)
+        if not sha:
+            sha = parser.sha256_bytes(data)
+        etag_token = f"{sha}-p{page}-s2"
+        with _PDF_PAGE_LOCK:
+            _PDF_PAGE_CACHE[(sha, page)] = (png_bytes, page_count)
+            _PDF_PAGE_CACHE.move_to_end((sha, page))
+            while len(_PDF_PAGE_CACHE) > _PDF_PAGE_CACHE_MAX:
+                _PDF_PAGE_CACHE.popitem(last=False)
+
+        resp = Response(
+            png_bytes,
+            mimetype="image/png",
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "X-PDF-Page-Count": str(page_count),
+            },
+        )
+        resp.set_etag(etag_token)
+        return resp
 
     @app.post("/sources/<material_id>/revise")
     def source_revise(material_id: str):
