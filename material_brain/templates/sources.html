@@ -23,7 +23,7 @@
 <div class="panel">
   <div class="row-actions" style="justify-content:space-between;">
     <div>
-      <h1 style="margin:0;">素材库（<span class="mono">{{ materials|length }}</span> 份）</h1>
+      <h1 style="margin:0;">素材库（<span class="mono">{{ pagination.total }}</span> 份）</h1>
       <p class="meta" style="margin:2px 0 0;">集中管理论文、专利、实验记录、书籍与网页资料，自动提取关键实验数据与研究结论。</p>
     </div>
     <button
@@ -36,6 +36,7 @@
   </div>
 
   <form method="get" action="/sources" class="row-actions" style="margin-top:12px;">
+    <input type="hidden" name="per_page" value="{{ pagination.per_page }}">
     <select name="domain" style="width:auto;" aria-label="按领域筛选">
       <option value="">全部领域</option>
       {% for d in domains %}
@@ -133,8 +134,8 @@
     <div class="meta">
       核对准确率 {{ "%.0f"|format((m.audit_report.precision_rate or 0) * 100) }}% ·
       内容覆盖率 {{ "%.0f"|format((m.audit_report.recall_rate or 0) * 100) }}%
-      {% if m.three_layer_draft %}
-        · {{ m.three_layer_draft.measurements|length }} 条实测 / {{ m.three_layer_draft.findings|length }} 条结论
+      {% if m.has_draft %}
+        · {{ m.measurement_count }} 条实测 / {{ m.finding_count }} 条结论
       {% endif %}
       {% if m.has_file %} · 含原件{% endif %}
     </div>
@@ -161,4 +162,9 @@
   <div class="panel meta">暂无符合条件的素材。</div>
   {% endfor %}
 </div>
+{% if pagination.total > 0 %}
+<div class="panel" style="margin-top:14px;">
+  {% include "_pagination.html" %}
+</div>
+{% endif %}
 {% endblock %}
