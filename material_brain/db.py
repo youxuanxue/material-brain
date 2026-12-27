@@ -1247,30 +1247,6 @@ def _material_filter_clauses(
     return clauses, params
 
 
-def list_materials(
-    conn, *, domain_code: str = "", material_type: str = "", status: str = "", query: str = ""
-) -> list[dict]:
-    clauses, params = _material_filter_clauses(
-        domain_code=domain_code,
-        material_type=material_type,
-        status=status,
-        query=query,
-    )
-    sql = f"""
-        SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
-               m.origin_kind, m.origin_task_id, m.title, m.file_name, m.source_uri,
-               (m.file_bytes IS NOT NULL) AS has_file,
-               m.status, m.pre_delete_status, m.deleted_by, m.deleted_at,
-               m.revision, m.audit_report, m.three_layer_draft,
-               m.confirmed_by, m.confirmed_at, m.created_by, m.created_at, m.updated_at
-          FROM materials m
-          JOIN domains d ON d.domain_code = m.domain_code
-         WHERE {" AND ".join(clauses)}
-         ORDER BY m.updated_at DESC, m.created_at DESC
-    """
-    return conn.execute(sql, params).fetchall()
-
-
 def list_materials_page(
     conn,
     *,
