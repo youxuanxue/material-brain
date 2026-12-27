@@ -506,15 +506,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         for u in draft.get("study_units", []):
             for s in u.get("samples", []):
                 sample_names[s["sample_id"]] = s["name"]
-        locator_pages: dict[str, int] = {}
         locator_map: dict[str, dict[str, object]] = {}
         for loc in draft.get("locators", []):
             if isinstance(loc, dict) and loc.get("locator_id") and loc.get("page"):
                 lid = str(loc["locator_id"])
-                page_num = int(loc["page"])
-                locator_pages[lid] = page_num
                 locator_map[lid] = {
-                    "page": page_num,
+                    "page": int(loc["page"]),
                     "section": str(loc.get("section") or "").strip(),
                     "quote": str(loc.get("quote") or "").strip(),
                 }
@@ -554,7 +551,6 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             run=run,
             is_pdf=is_pdf,
             sample_names=sample_names,
-            locator_pages=locator_pages,
             locator_map=locator_map,
             measurement_metrics=measurement_metrics,
             measurement_samples=measurement_samples,
