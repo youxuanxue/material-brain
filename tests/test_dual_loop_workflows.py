@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from material_brain import agent, db, seed, web, worker
+from material_brain import agent, db, parser, seed, web, worker
 from tests.test_schemas_and_sandbox import sample_three_layer
 
 
@@ -2438,7 +2438,7 @@ def test_static_cache_and_source_file_etag_range(temp_pg):
     assert f_res.headers.get("Cache-Control") == "private, max-age=3600"
     assert f_res.headers.get("Accept-Ranges") == "bytes"
     f_etag = f_res.headers.get("ETag")
-    assert f_etag and "abcdef0123456789abcdef0123456789-view" in f_etag
+    assert f_etag and "abcdef0123456789abcdef0123456789-view2" in f_etag
 
     f_raw = client.get(f"/sources/{mid}/file?raw=1")
     assert f_raw.status_code == 200
@@ -2527,7 +2527,161 @@ def test_p2_library_cache_invalidation_indexes_and_lazy_pdf(temp_pg, monkeypatch
         "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
     )
     detail_html = client.get(f"/sources/{mid}").get_data(as_text=True)
-    assert 'id="pdf-lazy-placeholder"' in detail_html
+    assert 'id="pdf-lazy-hint"' in detail_html
     assert 'id="btn-load-pdf"' in detail_html
-    assert f'data-pdf-base="/sources/{mid}/file"' in detail_html
+    assert 'id="pdf-evidence-banner"' in detail_html
+    assert 'id="pdf-page-viewer"' in detail_html
+    assert f'data-pdf-page-base="/sources/{mid}/page"' in detail_html
     assert f'src="/sources/{mid}/file#' not in detail_html
+
+
+def test_confirmed_source_detail_tabbed_reading_and_on_demand_edit(temp_pg):
+    with db.connect() as conn:
+        draft = sample_three_layer("已入库阅读视图重构测试")
+        pdf_mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="已入库PDF阅读视图",
+            source_uri="",
+            file_name="tab_ux.pdf",
+            file_sha256="tab-ux-pdf-sha",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="Page 1",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=draft,
+            audit_report={
+                "schema_valid": True,
+                "precision_rate": 1.0,
+                "recall_rate": 1.0,
+                "summary": "核对通过",
+                "flagged_items": [],
+                "missed_candidates": [],
+            },
+        )
+        txt_mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="note",
+            origin_kind="upload",
+            title="已入库纯文本阅读视图",
+            source_uri="",
+            file_name="tab_ux.md",
+            file_sha256="tab-ux-txt-sha",
+            file_bytes=None,
+            parsed_markdown="Page 1 text",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=draft,
+        )
+        conn.commit()
+        pdf_id = pdf_mat["material_id"]
+        txt_id = txt_mat["material_id"]
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    # Default reading view: L1/L2-A/L2-B horizontal tabs (no standalone locators tab), single-line audit caret, inline evidence jump, no edit form
+    read_html = client.get(f"/sources/{pdf_id}").get_data(as_text=True)
+    assert 'id="detail-tab-l1"' in read_html
+    assert 'id="detail-tab-measurements"' in read_html
+    assert 'id="detail-tab-findings"' in read_html
+    assert 'id="detail-tab-locators"' not in read_html
+    assert 'class="audit-fold-caret"' in read_html
+    assert "核对详情" not in read_html
+    assert '<details class="panel audit-fold" >' in read_html or (
+        '<details class="panel audit-fold">' in read_html
+    )
+    first_page = draft["locators"][0]["page"]
+    assert 'class="page-jump-chip mono"' in read_html
+    assert "data-quote=" in read_html
+    assert f"跳至第 {first_page} 页" in read_html
+    assert 'name="meas_0_value_text"' not in read_html
+    assert f"/sources/{pdf_id}?mode=edit" in read_html
+
+    # On-demand edit mode (?mode=edit) renders confirmed edit form
+    edit_html = client.get(f"/sources/{pdf_id}?mode=edit").get_data(as_text=True)
+    assert 'id="src-confirmed-hitl-direct"' in edit_html
+    assert 'name="meas_0_value_text"' in edit_html
+
+    # Non-PDF source shows page badges without "跳至第"
+    txt_html = client.get(f"/sources/{txt_id}").get_data(as_text=True)
+    assert "跳至第" not in txt_html
+    assert f"第 {first_page} 页" in txt_html
+
+
+def test_neutralize_pdf_open_action_and_page_labels():
+    sample_pdf = (
+        b"%PDF-1.4\n1 0 obj\n"
+        b"<< /Type /Catalog /PageMode/UseOutlines /OpenAction[3 0 R /FitH 800] /PageLabels 4 0 R >>\n"
+        b"endobj\n%%EOF\n"
+    )
+    out = parser.neutralize_pdf_outline_pagemode(sample_pdf)
+    assert len(out) == len(sample_pdf)
+    assert b"/UseOutlines" not in out
+    assert b"/PageMode /UseNone" in out
+    assert b"/OpenAction" not in out
+    assert b"/OpenActOff" in out
+    assert b"/PageLabels" not in out
+    assert b"/PageLblOff" in out
+
+
+def test_source_pdf_single_page_png_cache_and_bounds(temp_pg):
+    import io as _io
+
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument.new()
+    doc.new_page(200, 300)
+    doc.new_page(200, 300)
+    buf = _io.BytesIO()
+    doc.save(buf)
+    pdf_bytes = buf.getvalue()
+    sha = parser.sha256_bytes(pdf_bytes)
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="单页PNG渲染测试",
+            source_uri="",
+            file_name="two_pages.pdf",
+            file_sha256=sha,
+            file_bytes=pdf_bytes,
+            parsed_markdown="Page 1\nPage 2",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("单页PNG渲染测试"),
+        )
+        conn.commit()
+        mid = mat["material_id"]
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    res1 = client.get(f"/sources/{mid}/page/2.png")
+    assert res1.status_code == 200
+    assert res1.mimetype == "image/png"
+    assert res1.data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert res1.headers.get("X-PDF-Page-Count") == "2"
+    assert res1.headers.get("Cache-Control") == "private, max-age=3600"
+    etag = res1.headers.get("ETag")
+    assert etag and f"{sha}-p2-s2" in etag
+
+    res_304 = client.get(f"/sources/{mid}/page/2.png", headers={"If-None-Match": etag})
+    assert res_304.status_code == 304
+
+    res_oob = client.get(f"/sources/{mid}/page/3.png")
+    assert res_oob.status_code == 404

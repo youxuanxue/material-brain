@@ -116,6 +116,20 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             page.wait_for_selector("text=已确认入库", timeout=10000)
             assert "素材修改已保存并确认入库" in page.content()
 
+            # Confirmed reading view: L1/L2-A/L2-B horizontal tabs + client-side measurement filter
+            assert page.locator("#detail-tab-l1").is_visible()
+            assert page.locator("#detail-tab-measurements").is_hidden()
+            assert page.locator("#detail-tab-findings").is_hidden()
+            assert page.locator("#detail-tab-locators").count() == 0
+            assert page.locator('textarea[name="meas_0_value_text"]').count() == 0
+            page.locator('button[data-detail-tab="detail-tab-measurements"]').click()
+            assert page.locator("#detail-tab-measurements").is_visible()
+            page.fill("#meas-filter-q", "4.6")
+            assert "显示 1 /" in page.locator("#meas-filter-count").inner_text()
+            page.click("#meas-filter-reset")
+            page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            assert page.locator("#detail-tab-findings").is_visible()
+
             # 3. Library dual-view projection & no record_type select
             page.goto(f"{live_server}/library?view=measurements", wait_until="networkidle")
             assert page.locator('select[name="record_type"]').count() == 0

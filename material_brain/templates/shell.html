@@ -36,5 +36,17 @@
   <main class="container">
     {% block content %}{% endblock %}
   </main>
+  <script>
+    document.addEventListener("change", function (e) {
+      const sel = e.target;
+      if (!sel || sel.tagName !== "SELECT") return;
+      const form = sel.form;
+      if (!form) return;
+      if ((form.getAttribute("method") || "get").toLowerCase() === "get") {
+        if (typeof form.requestSubmit === "function") form.requestSubmit();
+        else form.submit();
+      }
+    });
+  </script>
 </body>
 </html>
