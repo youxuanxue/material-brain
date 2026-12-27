@@ -273,7 +273,7 @@
 </div>
 {% endif %}
 
-{% macro render_page_chips(locator_ids) %}
+{% macro render_page_chips(locator_ids, locator_map, is_pdf) %}
   {% set ns = namespace(items=[]) %}
   {% set seen = namespace(pages=[]) %}
   {% for lid in locator_ids or [] %}
@@ -460,7 +460,7 @@
                 </td>
                 <td>{{ s_label }}</td>
                 <td>{{ m.conditions }}</td>
-                <td>{{ render_page_chips(m.locator_ids) }}</td>
+                <td>{{ render_page_chips(m.locator_ids, locator_map, is_pdf) }}</td>
               </tr>
               {% else %}
               <tr><td colspan="5" class="meta">暂无定量实测数据。</td></tr>
@@ -481,7 +481,7 @@
                 <td>{{ f.statement }}{% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}</td>
                 <td><span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>{% if f.assessment_rationale %}<br><span class="meta">{{ f.assessment_rationale }}</span>{% endif %}</td>
                 <td>
-                  {{ render_page_chips(f.locator_ids) }}
+                  {{ render_page_chips(f.locator_ids, locator_map, is_pdf) }}
                   <span class="meta" style="font-size:12px;">关联 {{ f.measurement_ids|length }} 条实测</span>
                 </td>
               </tr>

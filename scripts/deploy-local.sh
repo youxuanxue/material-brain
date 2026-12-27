@@ -14,7 +14,7 @@ PORT="8768"
 DATA_DIR="${MB_DATA_DIR:-$HOME/.local/share/material-brain-8768}"
 SOCKET_DIR="${DATA_DIR}/socket"
 DSN="${MATERIALSPACE_DSN:-host=${SOCKET_DIR} dbname=postgres user=materialspace}"
-PUBLIC_URL="${MB_PUBLIC_URL:-https://mb.moneytipshub.com}"
+PUBLIC_URL="${MB_PUBLIC_URL:-https://mb.yqyq.org}"
 
 WEB_LABEL="local.materialbrain.8768.web"
 PG_LABEL="local.materialbrain.8768.postgres"
