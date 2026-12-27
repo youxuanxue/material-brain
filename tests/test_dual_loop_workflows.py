@@ -2586,12 +2586,14 @@ def test_confirmed_source_detail_tabbed_reading_and_on_demand_edit(temp_pg):
         "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
     )
 
-    # Default reading view: L1 panel + L2 dual tabs (no standalone locators tab), collapsed audit bar, inline evidence jump, no edit form
+    # Default reading view: L1/L2-A/L2-B horizontal tabs (no standalone locators tab), single-line audit caret, inline evidence jump, no edit form
     read_html = client.get(f"/sources/{pdf_id}").get_data(as_text=True)
-    assert "L1 · 研究背景与样品体系" in read_html
-    assert 'id="detail-tab-findings"' in read_html
+    assert 'id="detail-tab-l1"' in read_html
     assert 'id="detail-tab-measurements"' in read_html
+    assert 'id="detail-tab-findings"' in read_html
     assert 'id="detail-tab-locators"' not in read_html
+    assert 'class="audit-fold-caret"' in read_html
+    assert "核对详情" not in read_html
     assert '<details class="panel audit-fold" >' in read_html or (
         '<details class="panel audit-fold">' in read_html
     )

@@ -311,6 +311,7 @@
     {% if mat.audit_report %}
     <details class="panel audit-fold" {% if mat.status == 'waiting_human' and audit_has_issues %}open{% endif %}>
       <summary class="audit-fold-summary">
+        <span class="audit-fold-caret" aria-hidden="true">▸</span>
         <div class="row-actions">
           <strong>内容自动核对</strong>
           <span class="badge {% if mat.audit_report.schema_valid %}badge-confirmed{% else %}badge-failed{% endif %}">
@@ -328,7 +329,6 @@
           <span class="badge badge-waiting_human">遗漏 {{ mat.audit_report.missed_candidates|length }}</span>
           {% endif %}
         </div>
-        <span class="meta audit-fold-hint">核对详情</span>
       </summary>
       <div class="audit-fold-body">
         <p style="margin-top:10px;">{{ mat.audit_report.summary }}</p>
@@ -373,82 +373,59 @@
     {% set find_list = mat.three_layer_draft.findings or [] %}
     {% set unit_list = mat.three_layer_draft.study_units or [] %}
 
-    <div class="panel l1-panel">
-      <div class="row-actions" style="justify-content:space-between;margin-bottom:8px;">
-        <h2 style="margin:0;">L1 · 研究背景与样品体系</h2>
-        <div class="detail-stats" style="margin:0;">
-          <span class="badge">研究单元 <strong class="mono">{{ unit_list|length }}</strong></span>
-          <span class="badge">样品 <strong class="mono">{{ sample_names|length }}</strong></span>
-          <span class="badge">结论 <strong class="mono">{{ find_list|length }}</strong></span>
-          <span class="badge">实测 <strong class="mono">{{ meas_list|length }}</strong></span>
-        </div>
-      </div>
-
-      {% if mat.three_layer_draft.abstract_zh %}
-      <div class="detail-abstract">{{ mat.three_layer_draft.abstract_zh }}</div>
-      {% endif %}
-
-      {% for unit in unit_list %}
-      <div class="l1-unit-card">
-        <h3 style="margin-top:0;">研究问题 {{ unit.ordinal }}：{{ unit.question }}</h3>
-        <p style="margin:6px 0;"><strong>实验设计：</strong>{{ unit.design }}</p>
-        <p style="margin:6px 0;"><strong>结论归纳：</strong>{{ unit.summary }}</p>
-        {% if unit.limit_text %}<p class="meta" style="margin:4px 0 0;"><strong>适用边界：</strong>{{ unit.limit_text }}</p>{% endif %}
-        {% if unit.samples %}
-        <div class="table-wrap" style="margin-top:8px;">
-          <table>
-            <thead><tr><th>样品名称</th><th>角色</th><th>配方 / 工艺</th></tr></thead>
-            <tbody>
-              {% for s in unit.samples %}
-              <tr>
-                <td>
-                  <strong>{{ s.name }}</strong>
-                  {% if s.process_route %}<br><span class="badge">{{ s.process_route }}</span>{% endif %}
-                  {% if s.material_family %}<span class="badge">{{ s.material_family }}</span>{% endif %}
-                </td>
-                <td>{{ s.role }}</td>
-                <td>{{ s.composition }}</td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-        {% endif %}
-      </div>
-      {% endfor %}
-    </div>
-
     <div class="panel">
-      <div class="detail-tabs" role="tablist" aria-label="L2 科学结论与定量实测切换">
-        <button type="button" class="detail-tab-btn active" role="tab" aria-selected="true" aria-controls="detail-tab-findings" data-detail-tab="detail-tab-findings" data-hash="tab-findings">
-          L2-B · 科学结论 <span class="detail-tab-count mono">{{ find_list|length }}</span>
+      <div class="detail-tabs" role="tablist" aria-label="正交三层结构视图切换">
+        <button type="button" class="detail-tab-btn active" role="tab" aria-selected="true" aria-controls="detail-tab-l1" data-detail-tab="detail-tab-l1" data-hash="tab-l1">
+          L1 · 研究背景与样品体系 <span class="detail-tab-count mono">{{ unit_list|length }}</span>
         </button>
         <button type="button" class="detail-tab-btn" role="tab" aria-selected="false" aria-controls="detail-tab-measurements" data-detail-tab="detail-tab-measurements" data-hash="tab-measurements">
           L2-A · 定量实测 <span class="detail-tab-count mono">{{ meas_list|length }}</span>
         </button>
+        <button type="button" class="detail-tab-btn" role="tab" aria-selected="false" aria-controls="detail-tab-findings" data-detail-tab="detail-tab-findings" data-hash="tab-findings">
+          L2-B · 科学结论 <span class="detail-tab-count mono">{{ find_list|length }}</span>
+        </button>
       </div>
 
-      <section id="detail-tab-findings" class="detail-tab-panel" role="tabpanel">
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>论证关系</th><th>结论陈述与条件</th><th>证据评价</th><th>原文依据 (L3)</th></tr></thead>
-            <tbody>
-              {% for f in find_list %}
-              <tr>
-                <td><span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span></td>
-                <td>{{ f.statement }}{% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}</td>
-                <td><span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>{% if f.assessment_rationale %}<br><span class="meta">{{ f.assessment_rationale }}</span>{% endif %}</td>
-                <td>
-                  {{ render_page_chips(f.locator_ids) }}
-                  <span class="meta" style="font-size:12px;">关联 {{ f.measurement_ids|length }} 条实测</span>
-                </td>
-              </tr>
-              {% else %}
-              <tr><td colspan="4" class="meta">暂无研究结论。</td></tr>
-              {% endfor %}
-            </tbody>
-          </table>
+      <section id="detail-tab-l1" class="detail-tab-panel" role="tabpanel">
+        {% if mat.three_layer_draft.abstract_zh %}
+        <div class="detail-abstract">{{ mat.three_layer_draft.abstract_zh }}</div>
+        {% endif %}
+
+        <div class="detail-stats" style="margin-bottom:10px;">
+          <span class="badge">研究单元 <strong class="mono">{{ unit_list|length }}</strong></span>
+          <span class="badge">样品体系 <strong class="mono">{{ sample_names|length }}</strong></span>
+          <span class="badge">定量实测 <strong class="mono">{{ meas_list|length }}</strong></span>
+          <span class="badge">科学结论 <strong class="mono">{{ find_list|length }}</strong></span>
         </div>
+
+        {% for unit in unit_list %}
+        <div class="l1-unit-card">
+          <h3 style="margin-top:0;">研究问题 {{ unit.ordinal }}：{{ unit.question }}</h3>
+          <p style="margin:6px 0;"><strong>实验设计：</strong>{{ unit.design }}</p>
+          <p style="margin:6px 0;"><strong>结论归纳：</strong>{{ unit.summary }}</p>
+          {% if unit.limit_text %}<p class="meta" style="margin:4px 0 0;"><strong>适用边界：</strong>{{ unit.limit_text }}</p>{% endif %}
+          {% if unit.samples %}
+          <div class="table-wrap" style="margin-top:8px;">
+            <table>
+              <thead><tr><th>样品名称</th><th>角色</th><th>配方 / 工艺</th></tr></thead>
+              <tbody>
+                {% for s in unit.samples %}
+                <tr>
+                  <td>
+                    <strong>{{ s.name }}</strong>
+                    {% if s.process_route %}<br><span class="badge">{{ s.process_route }}</span>{% endif %}
+                    {% if s.material_family %}<span class="badge">{{ s.material_family }}</span>{% endif %}
+                  </td>
+                  <td>{{ s.role }}</td>
+                  <td>{{ s.composition }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endif %}
+        </div>
+        {% endfor %}
       </section>
 
       <section id="detail-tab-measurements" class="detail-tab-panel" role="tabpanel" hidden>
@@ -487,6 +464,29 @@
               </tr>
               {% else %}
               <tr><td colspan="5" class="meta">暂无定量实测数据。</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="detail-tab-findings" class="detail-tab-panel" role="tabpanel" hidden>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>论证关系</th><th>结论陈述与条件</th><th>证据评价</th><th>原文依据 (L3)</th></tr></thead>
+            <tbody>
+              {% for f in find_list %}
+              <tr>
+                <td><span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span></td>
+                <td>{{ f.statement }}{% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}</td>
+                <td><span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>{% if f.assessment_rationale %}<br><span class="meta">{{ f.assessment_rationale }}</span>{% endif %}</td>
+                <td>
+                  {{ render_page_chips(f.locator_ids) }}
+                  <span class="meta" style="font-size:12px;">关联 {{ f.measurement_ids|length }} 条实测</span>
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="4" class="meta">暂无研究结论。</td></tr>
               {% endfor %}
             </tbody>
           </table>
@@ -539,12 +539,18 @@
         const banner = document.getElementById('pdf-evidence-banner');
         if (!frame) return;
         const base = frame.getAttribute('data-pdf-base') || '/sources/{{ mat.material_id }}/file';
+        const targetPage = Math.max(1, parseInt(page || '1', 10) || 1);
         if (hint) hint.hidden = true;
         if (loadBtn) loadBtn.hidden = true;
-        frame.hidden = false;
-        frame.src = base + '#page=' + (page || 1) + '&pagemode=none&navpanes=0&view=FitH';
+        const fresh = document.createElement('iframe');
+        fresh.id = 'pdf-viewer';
+        fresh.className = frame.className || 'pdf-frame';
+        fresh.title = frame.title || '原版 PDF 阅读器';
+        fresh.setAttribute('data-pdf-base', base);
+        fresh.src = base + '#page=' + targetPage + '&pagemode=none&navpanes=0&view=FitH';
+        frame.replaceWith(fresh);
         if (banner && quote) {
-          document.getElementById('pdf-evidence-page').textContent = '第 ' + (page || 1) + ' 页';
+          document.getElementById('pdf-evidence-page').textContent = '第 ' + targetPage + ' 页';
           const secEl = document.getElementById('pdf-evidence-section');
           secEl.textContent = section || '';
           secEl.hidden = !section;

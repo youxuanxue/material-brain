@@ -116,9 +116,10 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             page.wait_for_selector("text=已确认入库", timeout=10000)
             assert "素材修改已保存并确认入库" in page.content()
 
-            # Confirmed reading view: L1 + L2 dual tabs + client-side measurement filter + on-demand edit link
-            assert page.locator("#detail-tab-findings").is_visible()
+            # Confirmed reading view: L1/L2-A/L2-B horizontal tabs + client-side measurement filter
+            assert page.locator("#detail-tab-l1").is_visible()
             assert page.locator("#detail-tab-measurements").is_hidden()
+            assert page.locator("#detail-tab-findings").is_hidden()
             assert page.locator("#detail-tab-locators").count() == 0
             assert page.locator('textarea[name="meas_0_value_text"]').count() == 0
             page.locator('button[data-detail-tab="detail-tab-measurements"]').click()
