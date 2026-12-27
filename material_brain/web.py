@@ -495,11 +495,43 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         mat = db.get_material(c, material_id)
         run = db.latest_run(c, "material_extract", material_id)
         is_pdf = bool(mat.get("is_pdf"))
-        sample_names = {}
-        if mat.get("three_layer_draft"):
-            for u in mat["three_layer_draft"].get("study_units", []):
-                for s in u.get("samples", []):
-                    sample_names[s["sample_id"]] = s["name"]
+        draft = mat.get("three_layer_draft") or {}
+        sample_names: dict[str, str] = {}
+        for u in draft.get("study_units", []):
+            for s in u.get("samples", []):
+                sample_names[s["sample_id"]] = s["name"]
+        locator_pages: dict[str, int] = {}
+        for loc in draft.get("locators", []):
+            if isinstance(loc, dict) and loc.get("locator_id") and loc.get("page"):
+                locator_pages[str(loc["locator_id"])] = int(loc["page"])
+        measurement_metrics = list(
+            dict.fromkeys(
+                str(m.get("metric") or "").strip()
+                for m in draft.get("measurements", [])
+                if isinstance(m, dict) and str(m.get("metric") or "").strip()
+            )
+        )
+        measurement_samples = list(
+            dict.fromkeys(
+                sample_names.get(m.get("sample_id"), str(m.get("sample_id") or ""))
+                for m in draft.get("measurements", [])
+                if isinstance(m, dict) and m.get("sample_id")
+            )
+        )
+        audit = mat.get("audit_report") or {}
+        audit_has_issues = bool(
+            audit
+            and (
+                not audit.get("schema_valid", True)
+                or audit.get("flagged_items")
+                or audit.get("missed_candidates")
+            )
+        )
+        edit_mode_page = (
+            mat["status"] == "confirmed"
+            and bool(draft)
+            and request.args.get("mode", "").strip() == "edit"
+        )
         return render_page(
             "source_detail.html",
             area="sources",
@@ -508,6 +540,11 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             run=run,
             is_pdf=is_pdf,
             sample_names=sample_names,
+            locator_pages=locator_pages,
+            measurement_metrics=measurement_metrics,
+            measurement_samples=measurement_samples,
+            audit_has_issues=audit_has_issues,
+            edit_mode_page=edit_mode_page,
             msg=request.args.get("msg", "").strip(),
         )
 

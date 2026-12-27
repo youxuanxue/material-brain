@@ -207,6 +207,13 @@
       {% if is_pdf %}
       <a class="btn btn-secondary btn-sm" href="/sources/{{ mat.material_id }}/file" target="_blank">新窗口打开 PDF</a>
       {% endif %}
+      {% if mat.status == 'confirmed' and mat.three_layer_draft %}
+        {% if edit_mode_page %}
+        <a class="btn btn-secondary btn-sm" href="/sources/{{ mat.material_id }}">返回阅读视图</a>
+        {% else %}
+        <a class="btn btn-secondary btn-sm" href="/sources/{{ mat.material_id }}?mode=edit">修订素材</a>
+        {% endif %}
+      {% endif %}
       {% if mat.status == 'waiting_human' and mat.three_layer_draft %}
       <button type="submit" form="src-hitl-direct-form" class="btn btn-ok">确认入库（同步至科学库）</button>
       {% endif %}
@@ -266,39 +273,71 @@
 </div>
 {% endif %}
 
+{% macro render_page_chips(locator_ids) %}
+  {% set ns = namespace(pages=[]) %}
+  {% for lid in locator_ids or [] %}
+    {% set p = locator_pages.get(lid) %}
+    {% if p and p not in ns.pages %}{% set ns.pages = ns.pages + [p] %}{% endif %}
+  {% endfor %}
+  {% if ns.pages %}
+    <div class="page-jump-group">
+      {% for p in ns.pages|sort %}
+        {% if is_pdf %}
+        <button type="button" class="page-jump-chip mono" onclick="jumpPdf({{ p }})">跳至第 {{ p }} 页</button>
+        {% else %}
+        <span class="badge mono">第 {{ p }} 页</span>
+        {% endif %}
+      {% endfor %}
+    </div>
+  {% else %}
+    <span class="meta">-</span>
+  {% endif %}
+{% endmacro %}
+
 <div class="split-view {% if not is_pdf %}split-view-text{% endif %}">
   <div>
     {% if mat.audit_report %}
-    <div class="panel">
-      <h2>内容自动核对报告</h2>
-      <div class="row-actions" style="margin-bottom:8px;">
-        <span class="badge {% if mat.audit_report.schema_valid %}badge-confirmed{% else %}badge-failed{% endif %}">
-          内容结构完整性：{{ "通过" if mat.audit_report.schema_valid else "待修正" }}
-        </span>
-        <span class="badge mono">核对准确率 {{ "%.0f"|format((mat.audit_report.precision_rate or 0) * 100) }}%</span>
-        <span class="badge mono">内容覆盖率 {{ "%.0f"|format((mat.audit_report.recall_rate or 0) * 100) }}%</span>
-        {% if mat.audit_report.auto_refined_rounds %}
-        <span class="badge badge-confirmed">已完成 {{ mat.audit_report.auto_refined_rounds }} 轮自主修复</span>
+    <details class="panel audit-fold" {% if mat.status == 'waiting_human' and audit_has_issues %}open{% endif %}>
+      <summary class="audit-fold-summary">
+        <div class="row-actions">
+          <strong>内容自动核对</strong>
+          <span class="badge {% if mat.audit_report.schema_valid %}badge-confirmed{% else %}badge-failed{% endif %}">
+            {{ "结构通过" if mat.audit_report.schema_valid else "待修正" }}
+          </span>
+          <span class="badge mono">准确率 {{ "%.0f"|format((mat.audit_report.precision_rate or 0) * 100) }}%</span>
+          <span class="badge mono">覆盖率 {{ "%.0f"|format((mat.audit_report.recall_rate or 0) * 100) }}%</span>
+          {% if mat.audit_report.auto_refined_rounds %}
+          <span class="badge badge-confirmed">自主修复 {{ mat.audit_report.auto_refined_rounds }} 轮</span>
+          {% endif %}
+          {% if mat.audit_report.flagged_items %}
+          <span class="badge badge-waiting_human">存疑 {{ mat.audit_report.flagged_items|length }}</span>
+          {% endif %}
+          {% if mat.audit_report.missed_candidates %}
+          <span class="badge badge-waiting_human">遗漏 {{ mat.audit_report.missed_candidates|length }}</span>
+          {% endif %}
+        </div>
+        <span class="meta audit-fold-hint">核对详情</span>
+      </summary>
+      <div class="audit-fold-body">
+        <p style="margin-top:10px;">{{ mat.audit_report.summary }}</p>
+        {% if mat.audit_report.flagged_items %}
+        <h3>存疑待核对项（{{ mat.audit_report.flagged_items|length }}）</h3>
+        <ul>
+          {% for item in mat.audit_report.flagged_items %}
+          <li>第 {{ item.page }} 页：{{ item.issue }} — <span class="meta">建议：{{ item.suggested_fix }}</span></li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {% if mat.audit_report.missed_candidates %}
+        <h3>疑似遗漏项（{{ mat.audit_report.missed_candidates|length }}）</h3>
+        <ul>
+          {% for item in mat.audit_report.missed_candidates %}
+          <li>第 {{ item.page }} 页：{{ item.description }} <span class="meta">（「{{ item.quote }}」）</span></li>
+          {% endfor %}
+        </ul>
         {% endif %}
       </div>
-      <p>{{ mat.audit_report.summary }}</p>
-      {% if mat.audit_report.flagged_items %}
-      <h3>存疑待核对项（{{ mat.audit_report.flagged_items|length }}）</h3>
-      <ul>
-        {% for item in mat.audit_report.flagged_items %}
-        <li>第 {{ item.page }} 页：{{ item.issue }} — <span class="meta">建议：{{ item.suggested_fix }}</span></li>
-        {% endfor %}
-      </ul>
-      {% endif %}
-      {% if mat.audit_report.missed_candidates %}
-      <h3>疑似遗漏项（{{ mat.audit_report.missed_candidates|length }}）</h3>
-      <ul>
-        {% for item in mat.audit_report.missed_candidates %}
-        <li>第 {{ item.page }} 页：{{ item.description }} <span class="meta">（「{{ item.quote }}」）</span></li>
-        {% endfor %}
-      </ul>
-      {% endif %}
-    </div>
+    </details>
     {% endif %}
 
     {% if mat.status == 'waiting_human' and mat.three_layer_draft %}
@@ -309,96 +348,159 @@
       </div>
       {{ render_source_hitl_tabs('src-hitl') }}
     </div>
-    {% elif mat.three_layer_draft %}
+    {% elif mat.three_layer_draft and edit_mode_page %}
     <div class="panel">
-      <h2>核心内容与实验数据</h2>
-      <p class="meta">{{ mat.three_layer_draft.abstract_zh }}</p>
+      <div class="row-actions" style="justify-content:space-between;margin-bottom:10px;">
+        <h2 style="margin:0;">修订已入库素材</h2>
+        <a class="btn btn-secondary btn-sm" href="/sources/{{ mat.material_id }}">返回阅读视图</a>
+      </div>
+      {{ render_source_hitl_tabs('src-confirmed-hitl') }}
+    </div>
+    {% elif mat.three_layer_draft %}
+    {% set meas_list = mat.three_layer_draft.measurements or [] %}
+    {% set find_list = mat.three_layer_draft.findings or [] %}
+    {% set loc_list = mat.three_layer_draft.locators or [] %}
+    {% set unit_list = mat.three_layer_draft.study_units or [] %}
+    <div class="panel">
+      <div class="detail-tabs" role="tablist" aria-label="素材内容视图切换">
+        <button type="button" class="detail-tab-btn active" role="tab" aria-selected="true" aria-controls="detail-tab-overview" data-detail-tab="detail-tab-overview" data-hash="tab-overview">
+          概览与结论 <span class="detail-tab-count mono">{{ find_list|length }}</span>
+        </button>
+        <button type="button" class="detail-tab-btn" role="tab" aria-selected="false" aria-controls="detail-tab-measurements" data-detail-tab="detail-tab-measurements" data-hash="tab-measurements">
+          实验数据 <span class="detail-tab-count mono">{{ meas_list|length }}</span>
+        </button>
+        <button type="button" class="detail-tab-btn" role="tab" aria-selected="false" aria-controls="detail-tab-locators" data-detail-tab="detail-tab-locators" data-hash="tab-locators">
+          原文出处 <span class="detail-tab-count mono">{{ loc_list|length }}</span>
+        </button>
+      </div>
 
-      {% for unit in mat.three_layer_draft.study_units %}
-      <div class="panel" style="background:var(--surface-sub);">
-        <h3>研究问题 {{ unit.ordinal }}：{{ unit.question }}</h3>
-        <p><strong>实验设计：</strong>{{ unit.design }}</p>
-        <p><strong>结论归纳：</strong>{{ unit.summary }}</p>
-        {% if unit.limit_text %}<p class="meta"><strong>适用边界：</strong>{{ unit.limit_text }}</p>{% endif %}
-        {% if unit.samples %}
+      <section id="detail-tab-overview" class="detail-tab-panel" role="tabpanel">
+        {% if mat.three_layer_draft.abstract_zh %}
+        <div class="detail-abstract">{{ mat.three_layer_draft.abstract_zh }}</div>
+        {% endif %}
+
+        <div class="detail-stats">
+          <span class="badge">研究问题 <strong class="mono">{{ unit_list|length }}</strong></span>
+          <span class="badge">样品体系 <strong class="mono">{{ sample_names|length }}</strong></span>
+          <span class="badge">核心结论 <strong class="mono">{{ find_list|length }}</strong></span>
+          <span class="badge">定量实测 <strong class="mono">{{ meas_list|length }}</strong></span>
+          <span class="badge">原文出处 <strong class="mono">{{ loc_list|length }}</strong></span>
+        </div>
+
+        <h3 style="margin-top:14px;">核心研究结论（{{ find_list|length }} 条）</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>样品名称</th><th>角色</th><th>配方 / 工艺</th></tr></thead>
+            <thead><tr><th>论证关系</th><th>结论陈述与条件</th><th>证据评价</th><th>原文定位</th></tr></thead>
             <tbody>
-              {% for s in unit.samples %}
-              <tr><td><strong>{{ s.name }}</strong></td><td>{{ s.role }}</td><td>{{ s.composition }}</td></tr>
+              {% for f in find_list %}
+              <tr>
+                <td><span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span></td>
+                <td>{{ f.statement }}{% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}</td>
+                <td><span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>{% if f.assessment_rationale %}<br><span class="meta">{{ f.assessment_rationale }}</span>{% endif %}</td>
+                <td>
+                  {{ render_page_chips(f.locator_ids) }}
+                  <span class="meta" style="font-size:12px;">关联 {{ f.measurement_ids|length }} 条实测</span>
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="4" class="meta">暂无研究结论。</td></tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
-        {% endif %}
-      </div>
-      {% endfor %}
 
-      <h3>实验测试数据（{{ mat.three_layer_draft.measurements|length }} 条）</h3>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>指标</th><th>实测值与对照变化</th><th>样品</th><th>测试条件</th><th>出处</th></tr></thead>
-          <tbody>
-            {% for m in mat.three_layer_draft.measurements %}
-            <tr>
-              <td><strong>{{ m.metric }}</strong></td>
-              <td>
-                <span class="val-num">{{ m.value_text }} {{ m.unit }}</span>
-                {% if m.baseline_delta %}<br><span class="delta-tag">{{ m.baseline_delta }}</span>{% endif %}
-              </td>
-              <td>{{ sample_names.get(m.sample_id, m.sample_id) }}</td>
-              <td>{{ m.conditions }}</td>
-              <td class="meta">{{ m.locator_ids|length }} 处原文</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-
-      <h3 style="margin-top:14px;">研究结论与判断（{{ mat.three_layer_draft.findings|length }} 条）</h3>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>论证关系</th><th>结论陈述与条件</th><th>证据评价</th><th>依据</th></tr></thead>
-          <tbody>
-            {% for f in mat.three_layer_draft.findings %}
-            <tr>
-              <td><span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span></td>
-              <td>{{ f.statement }}{% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}</td>
-              <td><span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>{% if f.assessment_rationale %}<br><span class="meta">{{ f.assessment_rationale }}</span>{% endif %}</td>
-              <td class="meta">关联 {{ f.measurement_ids|length }} 条实测 · {{ f.locator_ids|length }} 处原文</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-
-      <h3 style="margin-top:14px;">原文出处摘录（{{ mat.three_layer_draft.locators|length }} 条）</h3>
-      <ul>
-        {% for loc in mat.three_layer_draft.locators %}
-        <li id="loc-{{ loc.locator_id }}">
-          <strong>出处 #{{ loop.index }}</strong>
-          {% if is_pdf %}
-          <button type="button" class="btn btn-secondary btn-sm" onclick="jumpPdf({{ loc.page }})">跳至第 {{ loc.page }} 页</button>
-          {% else %}
-          <span class="badge">第 {{ loc.page }} 页</span>
+        {% for unit in unit_list %}
+        <div class="panel" style="background:var(--surface-sub);margin-top:14px;margin-bottom:0;">
+          <h3>研究问题 {{ unit.ordinal }}：{{ unit.question }}</h3>
+          <p><strong>实验设计：</strong>{{ unit.design }}</p>
+          <p><strong>结论归纳：</strong>{{ unit.summary }}</p>
+          {% if unit.limit_text %}<p class="meta"><strong>适用边界：</strong>{{ unit.limit_text }}</p>{% endif %}
+          {% if unit.samples %}
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>样品名称</th><th>角色</th><th>配方 / 工艺</th></tr></thead>
+              <tbody>
+                {% for s in unit.samples %}
+                <tr>
+                  <td>
+                    <strong>{{ s.name }}</strong>
+                    {% if s.process_route %}<br><span class="badge">{{ s.process_route }}</span>{% endif %}
+                    {% if s.material_family %}<span class="badge">{{ s.material_family }}</span>{% endif %}
+                  </td>
+                  <td>{{ s.role }}</td>
+                  <td>{{ s.composition }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
           {% endif %}
-          {% if loc.section %}<span class="meta">{{ loc.section }}</span>：{% endif %}「{{ loc.quote }}」
-        </li>
-        {% endfor %}
-      </ul>
-
-      {% if mat.status == 'confirmed' %}
-      <details class="settings-fold" style="margin-top:16px;">
-        <summary class="settings-fold-summary">
-          <span>重新修订已入库素材</span>
-          <span class="meta">直接修改内容或提交 Agent 修订意见</span>
-        </summary>
-        <div class="settings-fold-body">
-          {{ render_source_hitl_tabs('src-confirmed-hitl') }}
         </div>
-      </details>
-      {% endif %}
+        {% endfor %}
+      </section>
+
+      <section id="detail-tab-measurements" class="detail-tab-panel" role="tabpanel" hidden>
+        <div class="meas-filter-bar">
+          <select id="meas-filter-metric" aria-label="按指标过滤">
+            <option value="">全部指标（{{ measurement_metrics|length }}）</option>
+            {% for m_name in measurement_metrics %}
+            <option value="{{ m_name }}">{{ m_name }}</option>
+            {% endfor %}
+          </select>
+          <select id="meas-filter-sample" aria-label="按样品过滤">
+            <option value="">全部样品（{{ measurement_samples|length }}）</option>
+            {% for s_name in measurement_samples %}
+            <option value="{{ s_name }}">{{ s_name }}</option>
+            {% endfor %}
+          </select>
+          <input type="text" id="meas-filter-q" placeholder="搜索指标、数值、样品或测试条件…">
+          <button type="button" id="meas-filter-reset" class="btn btn-secondary btn-sm">重置</button>
+          <span id="meas-filter-count" class="meta mono">显示 {{ meas_list|length }} / {{ meas_list|length }} 条</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>指标</th><th>实测值与对照变化</th><th>样品</th><th>测试条件</th><th>原文定位</th></tr></thead>
+            <tbody id="meas-table-body">
+              {% for m in meas_list %}
+              {% set s_label = sample_names.get(m.sample_id, m.sample_id) %}
+              <tr data-metric="{{ m.metric }}" data-sample="{{ s_label }}" data-search="{{ (m.metric ~ ' ' ~ m.value_text ~ ' ' ~ m.unit ~ ' ' ~ (m.baseline_delta or '') ~ ' ' ~ s_label ~ ' ' ~ (m.conditions or ''))|lower }}">
+                <td><strong>{{ m.metric }}</strong></td>
+                <td>
+                  <span class="val-num">{{ m.value_text }} {{ m.unit }}</span>
+                  {% if m.baseline_delta %}<br><span class="delta-tag">{{ m.baseline_delta }}</span>{% endif %}
+                </td>
+                <td>{{ s_label }}</td>
+                <td>{{ m.conditions }}</td>
+                <td>{{ render_page_chips(m.locator_ids) }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="5" class="meta">暂无定量实测数据。</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="detail-tab-locators" class="detail-tab-panel" role="tabpanel" hidden>
+        <ul class="locator-list">
+          {% for loc in loc_list %}
+          <li id="loc-{{ loc.locator_id }}">
+            <div class="row-actions" style="margin-bottom:4px;">
+              <strong>出处 #{{ loop.index }}</strong>
+              {% if is_pdf %}
+              <button type="button" class="btn btn-secondary btn-sm" onclick="jumpPdf({{ loc.page }})">跳至第 {{ loc.page }} 页</button>
+              {% else %}
+              <span class="badge mono">第 {{ loc.page }} 页</span>
+              {% endif %}
+              {% if loc.section %}<span class="meta">{{ loc.section }}</span>{% endif %}
+            </div>
+            <div class="meta">「{{ loc.quote }}」</div>
+          </li>
+          {% else %}
+          <li class="meta">暂无原文出处摘录。</li>
+          {% endfor %}
+        </ul>
+      </section>
     </div>
     {% elif mat.status == 'failed' %}
     <form class="panel" method="post" action="/sources/{{ mat.material_id }}/revise">
@@ -490,6 +592,73 @@
         () => activateTab("src-hitl-direct"),
         true
       );
+    }
+
+    const detailBtns = document.querySelectorAll(".detail-tab-btn");
+    const detailPanels = document.querySelectorAll(".detail-tab-panel");
+    const activateDetailTab = (targetId, pushHash) => {
+      detailBtns.forEach((b) => {
+        const active = b.getAttribute("data-detail-tab") === targetId;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+        if (active && pushHash) {
+          const h = b.getAttribute("data-hash");
+          if (h) history.replaceState(null, "", "#" + h);
+        }
+      });
+      detailPanels.forEach((p) => {
+        p.hidden = p.id !== targetId;
+      });
+    };
+    if (detailBtns.length) {
+      detailBtns.forEach((btn) => {
+        btn.addEventListener("click", () =>
+          activateDetailTab(btn.getAttribute("data-detail-tab"), true)
+        );
+      });
+      const hash = window.location.hash.replace(/^#/, "");
+      if (hash) {
+        const matchBtn = Array.from(detailBtns).find(
+          (b) => b.getAttribute("data-hash") === hash
+        );
+        if (matchBtn) activateDetailTab(matchBtn.getAttribute("data-detail-tab"), false);
+      }
+    }
+
+    const mMetric = document.getElementById("meas-filter-metric");
+    const mSample = document.getElementById("meas-filter-sample");
+    const mQ = document.getElementById("meas-filter-q");
+    const mReset = document.getElementById("meas-filter-reset");
+    const mCount = document.getElementById("meas-filter-count");
+    const mBody = document.getElementById("meas-table-body");
+    if (mBody) {
+      const mRows = Array.from(mBody.querySelectorAll("tr[data-metric]"));
+      const applyMeasFilter = () => {
+        const metricVal = mMetric ? mMetric.value : "";
+        const sampleVal = mSample ? mSample.value : "";
+        const qVal = mQ ? mQ.value.trim().toLowerCase() : "";
+        let shown = 0;
+        mRows.forEach((tr) => {
+          const okMetric = !metricVal || tr.getAttribute("data-metric") === metricVal;
+          const okSample = !sampleVal || tr.getAttribute("data-sample") === sampleVal;
+          const okQ = !qVal || (tr.getAttribute("data-search") || "").includes(qVal);
+          const show = okMetric && okSample && okQ;
+          tr.hidden = !show;
+          if (show) shown += 1;
+        });
+        if (mCount) mCount.textContent = "显示 " + shown + " / " + mRows.length + " 条";
+      };
+      if (mMetric) mMetric.addEventListener("change", applyMeasFilter);
+      if (mSample) mSample.addEventListener("change", applyMeasFilter);
+      if (mQ) mQ.addEventListener("input", applyMeasFilter);
+      if (mReset) {
+        mReset.addEventListener("click", () => {
+          if (mMetric) mMetric.value = "";
+          if (mSample) mSample.value = "";
+          if (mQ) mQ.value = "";
+          applyMeasFilter();
+        });
+      }
     }
   })();
 </script>

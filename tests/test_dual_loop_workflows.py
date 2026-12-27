@@ -2531,3 +2531,80 @@ def test_p2_library_cache_invalidation_indexes_and_lazy_pdf(temp_pg, monkeypatch
     assert 'id="btn-load-pdf"' in detail_html
     assert f'data-pdf-base="/sources/{mid}/file"' in detail_html
     assert f'src="/sources/{mid}/file#' not in detail_html
+
+
+def test_confirmed_source_detail_tabbed_reading_and_on_demand_edit(temp_pg):
+    with db.connect() as conn:
+        draft = sample_three_layer("已入库阅读视图重构测试")
+        pdf_mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="已入库PDF阅读视图",
+            source_uri="",
+            file_name="tab_ux.pdf",
+            file_sha256="tab-ux-pdf-sha",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="Page 1",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=draft,
+            audit_report={
+                "schema_valid": True,
+                "precision_rate": 1.0,
+                "recall_rate": 1.0,
+                "summary": "核对通过",
+                "flagged_items": [],
+                "missed_candidates": [],
+            },
+        )
+        txt_mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="note",
+            origin_kind="upload",
+            title="已入库纯文本阅读视图",
+            source_uri="",
+            file_name="tab_ux.md",
+            file_sha256="tab-ux-txt-sha",
+            file_bytes=None,
+            parsed_markdown="Page 1 text",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=draft,
+        )
+        conn.commit()
+        pdf_id = pdf_mat["material_id"]
+        txt_id = txt_mat["material_id"]
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    # Default reading view: 3 tabs, collapsed audit bar, inline page jump, no edit form
+    read_html = client.get(f"/sources/{pdf_id}").get_data(as_text=True)
+    assert 'id="detail-tab-overview"' in read_html
+    assert 'id="detail-tab-measurements"' in read_html
+    assert 'id="detail-tab-locators"' in read_html
+    assert '<details class="panel audit-fold" >' in read_html or (
+        '<details class="panel audit-fold">' in read_html
+    )
+    first_page = draft["locators"][0]["page"]
+    assert 'class="page-jump-chip mono"' in read_html
+    assert f"跳至第 {first_page} 页" in read_html
+    assert 'name="meas_0_value_text"' not in read_html
+    assert f"/sources/{pdf_id}?mode=edit" in read_html
+
+    # On-demand edit mode (?mode=edit) renders confirmed edit form
+    edit_html = client.get(f"/sources/{pdf_id}?mode=edit").get_data(as_text=True)
+    assert 'id="src-confirmed-hitl-direct"' in edit_html
+    assert 'name="meas_0_value_text"' in edit_html
+
+    # Non-PDF source shows page badges without "跳至第"
+    txt_html = client.get(f"/sources/{txt_id}").get_data(as_text=True)
+    assert "跳至第" not in txt_html
+    assert f"第 {first_page} 页" in txt_html
