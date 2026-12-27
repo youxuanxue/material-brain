@@ -420,14 +420,25 @@
       {% endif %}
     </div>
     {% if is_pdf %}
-    <p class="meta">点击左侧原文出处的「跳至第 N 页」按钮可快速翻页核对原文。</p>
-    <iframe id="pdf-viewer" class="pdf-frame" src="/sources/{{ mat.material_id }}/file#page=1&pagemode=none&navpanes=0&view=FitH" title="原版 PDF 阅读器"></iframe>
+    <p class="meta">点击「加载原版 PDF 预览」或左侧原文出处的「跳至第 N 页」按钮可按需加载并定位原文。</p>
+    <div id="pdf-lazy-placeholder" class="pdf-placeholder">
+      <div class="meta">原版 PDF 已就绪（{{ mat.file_name or 'document.pdf' }}），按需加载以避免阻塞页面渲染</div>
+      <button type="button" id="btn-load-pdf" class="btn btn-sm">加载原版 PDF 预览</button>
+    </div>
+    <iframe id="pdf-viewer" class="pdf-frame" loading="lazy" data-pdf-base="/sources/{{ mat.material_id }}/file" title="原版 PDF 阅读器" hidden></iframe>
     <script>
       function jumpPdf(page) {
         const frame = document.getElementById('pdf-viewer');
-        if (frame) frame.src = '/sources/{{ mat.material_id }}/file#page=' + page + '&pagemode=none&navpanes=0&view=FitH';
+        const holder = document.getElementById('pdf-lazy-placeholder');
+        if (!frame) return;
+        const base = frame.getAttribute('data-pdf-base') || '/sources/{{ mat.material_id }}/file';
+        if (holder) holder.hidden = true;
+        frame.hidden = false;
+        frame.src = base + '#page=' + (page || 1) + '&pagemode=none&navpanes=0&view=FitH';
       }
       (function () {
+        const loadBtn = document.getElementById('btn-load-pdf');
+        if (loadBtn) loadBtn.addEventListener('click', () => jumpPdf(1));
         const btn = document.getElementById('btn-toggle-wide-pdf');
         const grid = document.querySelector('.split-view');
         if (!btn || !grid) return;
