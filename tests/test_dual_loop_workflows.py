@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from material_brain import agent, db, seed, web, worker
+from material_brain import agent, db, parser, seed, web, worker
 from tests.test_schemas_and_sandbox import sample_three_layer
 
 
@@ -2438,7 +2438,7 @@ def test_static_cache_and_source_file_etag_range(temp_pg):
     assert f_res.headers.get("Cache-Control") == "private, max-age=3600"
     assert f_res.headers.get("Accept-Ranges") == "bytes"
     f_etag = f_res.headers.get("ETag")
-    assert f_etag and "abcdef0123456789abcdef0123456789-view" in f_etag
+    assert f_etag and "abcdef0123456789abcdef0123456789-view2" in f_etag
 
     f_raw = client.get(f"/sources/{mid}/file?raw=1")
     assert f_raw.status_code == 200
@@ -2613,3 +2613,19 @@ def test_confirmed_source_detail_tabbed_reading_and_on_demand_edit(temp_pg):
     txt_html = client.get(f"/sources/{txt_id}").get_data(as_text=True)
     assert "跳至第" not in txt_html
     assert f"第 {first_page} 页" in txt_html
+
+
+def test_neutralize_pdf_open_action_and_page_labels():
+    sample_pdf = (
+        b"%PDF-1.4\n1 0 obj\n"
+        b"<< /Type /Catalog /PageMode/UseOutlines /OpenAction[3 0 R /FitH 800] /PageLabels 4 0 R >>\n"
+        b"endobj\n%%EOF\n"
+    )
+    out = parser.neutralize_pdf_outline_pagemode(sample_pdf)
+    assert len(out) == len(sample_pdf)
+    assert b"/UseOutlines" not in out
+    assert b"/PageMode /UseNone" in out
+    assert b"/OpenAction" not in out
+    assert b"/OpenActOff" in out
+    assert b"/PageLabels" not in out
+    assert b"/PageLblOff" in out

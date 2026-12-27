@@ -567,7 +567,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         raw_mode = request.args.get("raw") == "1"
         sha = str(meta.get("file_sha256") or "").strip()
         if sha:
-            etag_token = f"{sha}-{'raw' if raw_mode else 'view'}"
+            etag_token = f"{sha}-{'raw' if raw_mode else 'view2'}"
             if request.if_none_match.contains(etag_token):
                 resp = Response(
                     status=304,
@@ -589,7 +589,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             data = parser.neutralize_pdf_outline_pagemode(data)
         if not sha:
             sha = parser.sha256_bytes(data)
-        etag_token = f"{sha}-{'raw' if raw_mode else 'view'}"
+        etag_token = f"{sha}-{'raw' if raw_mode else 'view2'}"
         ctype = "application/pdf" if is_pdf else "text/plain; charset=utf-8"
         resp = Response(
             data,

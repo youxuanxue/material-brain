@@ -77,7 +77,7 @@ def _format_table(rows: list[list[str | None]]) -> str:
 
 
 def neutralize_pdf_outline_pagemode(raw: bytes) -> bytes:
-    """Replace /PageMode /UseOutlines or /UseThumbs with /UseNone using identical byte length."""
+    """Neutralize PDF /PageMode outlines, /OpenAction, and /PageLabels with identical byte length."""
     if not raw:
         return raw
     out = raw
@@ -95,6 +95,10 @@ def neutralize_pdf_outline_pagemode(raw: bytes) -> bytes:
             ),
             out,
         )
+    # Neutralize /OpenAction (11B) and /PageLabels (11B) with equal-length unknown keys so xref offsets stay valid
+    # and PDF viewers respect URL #page=N physical page numbers instead of jumping back to page 1.
+    out = out.replace(b"/OpenAction", b"/OpenActOff")
+    out = out.replace(b"/PageLabels", b"/PageLblOff")
     return out
 
 
