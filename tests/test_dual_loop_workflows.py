@@ -2527,8 +2527,9 @@ def test_p2_library_cache_invalidation_indexes_and_lazy_pdf(temp_pg, monkeypatch
         "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
     )
     detail_html = client.get(f"/sources/{mid}").get_data(as_text=True)
-    assert 'id="pdf-lazy-placeholder"' in detail_html
+    assert 'id="pdf-lazy-hint"' in detail_html
     assert 'id="btn-load-pdf"' in detail_html
+    assert 'id="pdf-evidence-banner"' in detail_html
     assert f'data-pdf-base="/sources/{mid}/file"' in detail_html
     assert f'src="/sources/{mid}/file#' not in detail_html
 
@@ -2585,16 +2586,18 @@ def test_confirmed_source_detail_tabbed_reading_and_on_demand_edit(temp_pg):
         "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
     )
 
-    # Default reading view: 3 tabs, collapsed audit bar, inline page jump, no edit form
+    # Default reading view: L1 panel + L2 dual tabs (no standalone locators tab), collapsed audit bar, inline evidence jump, no edit form
     read_html = client.get(f"/sources/{pdf_id}").get_data(as_text=True)
-    assert 'id="detail-tab-overview"' in read_html
+    assert "L1 · 研究背景与样品体系" in read_html
+    assert 'id="detail-tab-findings"' in read_html
     assert 'id="detail-tab-measurements"' in read_html
-    assert 'id="detail-tab-locators"' in read_html
+    assert 'id="detail-tab-locators"' not in read_html
     assert '<details class="panel audit-fold" >' in read_html or (
         '<details class="panel audit-fold">' in read_html
     )
     first_page = draft["locators"][0]["page"]
     assert 'class="page-jump-chip mono"' in read_html
+    assert "data-quote=" in read_html
     assert f"跳至第 {first_page} 页" in read_html
     assert 'name="meas_0_value_text"' not in read_html
     assert f"/sources/{pdf_id}?mode=edit" in read_html
