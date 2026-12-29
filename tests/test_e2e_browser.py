@@ -217,7 +217,7 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
                 "/sources",
                 "/library?view=measurements",
                 "/library?view=findings",
-                "/sources/demo-rubber-exp",
+                "/sources/demo-elastomer-exp",
                 "/tasks/MB-RD-0002",
             ):
                 page.goto(f"{live_server}{route}", wait_until="networkidle")

@@ -123,7 +123,7 @@ def _fake_runner(prompt: str, schema: dict, sandbox_setup, settings: dict, *, st
             "generated_title": "160°C 交联聚酰亚胺复合隔膜耐热验证",
             "hypothesis": "加入 5% 交联剂可提升耐温性。",
             "evidence_citations": [
-                {"material_id": "demo-rubber-exp", "item_id": "m1", "relevance": "参考对照"}
+                {"material_id": "demo-elastomer-exp", "item_id": "m1", "relevance": "参考对照"}
             ],
             "experimental_matrix": [
                 {
@@ -1295,7 +1295,9 @@ def test_heterogeneous_model_override_fallback_and_domain_standards(temp_pg, mon
     dom_html = client.get("/settings?tab=domains").get_data(as_text=True)
     assert "隔膜总厚度 (μm)" in dom_html
     assert "基底厚度" in dom_html
-    assert "穿刺落屑发生率 (%)" in dom_html
+    assert "最低转矩 ML (dN·m)" in dom_html
+    assert "压缩永久变形 (%)" in dom_html
+    assert "穿刺落屑发生率 (%)" not in dom_html
 
     res_dom = client.post(
         "/settings/domains",
@@ -1758,9 +1760,15 @@ def test_domain_taxonomy_three_principles_and_overlap_guard(temp_pg):
         assert sep["domain_group"] == "电化学储能"
         assert sep["authority_ref"] == "CPC H01M 50/40"
 
-        med = db.get_domain(conn, "medical-rubber")
-        assert med["name"] == "药用弹性体密封件"
-        assert med["authority_ref"] == "ISO 8871 / USP <382> / CPC A61J 1/14"
+        with pytest.raises(LookupError):
+            db.get_domain(conn, "medical-rubber")
+        el = db.get_domain(conn, "elastomer-compound")
+        assert el is not None
+        assert el["name"] == "弹性体混炼胶配方"
+        assert el["domain_group"] == "高分子弹性体与密封材料"
+        assert el["authority_ref"] == "ASTM D2000 / ISO 37 / ISO 815 / CPC C08L 21/00"
+        assert "穿刺" not in el["standard_metrics"]
+        assert "ML" in el["standard_metrics"] and "M100" in el["standard_metrics"]
 
         # Negative (DB level): >=70% metric overlap rejected
         with pytest.raises(ValueError) as exc_info:

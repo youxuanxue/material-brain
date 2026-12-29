@@ -7,7 +7,7 @@
 
 ## 2. 正交三层模型与科学库双视角
 - **结论**：素材抽取输出统一遵循正交三层结构（`L1 study_units` / `L2 measurements & findings` / `L3 locators`），科学库不设独立状态机，直接实时投影已确认素材。
-- **结论**：科学库取消「记录类别」下拉筛选，采用 **「定量实测 / 科学结论」双视角分段切换**（基于隔膜涂层与医药橡胶论文实证，避免定量列与定性列混排）。
+- **结论**：科学库取消「记录类别」下拉筛选，采用 **「定量实测 / 科学结论」双视角分段切换**（基于电池隔膜与弹性体混炼胶论文实证，避免定量列与定性列混排）。
 
 ## 3. 研发空间任务编号与自动标题
 - **结论**：创建研发任务仅保留「目标领域」与「研究问题或产品目标（必填）」，移除手工任务标题输入；数据库通过序列分配全局唯一不可变 `MB-RD-XXXX` 编号，由 Agent 自动生成 `generated_title` 并支持人工随时编辑覆盖（`title_customized = true`）。
@@ -29,7 +29,8 @@
 - **结论**：研发空间方案生成阶段严禁读取原 PDF 全文与全量合并 JSON，现阶段采用 **L0（`00_catalog.md`）/ L1（`measurements.tsv` & `findings.tsv`）/ L2（去引文精简 `materials/<id>.json`）** 三级轻量检索；未来突破千篇进入海量规模时，在 PostgreSQL 演进为「数值归一化区间索引 + 材料同义词表 + `pgvector`/BM25 混合检索 + Agent 只读查询工具」终极方案（详见 [docs/architecture.md](docs/architecture.md) §6）。
 
 ## 8. 领域划分三原则与 `file_bytes` 按需 TOAST 加载
-- **结论**：材料领域划分遵循**同台竞技原则**（对称指标重合度 ≥ 70% 经 `check_domain_metric_overlap` 提示拦截，支持人工确认放行）、**产业组件锚定原则**（`domains.domain_group` 分组与 `domains.authority_ref` 标准锚点，如 `电池隔膜` / `药用弹性体密封件`）与**正交双维原则**（样品支持 `process_route` 与 `material_family`）。
+- **结论**：材料领域划分遵循**同台竞技原则**（对称指标重合度 ≥ 70% 经 `check_domain_metric_overlap` 提示拦截，支持人工确认放行）、**产业组件锚定原则**（`domains.domain_group` 分组与 `domains.authority_ref` 标准锚点，如 `电池隔膜` / `弹性体混炼胶配方`）与**正交双维原则**（样品支持 `process_route` 与 `material_family`）。
+- **结论**：退役历史临时域 `medical-rubber`（原药用弹性体密封件），由通用主领域 `elastomer-compound`（弹性体混炼胶配方，锚定 `ASTM D2000 / ISO 37 / ISO 815 / CPC C08L 21/00`）替代，剔除 0% 覆盖的穿刺类指标并覆盖完整硫化流变、力学、压缩永久变形、回弹性、溶胀率、交联密度与老化保留率。
 - **结论**：`materials` 表扩展 `reference_payload` JSONB 字段；`db.get_material` 默认 `include_bytes=False` 不读取 `file_bytes` TOAST 列，仅由 SQL 计算 `has_file` / `is_pdf`，仅原文件预览与抽取任务按需加载二进制字节。
 
 ## 9. 系统配置 → 费用清单与 CSV 审计导出
