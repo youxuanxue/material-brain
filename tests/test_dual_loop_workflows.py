@@ -123,7 +123,7 @@ def _fake_runner(prompt: str, schema: dict, sandbox_setup, settings: dict, *, st
             "generated_title": "160°C 交联聚酰亚胺复合隔膜耐热验证",
             "hypothesis": "加入 5% 交联剂可提升耐温性。",
             "evidence_citations": [
-                {"material_id": "demo-rubber-exp", "item_id": "m1", "relevance": "参考对照"}
+                {"material_id": "demo-elastomer-exp", "item_id": "m1", "relevance": "参考对照"}
             ],
             "experimental_matrix": [
                 {
@@ -1295,7 +1295,9 @@ def test_heterogeneous_model_override_fallback_and_domain_standards(temp_pg, mon
     dom_html = client.get("/settings?tab=domains").get_data(as_text=True)
     assert "隔膜总厚度 (μm)" in dom_html
     assert "基底厚度" in dom_html
-    assert "穿刺落屑发生率 (%)" in dom_html
+    assert "最低转矩 ML (dN·m)" in dom_html
+    assert "压缩永久变形 (%)" in dom_html
+    assert "穿刺落屑发生率 (%)" not in dom_html
 
     res_dom = client.post(
         "/settings/domains",
@@ -1741,7 +1743,7 @@ def test_library_wide_table_export_and_fast_mode(temp_pg, monkeypatch, tmp_path)
             actor="researcher",
         )
     )
-    assert batch_stats == {"queued": 1, "skipped_dup": 1, "failed": 1}
+    assert batch_stats == {"queued": 1, "linked_existing": 0, "skipped_dup": 1, "failed": 1}
     with db.connect() as conn:
         run_row = conn.execute(
             "SELECT r.run_options FROM agent_runs r JOIN materials m ON m.material_id = r.target_id WHERE m.file_name = 'a_good.pdf'"
@@ -1758,9 +1760,15 @@ def test_domain_taxonomy_three_principles_and_overlap_guard(temp_pg):
         assert sep["domain_group"] == "电化学储能"
         assert sep["authority_ref"] == "CPC H01M 50/40"
 
-        med = db.get_domain(conn, "medical-rubber")
-        assert med["name"] == "药用弹性体密封件"
-        assert med["authority_ref"] == "ISO 8871 / USP <382> / CPC A61J 1/14"
+        with pytest.raises(LookupError):
+            db.get_domain(conn, "medical-rubber")
+        el = db.get_domain(conn, "elastomer-compound")
+        assert el is not None
+        assert el["name"] == "弹性体混炼胶配方"
+        assert el["domain_group"] == "高分子弹性体与密封材料"
+        assert el["authority_ref"] == "ASTM D2000 / ISO 37 / ISO 815 / CPC C08L 21/00"
+        assert "穿刺" not in el["standard_metrics"]
+        assert "ML" in el["standard_metrics"] and "M100" in el["standard_metrics"]
 
         # Negative (DB level): >=70% metric overlap rejected
         with pytest.raises(ValueError) as exc_info:
@@ -1990,6 +1998,7 @@ def test_failed_failover_cost_recorded_in_provenance(temp_pg, monkeypatch, tmp_p
             provider_base_url="https://api.example.com",
             api_key="sk-test-primary-1234",
             model="gpt-6.3-astra",
+            protocol="anthropic_cli",
             actor="researcher",
         )
         mat = db.create_material(
@@ -2054,6 +2063,7 @@ def test_failover_fail_then_succeed_aggregates_total_cost(temp_pg, monkeypatch, 
             provider_base_url="https://api.example.com",
             api_key="sk-test-primary-1234",
             model="gpt-6.3-astra",
+            protocol="anthropic_cli",
             actor="researcher",
         )
         settings = db.load_model_settings(conn, include_secret=True)
@@ -2685,3 +2695,1306 @@ def test_source_pdf_single_page_png_cache_and_bounds(temp_pg):
 
     res_oob = client.get(f"/sources/{mid}/page/3.png")
     assert res_oob.status_code == 404
+
+
+def test_expert_note_and_evidence_basis_library_filter_and_inline_edit(temp_pg):
+    expert_draft = {
+        "title": "EPDM 助剂相互作用专家笔记",
+        "abstract_zh": "归纳炭黑、白炭黑与硫化体系的定性相互作用机理。",
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "炭黑与促进剂的竞争吸附规律是什么？",
+                "design": "专家机理总结",
+                "summary": "高比表面积炭黑吸附极性促进剂并延长焦烧时间。",
+                "limit_text": "非必然单调，视表面化学而定。",
+                "samples": [],
+            }
+        ],
+        "measurements": [],
+        "findings": [
+            {
+                "finding_id": "f-mech",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "炭黑表面官能团吸附极性促进剂会降低有效促进剂浓度。",
+                "conditions": "硫磺硫化 EPDM",
+                "assessment": "supported_limited",
+                "assessment_rationale": "专家机理先验",
+                "evidence_basis": "mechanistic_prior",
+                "measurement_ids": [],
+                "locator_ids": ["l1"],
+            }
+        ],
+        "locators": [
+            {
+                "locator_id": "l1",
+                "page": 1,
+                "section": "3.1 炭黑与促进剂",
+                "quote": "炭黑吸附极性促进剂",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    # Legacy paper draft without explicit evidence_basis:
+    # f1 has measurement_ids -> inferred "experimental"
+    # f2 has empty measurement_ids -> inferred "literature_review"
+    legacy_paper = sample_three_layer("存量实测与综述论文")
+    legacy_paper["findings"].append(
+        {
+            "finding_id": "f2",
+            "unit_id": "u1",
+            "relation_to_l1": "qualifies",
+            "statement": "文献普遍认为过厚陶瓷涂层会降低孔隙连通性。",
+            "conditions": "综述归纳",
+            "assessment": "supported_limited",
+            "assessment_rationale": "文献综述归纳",
+            "measurement_ids": [],
+            "locator_ids": ["l1"],
+        }
+    )
+
+    with db.connect() as conn:
+        m_exp = db.create_material(
+            conn,
+            domain_code="elastomer-compound",
+            material_type="expert_note",
+            origin_kind="upload",
+            title=expert_draft["title"],
+            source_uri="",
+            file_name="dr_wu.docx",
+            file_sha256="sha-expert-note-1",
+            file_bytes=b"docx",
+            parsed_markdown="## Page 1\n\n### 三、填料\n\n炭黑吸附极性促进剂",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=expert_draft,
+        )
+        m_leg = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=legacy_paper["title"],
+            source_uri="",
+            file_name="legacy.pdf",
+            file_sha256="sha-legacy-paper-1",
+            file_bytes=b"%PDF-1.4",
+            parsed_markdown="## Page 1\n\nLegacy paper",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=legacy_paper,
+        )
+        conn.commit()
+        exp_id = m_exp["material_id"]
+        leg_id = m_leg["material_id"]
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    # 1. Science library findings view displays inferred & explicit evidence_basis and filters accurately
+    all_f_html = client.get("/library?view=findings").get_data(as_text=True)
+    assert "机理/经验先验" in all_f_html
+    assert "实测支撑" in all_f_html
+    assert "文献综述归纳" in all_f_html
+
+    mech_html = client.get("/library?view=findings&evidence_basis=mechanistic_prior").get_data(
+        as_text=True
+    )
+    assert "炭黑表面官能团吸附极性促进剂" in mech_html
+    assert "Al2O3 涂层显著抑制 PE 隔膜高温热收缩" not in mech_html
+    assert "文献普遍认为过厚陶瓷涂层" not in mech_html
+
+    exp_html = client.get("/library?view=findings&evidence_basis=experimental").get_data(
+        as_text=True
+    )
+    assert "Al2O3 涂层显著抑制 PE 隔膜高温热收缩" in exp_html
+    assert "炭黑表面官能团吸附极性促进剂" not in exp_html
+
+    rev_html = client.get("/library?view=findings&evidence_basis=literature_review").get_data(
+        as_text=True
+    )
+    assert "文献普遍认为过厚陶瓷涂层" in rev_html
+    assert "炭黑表面官能团吸附极性促进剂" not in rev_html
+
+    # 2. Source detail read view & edit view expose evidence_basis and persist edits
+    detail_html = client.get(f"/sources/{exp_id}").get_data(as_text=True)
+    assert "专家笔记/机理经验" in detail_html
+    assert "机理/经验先验" in detail_html
+
+    edit_html = client.get(f"/sources/{leg_id}?mode=edit").get_data(as_text=True)
+    assert 'name="find_0_evidence_basis"' in edit_html
+    assert 'name="find_1_evidence_basis"' in edit_html
+
+    csrf_tok = _csrf(edit_html)
+    res_edit = client.post(
+        f"/sources/{leg_id}/confirm",
+        data={
+            "_csrf": csrf_tok,
+            "edit_mode": "structured",
+            "title": legacy_paper["title"],
+            "abstract_zh": legacy_paper["abstract_zh"],
+            "unit_0_question": legacy_paper["study_units"][0]["question"],
+            "unit_0_design": legacy_paper["study_units"][0]["design"],
+            "unit_0_summary": legacy_paper["study_units"][0]["summary"],
+            "unit_0_limit_text": legacy_paper["study_units"][0]["limit_text"],
+            "meas_0_metric": legacy_paper["measurements"][0]["metric"],
+            "meas_0_value_text": legacy_paper["measurements"][0]["value_text"],
+            "meas_0_unit": legacy_paper["measurements"][0]["unit"],
+            "meas_0_baseline_delta": legacy_paper["measurements"][0]["baseline_delta"],
+            "meas_0_conditions": legacy_paper["measurements"][0]["conditions"],
+            "find_0_relation_to_l1": "supports",
+            "find_0_statement": legacy_paper["findings"][0]["statement"],
+            "find_0_conditions": legacy_paper["findings"][0]["conditions"],
+            "find_0_evidence_basis": "experimental",
+            "find_0_assessment": "supported",
+            "find_0_assessment_rationale": legacy_paper["findings"][0]["assessment_rationale"],
+            "find_1_relation_to_l1": "qualifies",
+            "find_1_statement": legacy_paper["findings"][1]["statement"],
+            "find_1_conditions": legacy_paper["findings"][1]["conditions"],
+            "find_1_evidence_basis": "mechanistic_prior",
+            "find_1_assessment": "supported_limited",
+            "find_1_assessment_rationale": legacy_paper["findings"][1]["assessment_rationale"],
+            "loc_0_page": "2",
+            "loc_0_section": "3.1",
+            "loc_0_quote": legacy_paper["locators"][0]["quote"],
+        },
+        follow_redirects=False,
+    )
+    assert res_edit.status_code == 303
+
+    # Updated finding now appears under mechanistic_prior filter
+    mech_after = client.get("/library?view=findings&evidence_basis=mechanistic_prior").get_data(
+        as_text=True
+    )
+    assert "文献普遍认为过厚陶瓷涂层" in mech_after
+
+    # Negative: invalid evidence_basis via direct edit rejected (400)
+    res_bad = client.post(
+        f"/sources/{leg_id}/edit",
+        data={
+            "_csrf": csrf_tok,
+            "edit_mode": "structured",
+            "title": legacy_paper["title"],
+            "abstract_zh": legacy_paper["abstract_zh"],
+            "find_0_evidence_basis": "invalid_basis",
+        },
+    )
+    assert res_bad.status_code == 400
+
+
+def test_global_sha_dedup_multidomain_cache_watermark_and_restore_guard(temp_pg, tmp_path):
+    import argparse
+    import io as _io
+
+    import pypdfium2 as pdfium
+
+    from material_brain import __main__ as cli_main
+    from material_brain import export as mb_export
+
+    with db.connect() as conn:
+        db.create_domain(
+            conn,
+            domain_code="solid-electrolyte",
+            name="固态电解质",
+            domain_group="电化学储能",
+            authority_ref="CPC H01M 10/0562",
+            description="无机氧化物/硫化物/聚合物固态电解质体系",
+            focus_hints="关注室温离子电导率、电化学窗口、临界电流密度",
+            standard_metrics="室温离子电导率 (mS/cm)、活化能 (eV)、临界电流密度 (mA/cm²)、电化学窗口 (V)",
+            formulation_slots="电解质化学式、掺杂元素、烧结温度与时间",
+        )
+        conn.commit()
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+    sources_html = client.get("/sources").get_data(as_text=True)
+    csrf_tok = _csrf(sources_html)
+
+    # 1. Upload a text material in separator-coating
+    raw_content = "跨领域共享素材正文：陶瓷纳米颗粒修饰聚烯烃与固态电解质界面稳定性研究。"
+    res_create = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "separator-coating",
+            "material_type": "paper",
+            "title": "界面改性共享论文",
+            "raw_text": raw_content,
+        },
+        follow_redirects=False,
+    )
+    assert res_create.status_code == 303
+    mid = res_create.headers["Location"].rstrip("/").split("/")[-1]
+
+    with db.connect() as conn:
+        mat = db.get_material(conn, mid)
+        assert mat["domain_code"] == "separator-coating"
+        assert mat["domain_codes"] == ["separator-coating"]
+        assert mat["domain_names"] == ["电池隔膜"]
+        runs_before = conn.execute(
+            "SELECT COUNT(*) AS n FROM agent_runs WHERE target_id = %s", (mid,)
+        ).fetchone()["n"]
+        assert runs_before == 1
+
+    # 2. Re-uploading same SHA into SAME domain skips as dup (no new material, no new run)
+    res_same_dup = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "separator-coating",
+            "material_type": "paper",
+            "raw_text": raw_content,
+        },
+        follow_redirects=False,
+    )
+    assert res_same_dup.status_code == 303
+    assert f"msg=dup&dup_id={mid}" in res_same_dup.headers["Location"]
+
+    # 3. Re-uploading same SHA into DIFFERENT domain links zero-cost without creating new run
+    res_cross_link = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "solid-electrolyte",
+            "material_type": "paper",
+            "raw_text": raw_content,
+        },
+        follow_redirects=False,
+    )
+    assert res_cross_link.status_code == 303
+    assert f"msg=linked_existing&linked_id={mid}" in res_cross_link.headers["Location"]
+    linked_page = client.get(res_cross_link.headers["Location"]).get_data(as_text=True)
+    assert "已零模型费用自动关联至" in linked_page
+
+    with db.connect() as conn:
+        mat2 = db.get_material(conn, mid)
+        assert mat2["domain_code"] == "separator-coating"
+        assert mat2["domain_codes"] == ["separator-coating", "solid-electrolyte"]
+        assert mat2["domain_names"] == ["电池隔膜", "固态电解质"]
+        runs_after = conn.execute(
+            "SELECT COUNT(*) AS n FROM agent_runs WHERE target_id = %s", (mid,)
+        ).fetchone()["n"]
+        assert runs_after == 1
+
+        # list_materials_page must not duplicate rows when no domain filter is active
+        all_page = db.list_materials_page(conn, query="界面改性共享论文")
+        assert all_page["total"] == 1
+        assert len(all_page["items"]) == 1
+        assert all_page["items"][0]["domain_codes"] == ["separator-coating", "solid-electrolyte"]
+
+        # Filtering by EITHER domain returns the material
+        se_page = db.list_materials_page(
+            conn, domain_code="solid-electrolyte", query="界面改性共享论文"
+        )
+        assert se_page["total"] == 1
+        assert se_page["items"][0]["material_id"] == mid
+
+    # 4. Detail page domain management: detach non-primary allowed, detach primary rejected (400)
+    res_detach_primary = client.post(
+        f"/sources/{mid}/domains",
+        data={
+            "_csrf": csrf_tok,
+            "action": "detach",
+            "domain_code": "separator-coating",
+        },
+    )
+    assert res_detach_primary.status_code == 400
+    assert "不能移除素材的主领域" in res_detach_primary.get_data(as_text=True)
+
+    res_detach_sec = client.post(
+        f"/sources/{mid}/domains",
+        data={
+            "_csrf": csrf_tok,
+            "action": "detach",
+            "domain_code": "solid-electrolyte",
+        },
+        follow_redirects=False,
+    )
+    assert res_detach_sec.status_code == 303
+    assert "msg=domain_detached" in res_detach_sec.headers["Location"]
+
+    # 5. Library cache watermark invalidation on attach/detach + export full domain names
+    draft = sample_three_layer("界面改性共享论文")
+    with db.connect() as conn:
+        conn.execute(
+            """
+            UPDATE materials
+               SET three_layer_draft = %s, status = 'confirmed',
+                   confirmed_by = 'researcher', confirmed_at = clock_timestamp(),
+                   revision = revision + 1, updated_at = clock_timestamp()
+             WHERE material_id = %s
+            """,
+            (json.dumps(draft), mid),
+        )
+        conn.commit()
+
+        # Populate library cache for solid-electrolyte (currently 0 measurements)
+        proj_before = db.project_library_views(conn, domain_code="solid-electrolyte")
+        assert proj_before["total_measurements"] == 0
+        wm_before = db._library_cache_watermark(conn)
+
+        # Attach solid-electrolyte via Web POST /sources/<id>/domains
+    res_attach_web = client.post(
+        f"/sources/{mid}/domains",
+        data={
+            "_csrf": csrf_tok,
+            "action": "attach",
+            "domain_code": "solid-electrolyte",
+        },
+        follow_redirects=False,
+    )
+    assert res_attach_web.status_code == 303
+    assert "msg=domain_attached" in res_attach_web.headers["Location"]
+
+    with db.connect() as conn:
+        wm_after = db._library_cache_watermark(conn)
+        assert wm_after != wm_before
+        proj_after = db.project_library_views(conn, domain_code="solid-electrolyte")
+        assert proj_after["total_measurements"] >= 1
+        assert proj_after["measurements"][0]["domain_names"] == ["电池隔膜", "固态电解质"]
+
+        # Export wide table shows all linked domain names
+        headers, rows = mb_export.build_library_wide_table(conn, domain_code="solid-electrolyte")
+        domain_col_idx = headers.index("领域")
+        assert any(r[domain_col_idx] == "电池隔膜、固态电解质" for r in rows)
+
+    # Library HTML renders multi-domain badges on both views
+    lib_meas_html = client.get("/library?view=measurements&domain=solid-electrolyte").get_data(
+        as_text=True
+    )
+    assert "+ 固态电解质" in lib_meas_html
+    lib_find_html = client.get("/library?view=findings&domain=solid-electrolyte").get_data(
+        as_text=True
+    )
+    assert "+ 固态电解质" in lib_find_html
+
+    # Multi-file Web batch upload mixing new + cross-domain linked + same-domain dup
+    res_batch = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "solid-electrolyte",
+            "material_type": "paper",
+            "file": [
+                (_io.BytesIO(raw_content.encode("utf-8")), "already_in_se.md"),
+                (_io.BytesIO(b"brand-new-se-only-content"), "new_se.md"),
+            ],
+        },
+        content_type="multipart/form-data",
+        follow_redirects=False,
+    )
+    assert res_batch.status_code == 303
+    assert "msg=batch_uploaded&queued=1&linked=0&skipped=1" in res_batch.headers["Location"]
+
+    with db.connect() as conn:
+        # Detach immediately invalidates cache again
+        db.detach_material_domain(conn, mid, "solid-electrolyte")
+        conn.commit()
+        proj_detached = db.project_library_views(conn, domain_code="solid-electrolyte")
+        assert proj_detached["total_measurements"] == 0
+
+    # Batch upload with cross-domain link (after detaching solid-electrolyte from mid)
+    res_batch2 = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "solid-electrolyte",
+            "material_type": "paper",
+            "file": [
+                (_io.BytesIO(raw_content.encode("utf-8")), "cross_link_me.md"),
+                (_io.BytesIO(b"brand-new-se-only-content"), "dup_in_se.md"),
+                (_io.BytesIO(b"another-brand-new-doc"), "new_se_2.md"),
+            ],
+        },
+        content_type="multipart/form-data",
+        follow_redirects=False,
+    )
+    assert res_batch2.status_code == 303
+    assert "msg=batch_uploaded&queued=1&linked=1&skipped=1" in res_batch2.headers["Location"]
+    batch2_html = client.get(res_batch2.headers["Location"]).get_data(as_text=True)
+    assert "零费用跨领域关联" in batch2_html
+
+    # 6. CLI batch-import cross-domain zero-cost link + same-domain dup
+    pdf_doc = pdfium.PdfDocument.new()
+    pdf_doc.new_page(200, 200)
+    pdf_buf = _io.BytesIO()
+    pdf_doc.save(pdf_buf)
+    pdf_bytes = pdf_buf.getvalue()
+
+    cli_dir = tmp_path / "cli_cross_domain"
+    cli_dir.mkdir()
+    (cli_dir / "shared.pdf").write_bytes(pdf_bytes)
+
+    stats1 = cli_main._run_batch_import(
+        argparse.Namespace(
+            source_dir=str(cli_dir),
+            domain_code="separator-coating",
+            material_type="paper",
+            mode="fast",
+            limit=0,
+            actor="researcher",
+        )
+    )
+    assert stats1 == {"queued": 1, "linked_existing": 0, "skipped_dup": 0, "failed": 0}
+
+    stats2 = cli_main._run_batch_import(
+        argparse.Namespace(
+            source_dir=str(cli_dir),
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            mode="fast",
+            limit=0,
+            actor="researcher",
+        )
+    )
+    assert stats2 == {"queued": 0, "linked_existing": 1, "skipped_dup": 0, "failed": 0}
+
+    stats3 = cli_main._run_batch_import(
+        argparse.Namespace(
+            source_dir=str(cli_dir),
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            mode="fast",
+            limit=0,
+            actor="researcher",
+        )
+    )
+    assert stats3 == {"queued": 0, "linked_existing": 0, "skipped_dup": 1, "failed": 0}
+
+    # 7. Soft-delete & restore SHA conflict guard (returns 400 ValueError instead of 500 UniqueViolation)
+    with db.connect() as conn:
+        db.soft_delete_material(conn, mid, actor="researcher")
+        conn.commit()
+
+    # Upload identical content again after soft-delete -> succeeds as new active material
+    res_reupload = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "separator-coating",
+            "material_type": "paper",
+            "title": "重新上传的同内容素材",
+            "raw_text": raw_content,
+        },
+        follow_redirects=False,
+    )
+    assert res_reupload.status_code == 303
+    new_mid = res_reupload.headers["Location"].rstrip("/").split("/")[-1]
+    assert new_mid != mid
+
+    # Restoring old soft-deleted material now conflicts -> friendly HTTP 400
+    res_restore_conflict = client.post(
+        f"/sources/{mid}/restore",
+        data={"_csrf": csrf_tok},
+    )
+    assert res_restore_conflict.status_code == 400
+    assert "无法恢复" in res_restore_conflict.get_data(as_text=True)
+
+    # Soft-deleting conflicting material lets old material restore cleanly
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE materials SET status = 'waiting_human' WHERE material_id = %s", (new_mid,)
+        )
+        db.soft_delete_material(conn, new_mid, actor="researcher")
+        restored = db.restore_material(conn, mid, actor="researcher")
+        conn.commit()
+        assert restored["status"] == "confirmed"
+
+
+def test_rd_task_cross_domain_reference_retrieval_and_ui_passthrough(temp_pg):
+    with db.connect() as conn:
+        db.create_domain(
+            conn,
+            domain_code="solid-electrolyte",
+            name="固态电解质",
+            domain_group="电化学储能",
+            authority_ref="CPC H01M 10/0562",
+            description="无机氧化物与硫化物固态电解质",
+            focus_hints="关注室温离子电导率、界面阻抗、临界电流密度",
+            standard_metrics="室温离子电导率 (mS/cm)、界面阻抗 (Ω·cm²)、临界电流密度 (mA/cm²)",
+            formulation_slots="固态电解质化学式、掺杂元素、烧结工艺",
+        )
+        # P1: confirmed in primary domain only
+        p1 = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="主域陶瓷涂覆隔膜文献",
+            source_uri="",
+            file_name="p1.md",
+            file_sha256="cross-p1-sha",
+            file_bytes=b"p1",
+            parsed_markdown="## Page 1\n\np1",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("主域陶瓷涂覆隔膜文献"),
+            confirmed_by="researcher",
+        )
+        # S1: confirmed in primary domain AND linked to reference domain (must deduplicate!)
+        s1 = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="跨双域共挂界面文献",
+            source_uri="",
+            file_name="s1.md",
+            file_sha256="cross-s1-sha",
+            file_bytes=b"s1",
+            parsed_markdown="## Page 1\n\ns1",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("跨双域共挂界面文献"),
+            confirmed_by="researcher",
+        )
+        db.attach_material_domain(conn, s1["material_id"], "solid-electrolyte", "researcher")
+        # R1: confirmed in reference domain only
+        r1 = db.create_material(
+            conn,
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            origin_kind="upload",
+            title="参考域LLZO固态电解质界面文献",
+            source_uri="",
+            file_name="r1.md",
+            file_sha256="cross-r1-sha",
+            file_bytes=b"r1",
+            parsed_markdown="## Page 1\n\nr1",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("参考域LLZO固态电解质界面文献"),
+            confirmed_by="researcher",
+        )
+        # R2: unconfirmed in reference domain (must NOT be included)
+        r2 = db.create_material(
+            conn,
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            origin_kind="upload",
+            title="未确认固态电解质草稿",
+            source_uri="",
+            file_name="r2.md",
+            file_sha256="cross-r2-sha",
+            file_bytes=b"r2",
+            parsed_markdown="## Page 1\n\nr2",
+            created_by="researcher",
+            status="waiting_human",
+            three_layer_draft=sample_three_layer("未确认固态电解质草稿"),
+        )
+        conn.commit()
+
+        # Negative: unknown reference domain rejected
+        with pytest.raises(LookupError):
+            db.create_rd_task(
+                conn,
+                domain_code="separator-coating",
+                goal_input="测试非法参考域",
+                created_by="researcher",
+                reference_domains=["non-existent-domain"],
+            )
+
+        # DB-level strict dedup & is_primary_domain annotation
+        combined = db.list_confirmed_materials_for_domains(
+            conn, "separator-coating", ["solid-electrolyte"]
+        )
+        combined_ids = [m["material_id"] for m in combined]
+        assert len(combined_ids) == len(set(combined_ids)), "material_id must be strictly unique"
+        assert p1["material_id"] in combined_ids
+        assert s1["material_id"] in combined_ids
+        assert r1["material_id"] in combined_ids
+        assert r2["material_id"] not in combined_ids
+
+        by_id = {m["material_id"]: m for m in combined}
+        assert by_id[p1["material_id"]]["is_primary_domain"] is True
+        assert by_id[s1["material_id"]]["is_primary_domain"] is True
+        assert by_id[s1["material_id"]]["domain_codes"] == [
+            "separator-coating",
+            "solid-electrolyte",
+        ]
+        assert by_id[r1["material_id"]]["is_primary_domain"] is False
+        assert by_id[r1["material_id"]]["domain_code"] == "solid-electrolyte"
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+    tasks_html = client.get("/tasks").get_data(as_text=True)
+    assert "跨领域参考知识库" in tasks_html
+    csrf_tok = _csrf(tasks_html)
+
+    # POST /tasks with duplicated & primary-included reference_domains
+    res_new = client.post(
+        "/tasks",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "separator-coating",
+            "reference_domains": ["solid-electrolyte", "separator-coating", "solid-electrolyte"],
+            "goal_input": "借鉴 LLZO 界面修饰思路降低 PE 隔膜 150°C 热收缩率至 <= 3%",
+        },
+        follow_redirects=False,
+    )
+    assert res_new.status_code == 303
+    tid = res_new.headers["Location"].rstrip("/").split("/")[-1]
+
+    with db.connect() as conn:
+        t_row = db.get_rd_task(conn, tid)
+        assert t_row["reference_domains"] == ["solid-electrolyte"]
+        assert t_row["reference_domain_names"] == ["固态电解质"]
+        listed = [x for x in db.list_rd_tasks(conn) if x["task_id"] == tid]
+        assert len(listed) == 1
+        assert listed[0]["reference_domain_names"] == ["固态电解质"]
+
+    # Execute worker rd_plan and inspect sandbox & prompt
+    observed_files: dict[str, str] = {}
+    observed_prompt: list[str] = []
+
+    def _inspect_cross_runner(prompt, schema, sandbox_setup, settings, *, stage="agent"):
+        observed_prompt.append(prompt)
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            sandbox_setup(work_dir)
+            src_dir = work_dir / "source"
+            for p in src_dir.rglob("*"):
+                if p.is_file():
+                    observed_files[p.relative_to(src_dir).as_posix()] = p.read_text(
+                        encoding="utf-8"
+                    )
+        return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+
+    assert worker.process_next_run(db.connect, runner=_inspect_cross_runner) is True
+
+    catalog_md = observed_files["00_catalog.md"]
+    assert "## 主领域素材" in catalog_md
+    assert "## 跨领域参考素材" in catalog_md
+    primary_sec, cross_sec = catalog_md.split("## 跨领域参考素材", 1)
+    assert p1["material_id"] in primary_sec
+    assert s1["material_id"] in primary_sec
+    assert s1["material_id"] not in cross_sec
+    assert r1["material_id"] in cross_sec
+    assert "solid-electrolyte" in cross_sec
+
+    meas_lines = observed_files["measurements.tsv"].splitlines()
+    assert meas_lines[0].startswith("material_id\tdomain_code\tmeasurement_id\t")
+    meas_s1_lines = [ln for ln in meas_lines[1:] if ln.startswith(f"{s1['material_id']}\t")]
+    meas_r1_lines = [ln for ln in meas_lines[1:] if ln.startswith(f"{r1['material_id']}\t")]
+    assert len(meas_s1_lines) == 1
+    assert meas_s1_lines[0].split("\t")[1] == "separator-coating"
+    assert len(meas_r1_lines) == 1
+    assert meas_r1_lines[0].split("\t")[1] == "solid-electrolyte"
+
+    find_lines = observed_files["findings.tsv"].splitlines()
+    assert find_lines[0].startswith("material_id\tdomain_code\tfinding_id\t")
+    find_r1_lines = [ln for ln in find_lines[1:] if ln.startswith(f"{r1['material_id']}\t")]
+    assert len(find_r1_lines) == 1
+    assert find_r1_lines[0].split("\t")[1] == "solid-electrolyte"
+
+    r1_card = json.loads(observed_files[f"materials/{r1['material_id']}.json"])
+    assert r1_card["domain_code"] == "solid-electrolyte"
+    assert r1_card["domain_name"] == "固态电解质"
+    assert r1_card["is_primary_domain"] is False
+
+    s1_card = json.loads(observed_files[f"materials/{s1['material_id']}.json"])
+    assert s1_card["domain_code"] == "separator-coating"
+    assert s1_card["domain_codes"] == ["separator-coating", "solid-electrolyte"]
+    assert s1_card["is_primary_domain"] is True
+
+    meta_json = json.loads(observed_files["metadata.json"])
+    assert meta_json["reference_domains"] == ["solid-electrolyte"]
+
+    assert "success_criteria" in observed_prompt[0]
+    assert "risk_boundaries" in observed_prompt[0]
+    assert "固态电解质" in observed_prompt[0]
+
+    # Detail page renders reference domain badge; lock -> feedback -> next-round link preserves reference_domains
+    detail_html = client.get(f"/tasks/{tid}").get_data(as_text=True)
+    assert "参考：固态电解质" in detail_html
+
+    res_lock = client.post(f"/tasks/{tid}/lock", data={"_csrf": csrf_tok}, follow_redirects=False)
+    assert res_lock.status_code == 303
+
+    res_fb = client.post(
+        f"/tasks/{tid}/feedback",
+        data={"_csrf": csrf_tok, "notes": "150°C 实测热收缩率 2.8%，电导率 0.91 mS/cm。"},
+        follow_redirects=False,
+    )
+    assert res_fb.status_code == 303
+    assert worker.process_next_run(db.connect, runner=_fake_runner) is True
+
+    detail_after_fb = client.get(f"/tasks/{tid}").get_data(as_text=True)
+    assert "preset_domain=separator-coating&preset_ref_domains=solid-electrolyte" in detail_after_fb
+
+    # Opening next-round URL pre-checks solid-electrolyte checkbox
+    preset_html = client.get(
+        "/tasks?preset_domain=separator-coating&preset_ref_domains=solid-electrolyte&preset_goal=下一轮验证"
+    ).get_data(as_text=True)
+    assert re.search(r'name="reference_domains"\s+value="solid-electrolyte"\s+checked', preset_html)
+
+
+def test_pr5_xy_wide_table_export_library_search_and_sample_direct_edit(temp_pg):
+    """Verify X+Y wide-table export, unit/metric unification, cross-unit sample merge, library search & sample direct edit."""
+    from material_brain import export as mb_export
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+    csrf_tok = _csrf(client.get("/sources").get_data(as_text=True))
+
+    structured_draft = {
+        "title": "EPDM 配方 X+Y 建模验证论文",
+        "abstract_zh": "研究炭黑 N330 用量与硫化温度对 EPDM 撕裂、转矩与拉伸性能的影响。",
+        "source_meta": {
+            "original_title": "EPDM Compounding Study",
+            "doi": "10.1000/epdm-xy",
+            "year": "2024",
+            "venue": "Rubber Chemistry",
+        },
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "流变与撕裂性能",
+                "design": "固定生胶，变化填料",
+                "summary": "N330 提升撕裂与转矩",
+                "limit_text": "",
+                "samples": [
+                    {
+                        "sample_id": "S1",
+                        "name": "EPDM-CB50",
+                        "role": "实验组",
+                        "sample_type": "formulation",
+                        "process_route": "硫黄硫化",
+                        "material_family": "EPDM",
+                        "composition": "Keltan 6950C 100 phr; N330 50 phr; 硫黄 1.5 phr",
+                        "ingredients": [
+                            {
+                                "name": "EPDM",
+                                "role": "基体生胶",
+                                "grade": "Keltan 6950C",
+                                "amount_text": "100",
+                                "unit": "phr",
+                                "is_variable": False,
+                            },
+                            {
+                                "name": "炭黑 N330",
+                                "role": "补强填料",
+                                "grade": "N330",
+                                "amount_text": "50",
+                                "unit": "phr",
+                                "is_variable": True,
+                            },
+                            {
+                                "name": "硫黄",
+                                "role": "硫化剂",
+                                "grade": "",
+                                "amount_text": "1.5",
+                                "unit": "phr",
+                                "is_variable": False,
+                            },
+                        ],
+                        "process_params": [
+                            {
+                                "stage": "硫化",
+                                "param": "温度",
+                                "value_text": "180 → 150",
+                                "unit": "°C",
+                            },
+                            {
+                                "stage": "硫化",
+                                "param": "时间",
+                                "value_text": "1.25 t90",
+                                "unit": "min",
+                            },
+                        ],
+                    },
+                    {
+                        "sample_id": "S2",
+                        "name": "EPDM-CB30",
+                        "role": "对照组",
+                        "sample_type": "formulation",
+                        "process_route": "硫黄硫化",
+                        "material_family": "EPDM",
+                        "composition": "Keltan 6950C 100 phr; N330 30 phr; 硫黄 1.5 phr",
+                        "ingredients": [
+                            {
+                                "name": "EPDM",
+                                "role": "基体生胶",
+                                "grade": "Keltan 6950C",
+                                "amount_text": "100",
+                                "unit": "phr",
+                                "is_variable": False,
+                            },
+                            {
+                                "name": "炭黑 N330",
+                                "role": "补强填料",
+                                "grade": "N330",
+                                "amount_text": "30",
+                                "unit": "phr",
+                                "is_variable": True,
+                            },
+                        ],
+                        "process_params": [
+                            {"stage": "硫化", "param": "温度", "value_text": "160", "unit": "°C"}
+                        ],
+                    },
+                ],
+            },
+            {
+                "unit_id": "u2",
+                "ordinal": 2,
+                "question": "拉伸与预测验证",
+                "design": "同一物理配方 S1 在另一单元复测拉伸",
+                "summary": "S1 跨单元共享 sample_id",
+                "limit_text": "",
+                "samples": [
+                    {
+                        "sample_id": "S1",
+                        "name": "EPDM-CB50",
+                        "role": "实验组",
+                        "composition": "EPDM-CB50 简写",
+                    }
+                ],
+            },
+        ],
+        "measurements": [
+            {
+                "measurement_id": "m1",
+                "unit_id": "u1",
+                "sample_id": "S1",
+                "metric": "撕裂强度 (N/mm)",
+                "value_text": "48.5",
+                "unit": "",
+                "conditions": "23°C",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "locator_ids": ["L1"],
+            },
+            {
+                "measurement_id": "m2",
+                "unit_id": "u1",
+                "sample_id": "S2",
+                "metric": "撕裂强度 (kN/m)",
+                "value_text": "34",
+                "unit": "kN/m",
+                "conditions": "23°C",
+                "baseline_delta": "",
+                "data_origin": "plot_estimated",
+                "locator_ids": ["L1"],
+            },
+            {
+                "measurement_id": "m3",
+                "unit_id": "u1",
+                "sample_id": "S1",
+                "metric": "最大转矩 MH (N·m)",
+                "value_text": "2.45",
+                "unit": "N·m",
+                "conditions": "170°C",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "locator_ids": ["L1"],
+            },
+            {
+                "measurement_id": "m4",
+                "unit_id": "u2",
+                "sample_id": "S1",
+                "metric": "拉伸强度",
+                "value_text": "150",
+                "unit": "kgf/cm²",
+                "conditions": "ASTM D412",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "locator_ids": ["L1"],
+            },
+            {
+                "measurement_id": "m5",
+                "unit_id": "u2",
+                "sample_id": "S1",
+                "metric": "正硫化时间 t90 (min)",
+                "value_text": "28.97",
+                "unit": "min",
+                "conditions": "Arrhenius 拟合",
+                "baseline_delta": "",
+                "data_origin": "model_predicted",
+                "locator_ids": ["L1"],
+            },
+        ],
+        "findings": [
+            {
+                "finding_id": "f1",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "提高 N330 炭黑用量显著提高撕裂强度",
+                "conditions": "23°C",
+                "assessment": "supported",
+                "assessment_rationale": "实测数据支撑",
+                "evidence_basis": "experimental",
+                "measurement_ids": ["m1", "m2"],
+                "locator_ids": ["L1"],
+            }
+        ],
+        "locators": [
+            {
+                "locator_id": "L1",
+                "page": 2,
+                "section": "Table 1",
+                "quote": "Tear strength 48.5 N/mm vs 34 kN/m",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="elastomer-compound",
+            material_type="paper",
+            origin_kind="upload",
+            title=structured_draft["title"],
+            source_uri="",
+            file_name="epdm-xy.md",
+            file_sha256="sha-epdm-xy-1",
+            file_bytes=b"# epdm",
+            parsed_markdown="# epdm",
+            created_by="researcher",
+            status="confirmed",
+        )
+        conn.execute(
+            """
+            UPDATE materials
+               SET three_layer_draft = %s, confirmed_by = 'researcher',
+                   confirmed_at = clock_timestamp(), revision = revision + 1
+             WHERE material_id = %s
+            """,
+            (json.dumps(structured_draft), mat["material_id"]),
+        )
+        conn.commit()
+
+        # 1. X+Y Wide Table Export checks
+        headers, rows = mb_export.build_library_wide_table(conn, domain_code="elastomer-compound")
+        # Cross-unit S1 is merged into 1 row -> total 2 sample rows (S1, S2), NOT 3!
+        mat_rows = [r for r in rows if r[headers.index("素材ID")] == mat["material_id"]]
+        assert len(mat_rows) == 2
+
+        # Structured X columns present alongside Y columns
+        assert "工艺参数" in headers
+        assert "配方·基体生胶" in headers
+        assert "配方·补强填料" in headers
+        assert "配方·硫化剂" in headers
+        assert "工艺·硫化·温度" in headers
+        assert "工艺·硫化·时间" in headers
+
+        # Metric unit parens stripped & tear strength merged into ONE single column (no dual columns!)
+        tear_cols = [h for h in headers if "撕裂强度" in h]
+        assert tear_cols == ["撕裂强度"]
+        assert "最大转矩 MH" in headers
+        assert "正硫化时间 t90" in headers
+
+        s1_row = next(r for r in mat_rows if r[headers.index("样品名称")] == "EPDM-CB50")
+        s2_row = next(r for r in mat_rows if r[headers.index("样品名称")] == "EPDM-CB30")
+        assert "Keltan 6950C" in s1_row[headers.index("配方·基体生胶")]
+        assert "50 phr" in s1_row[headers.index("配方·补强填料")]
+        assert "180 → 150 °C" in s1_row[headers.index("工艺·硫化·温度")]
+        assert "1.25 t90 min" in s1_row[headers.index("工艺·硫化·时间")]
+        # Equivalent unit unification: kN/m -> N/mm, N·m -> dN·m (2.45 * 10 = 24.5), kgf/cm² -> MPa (150 * 0.0980665 ≈ 14.71)
+        assert "48.5 N/mm" in s1_row[headers.index("撕裂强度")]
+        assert "34 N/mm" in s2_row[headers.index("撕裂强度")]
+        assert "[图表估读]" in s2_row[headers.index("撕裂强度")]
+        assert "24.5 dN·m" in s1_row[headers.index("最大转矩 MH")]
+        assert "14.71 MPa" in s1_row[headers.index("拉伸强度")]
+        # model_predicted explicitly tagged
+        assert "[模型预测]" in s1_row[headers.index("正硫化时间 t90")]
+
+        # Library projection haystack includes ingredients & process_params
+        proj_ing = db.project_library_views(
+            conn, domain_code="elastomer-compound", query="Keltan 6950C", view="measurements"
+        )
+        assert proj_ing["filtered_measurements"] == 5
+        proj_pp = db.project_library_views(
+            conn, domain_code="elastomer-compound", query="180 → 150", view="measurements"
+        )
+        assert proj_pp["filtered_measurements"] == 4
+
+    # 2. Library HTML renders formula/process capsules + data_origin badges
+    lib_html = client.get("/library?view=measurements&domain=elastomer-compound").get_data(
+        as_text=True
+    )
+    assert "formula-chips" in lib_html
+    assert "炭黑 N330" in lib_html
+    assert "180 → 150" in lib_html
+    assert "模型预测" in lib_html
+    assert "图表估读" in lib_html
+
+    # 3. Detail page reading view renders ingredients & process_params subtables
+    mid = mat["material_id"]
+    read_html = client.get(f"/sources/{mid}").get_data(as_text=True)
+    assert "sub-table-readonly" in read_html
+    assert "Keltan 6950C" in read_html
+    assert "1.25 t90" in read_html
+    assert "模型预测" in read_html
+
+    # 4. Detail page direct edit updates samples (name/role/sample_type/route/family/composition/ingredients/process_params) & data_origin
+    edit_html = client.get(f"/sources/{mid}?mode=edit").get_data(as_text=True)
+    assert 'name="unit_0_sample_0_name"' in edit_html
+    assert 'name="unit_0_sample_0_ing_0_name"' in edit_html
+    assert 'name="unit_0_sample_0_pp_0_param"' in edit_html
+
+    res_edit = client.post(
+        f"/sources/{mid}/confirm",
+        data={
+            "_csrf": csrf_tok,
+            "edit_mode": "structured",
+            "title": "EPDM 配方 X+Y 建模验证论文（直编更新）",
+            "abstract_zh": structured_draft["abstract_zh"],
+            "unit_0_sample_0_name": "EPDM-CB55-Updated",
+            "unit_0_sample_0_role": "核心实验组",
+            "unit_0_sample_0_sample_type": "formulation",
+            "unit_0_sample_0_process_route": "过氧化物硫化",
+            "unit_0_sample_0_material_family": "EPDM/炭黑",
+            "unit_0_sample_0_composition": "Keltan 6950C 100 phr; N330 55 phr; DCP 2.5 phr",
+            "unit_0_sample_0_has_ing_editor": "1",
+            "unit_0_sample_0_ing_0_role": "基体生胶",
+            "unit_0_sample_0_ing_0_name": "EPDM",
+            "unit_0_sample_0_ing_0_grade": "Keltan 6950C",
+            "unit_0_sample_0_ing_0_amount_text": "100",
+            "unit_0_sample_0_ing_0_unit": "phr",
+            "unit_0_sample_0_ing_1_role": "补强填料",
+            "unit_0_sample_0_ing_1_name": "炭黑 N330",
+            "unit_0_sample_0_ing_1_grade": "N330",
+            "unit_0_sample_0_ing_1_amount_text": "55",
+            "unit_0_sample_0_ing_1_unit": "phr",
+            "unit_0_sample_0_ing_1_is_variable": "1",
+            "unit_0_sample_0_has_pp_editor": "1",
+            "unit_0_sample_0_pp_0_stage": "后硫化",
+            "unit_0_sample_0_pp_0_param": "温度",
+            "unit_0_sample_0_pp_0_value_text": "150",
+            "unit_0_sample_0_pp_0_unit": "°C",
+            "meas_4_data_origin": "derived",
+        },
+        follow_redirects=False,
+    )
+    assert res_edit.status_code == 303
+
+    with db.connect() as conn:
+        updated = db.get_material(conn, mid)
+        s0_new = updated["three_layer_draft"]["study_units"][0]["samples"][0]
+        assert s0_new["name"] == "EPDM-CB55-Updated"
+        assert s0_new["process_route"] == "过氧化物硫化"
+        assert len(s0_new["ingredients"]) == 2
+        assert s0_new["ingredients"][1]["amount_text"] == "55"
+        assert s0_new["ingredients"][1]["is_variable"] is True
+        assert s0_new["process_params"] == [
+            {"stage": "后硫化", "param": "温度", "value_text": "150", "unit": "°C"}
+        ]
+        assert updated["three_layer_draft"]["measurements"][4]["data_origin"] == "derived"
+
+    # Invalid sample edit is rejected by validate_three_layer (400)
+    res_bad = client.post(
+        f"/sources/{mid}/edit",
+        data={
+            "_csrf": csrf_tok,
+            "edit_mode": "structured",
+            "unit_0_sample_0_has_ing_editor": "1",
+            "unit_0_sample_0_ing_0_role": "硫化剂",
+            "unit_0_sample_0_ing_0_name": "",
+            "unit_0_sample_0_ing_0_amount_text": "2",
+            "unit_0_sample_0_ing_0_unit": "phr",
+        },
+    )
+    assert res_bad.status_code == 400
+    assert "校验未通过" in res_bad.get_data(as_text=True)
+
+    # 5. Cross-domain column explosion guard: >=20 structured samples with many rare roles stay bounded
+    with db.connect() as conn:
+        many_samples = []
+        for idx in range(22):
+            many_samples.append(
+                {
+                    "sample_id": f"X-{idx}",
+                    "name": f"Sample-{idx}",
+                    "role": "实验组",
+                    "composition": f"EPDM 100 + rare_{idx}",
+                    "ingredients": [
+                        {
+                            "name": "EPDM",
+                            "role": "基体生胶",
+                            "grade": "",
+                            "amount_text": "100",
+                            "unit": "phr",
+                            "is_variable": False,
+                        },
+                        {
+                            "name": f"RareAdd-{idx}",
+                            "role": f"稀有槽位_{idx}",
+                            "grade": "",
+                            "amount_text": "1",
+                            "unit": "phr",
+                            "is_variable": True,
+                        },
+                    ],
+                }
+            )
+        bulk_draft = {
+            "title": "批量配方列爆炸防护验证",
+            "abstract_zh": "验证跨域全量导出时稀有 X 槽位受阈值与上限控制。",
+            "study_units": [
+                {
+                    "unit_id": "u1",
+                    "ordinal": 1,
+                    "question": "列上限防护",
+                    "design": "22 组样品",
+                    "summary": "防列爆炸",
+                    "limit_text": "",
+                    "samples": many_samples,
+                }
+            ],
+            "measurements": [],
+            "findings": [],
+            "locators": [
+                {
+                    "locator_id": "L1",
+                    "page": 1,
+                    "section": "S1",
+                    "quote": "22 formulations",
+                    "evidence_role": "supports",
+                }
+            ],
+        }
+        mat_bulk = db.create_material(
+            conn,
+            domain_code="elastomer-compound",
+            material_type="paper",
+            origin_kind="upload",
+            title=bulk_draft["title"],
+            source_uri="",
+            file_name="bulk-x.md",
+            file_sha256="sha-bulk-x-guard",
+            file_bytes=b"# bulk",
+            parsed_markdown="# bulk",
+            created_by="researcher",
+            status="confirmed",
+        )
+        conn.execute(
+            """
+            UPDATE materials
+               SET three_layer_draft = %s, confirmed_by = 'researcher',
+                   confirmed_at = clock_timestamp(), revision = revision + 1
+             WHERE material_id = %s
+            """,
+            (json.dumps(bulk_draft), mat_bulk["material_id"]),
+        )
+        conn.commit()
+        all_headers, _ = mb_export.build_library_wide_table(conn, domain_code="")
+        ing_headers = [h for h in all_headers if h.startswith("配方·")]
+        assert "配方·基体生胶" in ing_headers
+        assert len(ing_headers) <= mb_export.MAX_INGREDIENT_X_COLS
+        # Single-occurrence rare roles must be pruned in cross-domain >=20 structured export
+        assert not any(h.startswith("配方·稀有槽位_") for h in ing_headers)
+
+
+def test_worker_ignores_deleted_reference_domains_and_trigger_syncs_primary_update(temp_pg):
+    from material_brain.worker import _execute_claimed_run
+
+    with db.connect() as conn:
+        db.create_domain(conn, "temp-ref-domain", "临时参考领域")
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="主域变更触发器测试文献",
+            source_uri="",
+            file_name="primary-update.pdf",
+            file_sha256="sha-primary-update-trigger",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 1\n\ntest",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("主域变更触发器测试文献"),
+        )
+        # Update primary domain directly in SQL; trigger must demote old primary and promote new primary.
+        conn.execute(
+            "UPDATE materials SET domain_code = %s WHERE material_id = %s",
+            ("elastomer-compound", mat["material_id"]),
+        )
+        doms = db.list_material_domains(conn, mat["material_id"])
+        by_code = {d["domain_code"]: d["is_primary"] for d in doms}
+        assert by_code["elastomer-compound"] is True
+        assert by_code["separator-coating"] is False
+
+        # Create rd_task with valid + deleted reference domains
+        task = db.create_rd_task(
+            conn,
+            domain_code="elastomer-compound",
+            goal_input="验证已失效参考领域不阻断方案生成",
+            created_by="researcher",
+            reference_domains=["separator-coating", "temp-ref-domain"],
+        )
+        conn.execute("DELETE FROM domains WHERE domain_code = 'temp-ref-domain'")
+        run_id = db.enqueue_run(conn, "rd_plan", task["task_id"], task["revision"], "researcher")
+        conn.commit()
+        run_row = conn.execute("SELECT * FROM agent_runs WHERE run_id = %s", (run_id,)).fetchone()
+
+    def _fake_rd_runner(prompt, schema, setup_fn, settings, *, stage="", model_override=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            setup_fn(Path(tmp))
+            catalog = (Path(tmp) / "source" / "00_catalog.md").read_text(encoding="utf-8")
+            assert "separator-coating" in catalog
+            assert "temp-ref-domain" not in catalog
+        return (
+            {
+                "generated_title": "容错失效参考领域方案",
+                "hypothesis": "忽略已删除参考域后仍可正常生成方案。",
+                "evidence_citations": [],
+                "experimental_matrix": [
+                    {
+                        "sample_name": "E1",
+                        "role": "实验组",
+                        "formulation_or_process": "EPDM 100 phr + DCP 2 phr",
+                        "expected_effect": "正常硫化",
+                    }
+                ],
+                "test_protocol": "ASTM D412",
+                "success_criteria": [
+                    {
+                        "metric": "拉伸强度",
+                        "target": ">= 15",
+                        "unit": "MPa",
+                        "method": "ASTM D412",
+                    }
+                ],
+                "risk_boundaries": "跨领域引用已降级过滤失效域。",
+            },
+            {
+                "stage": stage,
+                "agent": "openai_responses",
+                "model": "gpt-6.3-astra",
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+                "total_cost_usd": None,
+                "duration_ms": 10,
+            },
+        )
+
+    _execute_claimed_run(run_row, db.connect, runner=_fake_rd_runner)
+    with db.connect() as conn:
+        updated_task = db.get_rd_task(conn, task["task_id"])
+        assert updated_task["plan_status"] == "waiting_human"
+        assert updated_task["title"] == "容错失效参考领域方案"

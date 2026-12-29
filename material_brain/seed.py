@@ -8,30 +8,34 @@ from . import db
 
 
 def seed_demo(conn, actor: str = "researcher") -> None:
-    """Ensure 1 waiting_human rubber experiment record and 1 MB-RD-XXXX waiting_human task exist."""
-    demo_rubber = {
-        "title": "药用氯化丁基橡胶瓶塞硅化工艺优化实验记录",
-        "abstract_zh": "对比 1.5% 与 3.0% 硅油喷涂浓度对 20-G 针头穿刺落屑发生率与平均颗粒宽度的影响。",
+    """Ensure 1 waiting_human EPDM compound experiment record and 1 MB-RD-XXXX waiting_human task exist."""
+    demo_elastomer = {
+        "title": "过氧化物硫化 EPDM 混炼胶补强与压缩永久变形优化实验记录",
+        "abstract_zh": "对比 2.5 phr 与 3.5 phr DCP 交联体系在白炭黑补强 EPDM 混炼胶中的拉伸强度、断裂伸长率及 100°C/24 h 压缩永久变形表现。",
         "study_units": [
             {
                 "unit_id": "u1",
                 "ordinal": 1,
-                "question": "降低硅油喷涂浓度至 1.5% 能否在不升高穿刺力的前提下降低落屑率？",
-                "design": "同批次氯化丁基胶塞分别采用 1.5% 与 3.0% 硅油喷涂后 121°C 灭菌，使用 20-G 针头穿刺 10 次。",
-                "summary": "1.5% 硅油组落屑发生率降至 1.2%，平均颗粒宽度 38 um；3.0% 组存在硅油聚集风险。",
-                "limit_text": "样本量每组 50 枚，仅覆盖 20-G 针头。",
+                "question": "将 DCP 用量从 2.5 phr 提高至 3.5 phr 能否在保持断裂伸长率 > 300% 的前提下降低 EPDM 压缩永久变形？",
+                "design": "以 EPDM 4045 100 phr、沉淀白炭黑 45 phr、硅烷偶联剂 Si-69 3 phr、石蜡油 20 phr 为基础配方，分别加入 2.5 phr 与 3.5 phr DCP，170°C × 15 min 模压硫化。",
+                "summary": "3.5 phr DCP 组拉伸强度升至 14.8 MPa，100°C/24 h 压缩永久变形降至 18.5%，断裂伸长率保持 340%。",
+                "limit_text": "仅测试 170°C 一段模压硫化，未考察二段热空气后硫化对压缩永久变形的进一步改善。",
                 "samples": [
                     {
                         "sample_id": "s1",
-                        "name": "CIIR-Si-3.0%",
+                        "name": "EPDM-DCP-2.5",
                         "role": "当前基线",
-                        "composition": "氯化丁基 + 3.0% 硅油",
+                        "composition": "EPDM 4045 100 phr + 白炭黑 45 phr + Si-69 3 phr + 石蜡油 20 phr + DCP 2.5 phr；170°C × 15 min 硫化",
+                        "process_route": "过氧化物硫化",
+                        "material_family": "EPDM",
                     },
                     {
                         "sample_id": "s2",
-                        "name": "CIIR-Si-1.5%",
+                        "name": "EPDM-DCP-3.5",
                         "role": "优化配方",
-                        "composition": "氯化丁基 + 1.5% 硅油",
+                        "composition": "EPDM 4045 100 phr + 白炭黑 45 phr + Si-69 3 phr + 石蜡油 20 phr + DCP 3.5 phr；170°C × 15 min 硫化",
+                        "process_route": "过氧化物硫化",
+                        "material_family": "EPDM",
                     },
                 ],
             }
@@ -41,11 +45,11 @@ def seed_demo(conn, actor: str = "researcher") -> None:
                 "measurement_id": "m1",
                 "unit_id": "u1",
                 "sample_id": "s2",
-                "metric": "落屑发生率",
-                "value_text": "1.2",
-                "unit": "%",
-                "conditions": "20-G 针头, 10 次穿刺, 121°C 灭菌后",
-                "baseline_delta": "较 3.0% 基线降低 2.2 pct",
+                "metric": "拉伸强度",
+                "value_text": "14.8",
+                "unit": "MPa",
+                "conditions": "23°C, ISO 37 哑铃型试样, 500 mm/min",
+                "baseline_delta": "较 2.5 phr 基线提升 1.6 MPa",
                 "locator_ids": ["l1"],
             }
         ],
@@ -54,8 +58,8 @@ def seed_demo(conn, actor: str = "researcher") -> None:
                 "finding_id": "f1",
                 "unit_id": "u1",
                 "relation_to_l1": "supports",
-                "statement": "将硅油喷涂浓度降至 1.5% 可显著降低灭菌后穿刺落屑发生率。",
-                "conditions": "20-G 针头穿刺，每组 50 枚",
+                "statement": "将过氧化物 DCP 用量提高至 3.5 phr 可显著提升白炭黑补强 EPDM 混炼胶拉伸强度并降低高温压缩永久变形。",
+                "conditions": "170°C × 15 min 模压硫化，白炭黑 45 phr 体系",
                 "assessment": "unassessed",
                 "assessment_rationale": "待研发员对照原始实验台账核实后确认。",
                 "measurement_ids": ["m1"],
@@ -67,17 +71,17 @@ def seed_demo(conn, actor: str = "researcher") -> None:
                 "locator_id": "l1",
                 "page": 1,
                 "section": "试验记录表",
-                "quote": "1.5% 硅油喷涂组 20-G 针头穿刺 10 次落屑率 1.2%，平均颗粒宽度 38 um。",
+                "quote": "EPDM-DCP-3.5 组 170°C × 15 min 硫化后拉伸强度 14.8 MPa，断裂伸长率 340%，100°C/24 h 压缩永久变形 18.5%。",
                 "evidence_role": "supports",
             }
         ],
     }
-    demo_rubber_audit = {
+    demo_elastomer_audit = {
         "schema_valid": True,
         "closure_errors": [],
         "precision_rate": 0.94,
         "recall_rate": 0.65,
-        "summary": "落屑率数值准确，但遗漏了原文中“平均颗粒宽度 38 μm”的定量实测，建议直接修改补充后确认入库。",
+        "summary": "拉伸强度数值准确，但遗漏了原文中“100°C/24 h 压缩永久变形 18.5%”的定量实测，建议直接修改补充后确认入库。",
         "flagged_items": [
             {
                 "target_id": "f1",
@@ -88,9 +92,9 @@ def seed_demo(conn, actor: str = "researcher") -> None:
         ],
         "missed_candidates": [
             {
-                "description": "遗漏 CIIR-Si-1.5% 平均颗粒宽度 38 um 定量实测",
+                "description": "遗漏 EPDM-DCP-3.5 100°C/24 h 压缩永久变形 18.5% 定量实测",
                 "page": 1,
-                "quote": "平均颗粒宽度 38 um",
+                "quote": "100°C/24 h 压缩永久变形 18.5%",
             }
         ],
     }
@@ -101,16 +105,16 @@ def seed_demo(conn, actor: str = "researcher") -> None:
             parsed_markdown, three_layer_draft, audit_report, status, revision, created_by
         )
         VALUES (
-            'demo-rubber-exp', 'medical-rubber', 'experiment_record', 'upload', %s,
+            'demo-elastomer-exp', 'elastomer-compound', 'experiment_record', 'upload', %s,
             %s, %s, %s, 'waiting_human', 1, %s
         )
         ON CONFLICT (material_id) DO NOTHING
         """,
         (
-            demo_rubber["title"],
-            "## Page 1\n\n试验记录表：同批次氯化丁基胶塞经 121°C 湿热灭菌。\n3.0% 硅油组 20-G 针头穿刺 10 次落屑率 3.4%，平均颗粒宽度 52 um。\n1.5% 硅油喷涂组 20-G 针头穿刺 10 次落屑率 1.2%，平均颗粒宽度 38 um。",
-            Jsonb(demo_rubber),
-            Jsonb(demo_rubber_audit),
+            demo_elastomer["title"],
+            "## Page 1\n\n试验记录表：EPDM 4045（100 phr）/ 沉淀白炭黑（45 phr）/ Si-69（3 phr）/ 石蜡油（20 phr），170°C × 15 min 模压硫化。\nEPDM-DCP-2.5 组拉伸强度 13.2 MPa，断裂伸长率 395%，100°C/24 h 压缩永久变形 26.4%。\nEPDM-DCP-3.5 组 170°C × 15 min 硫化后拉伸强度 14.8 MPa，断裂伸长率 340%，100°C/24 h 压缩永久变形 18.5%。",
+            Jsonb(demo_elastomer),
+            Jsonb(demo_elastomer_audit),
             actor,
         ),
     )

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import http.client
 import io
+import json
 import socket
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -700,3 +703,692 @@ def test_run_material_pipeline_sandbox_optimizations(tmp_path: Path):
 
     assert inspected["material_closure_repair"]["has_img_dir"] is False
     assert inspected["material_closure_repair"]["has_png"] is False
+
+
+def _make_docx_with_styles(doc_xml: str, styles_xml: str | None = None) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("word/document.xml", doc_xml)
+        if styles_xml is not None:
+            zf.writestr("word/styles.xml", styles_xml)
+    return buf.getvalue()
+
+
+def test_docx_heading_styles_lists_and_page_splitting():
+    import re
+
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:style w:type="paragraph" w:styleId="Normal">'
+        '<w:name w:val="Normal"/>'
+        "</w:style>"
+        '<w:style w:type="paragraph" w:styleId="Heading1">'
+        '<w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>'
+        '<w:pPr><w:outlineLvl w:val="0"/></w:pPr>'
+        "</w:style>"
+        '<w:style w:type="paragraph" w:styleId="CustomH1">'
+        '<w:name w:val="章标题"/><w:basedOn w:val="Heading1"/>'
+        "</w:style>"
+        '<w:style w:type="paragraph" w:styleId="ZhHeading2">'
+        '<w:name w:val="标题 2"/><w:basedOn w:val="Normal"/>'
+        "</w:style>"
+        '<w:style w:type="paragraph" w:styleId="Heading4">'
+        '<w:name w:val="heading 4"/><w:pPr><w:outlineLvl w:val="3"/></w:pPr>'
+        "</w:style>"
+        '<w:style w:type="paragraph" w:styleId="TOCHeading">'
+        '<w:name w:val="TOC Heading"/><w:basedOn w:val="Heading1"/>'
+        '<w:pPr><w:outlineLvl w:val="9"/></w:pPr>'
+        "</w:style>"
+        '<w:style w:type="paragraph" w:styleId="ListBullet">'
+        '<w:name w:val="List Bullet"/>'
+        "</w:style>"
+        "</w:styles>"
+    )
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body>"
+        '<w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr><w:r><w:t>目录</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="CustomH1"/></w:pPr><w:r><w:t>一、硫化体系机理</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="ZhHeading2"/></w:pPr><w:r><w:t>1.1 促进剂协同</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:outlineLvl w:val="2"/></w:pPr><w:r><w:t>1.1.1 直接大纲三级</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading4"/></w:pPr><w:r><w:t>四级小标题</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+        "<w:r><w:t>编号列表项 A</w:t></w:r></w:p>"
+        '<w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr>'
+        "<w:r><w:t>样式列表项 B</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>第一行</w:t><w:br/><w:t>第二行</w:t></w:r></w:p>"
+        "</w:body></w:document>"
+    )
+    pages, full = parser.parse_source_bytes(
+        "mech.docx", _make_docx_with_styles(doc_xml, styles_xml)
+    )
+    assert len(pages) == 1
+    assert "### 一、硫化体系机理" in full
+    assert "#### 1.1 促进剂协同" in full
+    assert "##### 1.1.1 直接大纲三级" in full
+    assert "###### 四级小标题" in full
+    # TOCHeading (outlineLvl=9) must NOT become a heading
+    assert "### 目录" not in full
+    assert "\n目录\n" in full
+    # List markers and <w:br/> line breaks preserved
+    assert "- 编号列表项 A" in full
+    assert "- 样式列表项 B" in full
+    assert "第一行\n第二行" in full
+    # No heading collides with `## Page N`
+    h2_lines = re.findall(r"^## (.+)$", full, re.M)
+    assert h2_lines == ["Page 1"]
+
+    # XXE guard on word/styles.xml
+    xxe_styles = '<!DOCTYPE foo [<!ENTITY xxe "boom">]><w:styles/>'
+    with pytest.raises(parser.SourceParseError, match="XML 实体"):
+        parser.parse_source_bytes("xxe-style.docx", _make_docx_with_styles(doc_xml, xxe_styles))
+
+    # _split_text_pages prefers heading boundaries and preserves parent section context
+    long_doc = "\n\n".join(
+        [
+            "### 第一章 硫化体系",
+            "#### 1.1 氧化锌活化",
+            "活化机理正文。" * 40,
+            "#### 1.2 促进剂吸附",
+            "吸附机理正文。" * 40,
+            "### 第二章 填料网络",
+            "#### 2.1 白炭黑偶联",
+            "偶联机理正文。" * 30,
+        ]
+    )
+    split_pages = parser._split_text_pages(long_doc, chars_per_page=380)
+    assert len(split_pages) >= 2
+    # Page 2 starts cleanly at a heading (1.2) and inherits active parent chapter (第一章 硫化体系)
+    assert "> [续接章节：第一章 硫化体系]" in split_pages[1]
+    assert "#### 1.2 促进剂吸附" in split_pages[1]
+    # No page ends with an orphaned heading
+    for pg in split_pages:
+        non_empty = [ln.strip() for ln in pg.splitlines() if ln.strip()]
+        assert not re.match(r"^#{3,6}\s+", non_empty[-1])
+
+    # Real Dr. Wu.docx regression check (when local Archive fixture is available)
+    dr_wu_path = Path("/Users/feng/Codes/ai4mater/Archive/EPDM橡胶中添加剂相互作用关系-Dr. Wu.docx")
+    if dr_wu_path.is_file():
+        dw_pages, dw_full = parser.parse_source_bytes(dr_wu_path.name, dr_wu_path.read_bytes())
+        assert len(re.findall(r"^### .+$", dw_full, re.M)) == 7
+        assert len(re.findall(r"^#### .+$", dw_full, re.M)) == 13
+        assert len(re.findall(r"^\| ---", dw_full, re.M)) == 4
+        assert all(m.startswith("Page ") for m in re.findall(r"^## (.+)$", dw_full, re.M))
+        assert len(dw_pages) >= 2
+
+
+def test_expert_note_closure_evidence_basis_and_prompts(tmp_path: Path):
+    import json
+
+    assert "expert_note" in schemas.MATERIAL_TYPES
+    assert schemas.EVIDENCE_BASIS_VALUES == (
+        "experimental",
+        "mechanistic_prior",
+        "literature_review",
+    )
+    assert set(schemas.EVIDENCE_BASIS_LABELS.keys()) == set(schemas.EVIDENCE_BASIS_VALUES)
+
+    # Inference defaults for legacy findings without evidence_basis
+    assert schemas.infer_evidence_basis({"measurement_ids": ["m1"]}, material_type="paper") == (
+        "experimental"
+    )
+    assert schemas.infer_evidence_basis({"measurement_ids": []}, material_type="expert_note") == (
+        "mechanistic_prior"
+    )
+    assert schemas.infer_evidence_basis({"measurement_ids": []}, material_type="paper") == (
+        "literature_review"
+    )
+    assert (
+        schemas.infer_evidence_basis(
+            {"evidence_basis": "mechanistic_prior", "measurement_ids": ["m1"]},
+            material_type="paper",
+        )
+        == "mechanistic_prior"
+    )
+
+    # Expert note with empty samples & empty measurements passes validation cleanly
+    expert_doc = {
+        "title": "EPDM 添加剂相互作用机理笔记",
+        "abstract_zh": "总结硫磺硫化 EPDM 中 ZnO、促进剂、填料与防老剂的交互作用机理。",
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "炭黑如何影响促进剂有效浓度？",
+                "design": "定性机理归纳（无实测样品）",
+                "summary": "高比表面积炭黑吸附极性促进剂，可能延迟焦烧并改变有效交联密度。",
+                "limit_text": "具体效应取决于炭黑比表面积与表面含氧基团，非必然单调。",
+                "samples": [],
+            }
+        ],
+        "measurements": [],
+        "findings": [
+            {
+                "finding_id": "f1",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "高比表面积炭黑对极性促进剂的吸附会降低基体中有效促进剂浓度。",
+                "conditions": "硫磺硫化 EPDM 体系，炭黑高比表面积工况",
+                "assessment": "supported_limited",
+                "assessment_rationale": "专家长期配方经验总结，需按具体牌号实验验证。",
+                "evidence_basis": "mechanistic_prior",
+                "measurement_ids": [],
+                "locator_ids": ["l1"],
+            }
+        ],
+        "locators": [
+            {
+                "locator_id": "l1",
+                "page": 1,
+                "section": "三、填料与硫化体系的相互作用 / 3.1 炭黑与促进剂",
+                "quote": "炭黑表面吸附极性促进剂，导致基体中有效促进剂浓度下降。",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+    assert schemas.validate_three_layer(expert_doc) == []
+
+    # Invalid evidence_basis rejected
+    bad_eb = json.loads(json.dumps(expert_doc))
+    bad_eb["findings"][0]["evidence_basis"] = "guessed_prior"
+    assert any("evidence_basis" in e for e in schemas.validate_three_layer(bad_eb))
+
+    # Empty string evidence_basis rejected
+    bad_eb_empty = json.loads(json.dumps(expert_doc))
+    bad_eb_empty["findings"][0]["evidence_basis"] = ""
+    assert any("evidence_basis" in e for e in schemas.validate_three_layer(bad_eb_empty))
+
+    # Legacy document without evidence_basis stays valid
+    legacy_doc = sample_three_layer()
+    assert "evidence_basis" not in legacy_doc["findings"][0]
+    assert schemas.validate_three_layer(legacy_doc) == []
+
+    # Pipeline prompt injection & auto-refine guard for expert_note
+    seen_prompts: dict[str, str] = {}
+    extract_calls = 0
+
+    def _expert_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        nonlocal extract_calls
+        seen_prompts[stage] = prompt
+        if stage == "material_extract":
+            extract_calls += 1
+            return expert_doc, {"stage": stage}
+        if stage == "material_audit":
+            return {
+                "precision_rate": 0.94,
+                "recall_rate": 0.88,
+                "summary": "机理完整，原文无实测数据。",
+                "flagged_items": [],
+                "missed_candidates": [
+                    {"description": "原文缺少实测数据与图表读数", "page": 1, "quote": "无"}
+                ],
+            }, {"stage": stage}
+        raise AssertionError(f"unexpected stage: {stage}")
+
+    draft, audit, _ = agent.run_material_pipeline(
+        {
+            "material_id": "mat-expert-1",
+            "domain_code": "elastomer-compound",
+            "material_type": "expert_note",
+            "title": "EPDM 机理笔记",
+            "parsed_markdown": "## Page 1\n\n### 三、填料\n\n#### 3.1 炭黑与促进剂\n\n机理正文。",
+        },
+        {
+            "domain_code": "elastomer-compound",
+            "name": "弹性体混炼胶配方",
+            "description": "弹性体混炼胶",
+            "focus_hints": "硫化流变与压缩永久变形",
+            "standard_metrics": "拉伸强度 (MPa)",
+            "formulation_slots": "生胶、填料、硫化剂",
+        },
+        {"auto_refine_rounds": 2, "agent_profiles": {}},
+        run_options={"refine_mode": "thorough"},
+        runner=_expert_runner,
+    )
+    assert draft["measurements"] == []
+    assert draft["study_units"][0]["samples"] == []
+    assert "expert_note" in seen_prompts["material_extract"]
+    assert "mechanistic_prior" in seen_prompts["material_extract"]
+    assert "严禁" in seen_prompts["material_extract"]
+    assert "expert_note" in seen_prompts["material_audit"]
+    assert "recall_rate" in seen_prompts["material_audit"]
+    # Should NOT trigger wasteful auto-refine when audit only notes missing measurements/charts
+    assert extract_calls == 1
+    assert audit["auto_refined_rounds"] == 0
+
+    # Negative: if expert_note audit flags a real defect (e.g., forged samples), auto-refine DOES trigger
+    assert (
+        agent._needs_auto_refine(
+            {
+                "precision_rate": 0.85,
+                "recall_rate": 0.90,
+                "flagged_items": [{"issue": "草稿在无实测原文中伪造了 5 个概念样品"}],
+                "missed_candidates": [],
+            },
+            round_no=1,
+            material_type="expert_note",
+        )
+        is True
+    )
+
+    # rd_plan sandbox findings.tsv carries evidence_basis column
+    captured_tsv = {}
+
+    def _plan_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        sb = tmp_path / "rd_plan_sb"
+        sb.mkdir(parents=True, exist_ok=True)
+        sandbox_setup(sb)
+        captured_tsv["findings"] = (sb / "source" / "findings.tsv").read_text(encoding="utf-8")
+        captured_tsv["expert_card"] = json.loads(
+            (sb / "source" / "materials" / "mat-expert-1.json").read_text(encoding="utf-8")
+        )
+        return {
+            "generated_title": "EPDM 促进剂吸附抑制验证",
+            "hypothesis": "调节炭黑与促进剂配比",
+            "evidence_citations": [
+                {"material_id": "mat-expert-1", "item_id": "f1", "relevance": "机理先验"}
+            ],
+            "experimental_matrix": [
+                {
+                    "sample_name": "E1",
+                    "role": "实验组",
+                    "formulation_or_process": "EPDM 100 + CB 50 + CBS 1.5",
+                    "expected_effect": "稳定焦烧",
+                }
+            ],
+            "test_protocol": "170°C MDR",
+            "success_criteria": [
+                {"metric": "焦烧时间 ts2", "target": ">= 2.0", "unit": "min", "method": "MDR"}
+            ],
+            "risk_boundaries": "机理先验需实验验证",
+        }, {"stage": stage}
+
+    agent.run_rd_plan_pipeline(
+        {"task_id": "MB-RD-9999", "domain_code": "elastomer-compound", "goal_input": "优化焦烧"},
+        {
+            "domain_code": "elastomer-compound",
+            "name": "弹性体混炼胶配方",
+            "description": "弹性体",
+            "focus_hints": "焦烧",
+            "standard_metrics": "焦烧时间 ts2 (min)",
+            "formulation_slots": "生胶、填料",
+        },
+        [
+            {
+                "material_id": "mat-expert-1",
+                "title": "EPDM 机理笔记",
+                "material_type": "expert_note",
+                "three_layer_draft": expert_doc,
+            },
+            {
+                "material_id": "mat-legacy-1",
+                "title": "存量实测论文",
+                "material_type": "paper",
+                "three_layer_draft": legacy_doc,
+            },
+        ],
+        {"agent_profiles": {}},
+        runner=_plan_runner,
+    )
+    lines = captured_tsv["findings"].splitlines()
+    assert lines[0] == (
+        "material_id\tdomain_code\tfinding_id\trelation\tassessment\tevidence_basis\tstatement\tconditions"
+    )
+    assert any(
+        "mat-expert-1\telastomer-compound\tf1\tsupports\tsupported_limited\tmechanistic_prior\t"
+        in ln
+        for ln in lines
+    )
+    assert any(
+        "mat-legacy-1\telastomer-compound\tf1\tsupports\tsupported\texperimental\t" in ln
+        for ln in lines
+    )
+    assert captured_tsv["expert_card"]["findings"][0]["evidence_basis"] == "mechanistic_prior"
+
+
+def test_structured_ingredients_process_params_sample_type_and_data_origin_validation():
+    # Legacy doc without any PR 5 optional fields remains 100% valid
+    legacy = sample_three_layer("存量兼容验证")
+    assert schemas.validate_three_layer(legacy) == []
+
+    # Rich structured sample with ingredients, process_params, sample_type, and data_origin
+    doc = sample_three_layer("EPDM 结构化配方")
+    s0 = doc["study_units"][0]["samples"][0]
+    s0["sample_type"] = "formulation"
+    s0["ingredients"] = [
+        {
+            "name": "EPDM",
+            "role": "基体生胶",
+            "grade": "Keltan 6950C",
+            "amount_text": "100",
+            "unit": "phr",
+            "is_variable": False,
+        },
+        {
+            "name": "炭黑 N330",
+            "role": "补强填料",
+            "grade": "N330",
+            "amount_text": "50",
+            "unit": "phr",
+            "is_variable": True,
+        },
+        {
+            "name": "氧化锌",
+            "role": "活化剂",
+            "grade": "工业级",
+            "amount_text": "5",
+            "unit": "phr",
+            "is_variable": False,
+        },
+    ]
+    s0["process_params"] = [
+        {"stage": "硫化", "param": "温度", "value_text": "180 → 150", "unit": "°C"},
+        {"stage": "硫化", "param": "时间", "value_text": "1.25 t90", "unit": "min"},
+    ]
+    doc["study_units"][0]["samples"][1]["sample_type"] = "precursor"
+    doc["measurements"][0]["data_origin"] = "plot_estimated"
+    assert schemas.validate_three_layer(doc) == []
+
+    # Verify OpenAI strict=False & additionalProperties=False schema invariants on new items
+    sample_props = schemas.THREE_LAYER_SCHEMA["properties"]["study_units"]["items"]["properties"][
+        "samples"
+    ]["items"]["properties"]
+    assert sample_props["ingredients"]["items"]["additionalProperties"] is False
+    assert sample_props["process_params"]["items"]["additionalProperties"] is False
+    assert set(sample_props["sample_type"]["enum"]) == set(schemas.SAMPLE_TYPE_VALUES)
+    meas_props = schemas.THREE_LAYER_SCHEMA["properties"]["measurements"]["items"]["properties"]
+    assert set(meas_props["data_origin"]["enum"]) == set(schemas.DATA_ORIGIN_VALUES)
+
+    # Negative validation checks
+    bad_st = copy.deepcopy(doc)
+    bad_st["study_units"][0]["samples"][0]["sample_type"] = "invalid_type"
+    assert any("sample_type" in e for e in schemas.validate_three_layer(bad_st))
+
+    bad_ing_name = copy.deepcopy(doc)
+    bad_ing_name["study_units"][0]["samples"][0]["ingredients"][0]["name"] = "   "
+    assert any(
+        "ingredients[0]" in e and "name" in e for e in schemas.validate_three_layer(bad_ing_name)
+    )
+
+    bad_ing_bool = copy.deepcopy(doc)
+    bad_ing_bool["study_units"][0]["samples"][0]["ingredients"][0]["is_variable"] = "yes"
+    assert any("is_variable" in e for e in schemas.validate_three_layer(bad_ing_bool))
+
+    bad_ing_extra = copy.deepcopy(doc)
+    bad_ing_extra["study_units"][0]["samples"][0]["ingredients"][0]["extra_col"] = "x"
+    assert any("未知字段" in e for e in schemas.validate_three_layer(bad_ing_extra))
+
+    bad_pp = copy.deepcopy(doc)
+    bad_pp["study_units"][0]["samples"][0]["process_params"][0]["value_text"] = ""
+    assert any(
+        "process_params[0]" in e and "value_text" in e for e in schemas.validate_three_layer(bad_pp)
+    )
+
+    bad_origin = copy.deepcopy(doc)
+    bad_origin["measurements"][0]["data_origin"] = "guessed"
+    assert any("data_origin" in e for e in schemas.validate_three_layer(bad_origin))
+
+    # infer_data_origin fallback logic
+    assert (
+        schemas.infer_data_origin({"conditions": "150°C（图表读数估算，约值）"}) == "plot_estimated"
+    )
+    assert schemas.infer_data_origin({"value_text": "≈12.5", "conditions": ""}) == "plot_estimated"
+    assert schemas.infer_data_origin({"conditions": "Arrhenius 模型预测值"}) == "model_predicted"
+    assert schemas.infer_data_origin({"conditions": "公式推导计算"}) == "derived"
+    assert schemas.infer_data_origin({"conditions": "160°C, 20 min"}) == "table_measured"
+
+
+def test_sanitize_three_layer_metrics_and_strip_unit_parens():
+    assert schemas.strip_metric_unit_parens("撕裂强度 (N/mm)") == ("撕裂强度", "N/mm")
+    assert schemas.strip_metric_unit_parens("撕裂强度 (kN/m)") == ("撕裂强度", "kN/m")
+    assert schemas.strip_metric_unit_parens("拉伸强度（MPa）") == ("拉伸强度", "MPa")
+    assert schemas.strip_metric_unit_parens("最大转矩 MH (dN·m)") == ("最大转矩 MH", "dN·m")
+    assert schemas.strip_metric_unit_parens("断裂伸长率 (%)") == ("断裂伸长率", "%")
+    assert schemas.strip_metric_unit_parens("透气度 (s/100 mL)") == ("透气度", "s/100 mL")
+
+    # Non-unit qualifiers must NOT be stripped
+    assert schemas.strip_metric_unit_parens("热收缩率 (MD)") == ("热收缩率 (MD)", "")
+    assert schemas.strip_metric_unit_parens("拉伸强度 (纵向)") == ("拉伸强度 (纵向)", "")
+    assert schemas.strip_metric_unit_parens("撕裂强度 (Die C)") == ("撕裂强度 (Die C)", "")
+    assert schemas.strip_metric_unit_parens("压缩永久变形 (120°C)") == ("压缩永久变形 (120°C)", "")
+    assert schemas.humanize_metric("透气度 (Gurley)") == "透气度"
+    assert schemas.humanize_metric("撕裂强度 (kN/m)") == "撕裂强度"
+
+    doc = sample_three_layer("指标清洗测试")
+    doc["measurements"][0]["metric"] = "撕裂强度 (N/mm)"
+    doc["measurements"][0]["unit"] = ""
+    doc["measurements"][0]["conditions"] = "室温（图表读数估算，约值）"
+    doc["measurements"].append(
+        {
+            "measurement_id": "m2",
+            "unit_id": "u1",
+            "sample_id": "s2",
+            "metric": "拉伸强度 (MPa)",
+            "value_text": "18.4",
+            "unit": "MPa",
+            "conditions": "23°C",
+            "baseline_delta": "",
+            "locator_ids": ["L1"],
+        }
+    )
+    schemas.sanitize_three_layer_metrics(doc)
+    assert doc["measurements"][0]["metric"] == "撕裂强度"
+    assert doc["measurements"][0]["unit"] == "N/mm"
+    assert doc["measurements"][0]["data_origin"] == "plot_estimated"
+    assert doc["measurements"][1]["metric"] == "拉伸强度"
+    assert doc["measurements"][1]["unit"] == "MPa"
+    assert doc["measurements"][1]["data_origin"] == "table_measured"
+
+
+def test_fast_mode_render_images_decoupled_and_targeted_flag_repair(tmp_path: Path):
+    import pypdfium2 as pdfium
+
+    pdf_doc = pdfium.PdfDocument.new()
+    pdf_doc.new_page(200, 200)
+    pdf_buf = io.BytesIO()
+    pdf_doc.save(pdf_buf)
+    pdf_bytes = pdf_buf.getvalue()
+
+    domain_info = {
+        "domain_code": "elastomer-compound",
+        "name": "弹性体混炼胶配方",
+        "description": "EPDM 橡胶",
+        "focus_hints": "拉伸/撕裂/硫化",
+        "standard_metrics": "拉伸强度 (MPa)、撕裂强度 (N/mm)",
+        "formulation_slots": "生胶、填料、硫化剂",
+    }
+    material = {
+        "material_id": "mat-fast-img",
+        "domain_code": "elastomer-compound",
+        "material_type": "paper",
+        "title": "EPDM 读图与定点修复测试",
+        "source_uri": "",
+        "file_name": "epdm.pdf",
+        "file_bytes": pdf_bytes,
+        "parsed_markdown": "## Page 1\nEPDM tear strength 48.5 N/mm\n",
+    }
+    settings = {"auto_refine_rounds": 2, "agent_profiles": {}}
+
+    # 1. fast mode defaults to render_images=True for PDF AND triggers 1 targeted repair on flagged_items (no 2nd audit!)
+    observed_calls: list[dict] = []
+
+    def _flagged_fast_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        sb = tmp_path / f"fast_flag_{len(observed_calls)}"
+        sb.mkdir(parents=True, exist_ok=True)
+        sandbox_setup(sb)
+        has_png = (sb / "source" / "page_images" / "page-001.png").is_file()
+        has_flagged_file = (sb / "source" / "flagged_items.json").is_file()
+        observed_calls.append(
+            {"stage": stage, "has_png": has_png, "has_flagged_file": has_flagged_file}
+        )
+        if stage == "material_extract":
+            d = sample_three_layer("修正后" if has_flagged_file else "初稿")
+            d["measurements"][0]["metric"] = "撕裂强度 (N/mm)"
+            d["measurements"][0]["unit"] = ""
+            d["measurements"][0]["value_text"] = "48.5" if has_flagged_file else "99.9"
+            return d, {"stage": stage}
+        if stage == "material_audit":
+            return {
+                "precision_rate": 0.90,
+                "recall_rate": 0.95,
+                "summary": "发现 1 处数值错位",
+                "flagged_items": [
+                    {
+                        "target_id": "m1",
+                        "issue": "撕裂强度误写为 99.9，原文为 48.5",
+                        "page": 1,
+                        "suggested_fix": "改为 48.5 N/mm",
+                    }
+                ],
+                "missed_candidates": [],
+            }, {"stage": stage}
+        raise AssertionError(f"Unexpected stage: {stage}")
+
+    draft, audit, provs = agent.run_material_pipeline(
+        material,
+        domain_info,
+        settings,
+        run_options={"refine_mode": "fast"},
+        runner=_flagged_fast_runner,
+    )
+    assert [c["stage"] for c in observed_calls] == [
+        "material_extract",
+        "material_audit",
+        "material_extract",
+    ]
+    assert observed_calls[0]["has_png"] is True
+    assert observed_calls[1]["has_png"] is True
+    assert observed_calls[2]["has_flagged_file"] is True
+    assert draft["measurements"][0]["value_text"] == "48.5"
+    assert draft["measurements"][0]["metric"] == "撕裂强度"
+    assert draft["measurements"][0]["unit"] == "N/mm"
+    assert audit["auto_refined_rounds"] == 1
+    assert audit["fast_flag_repaired"] is True
+    assert len(provs) == 3
+
+    # 2. Explicit render_images=False disables PDF page rendering; expert_note auto-skips rendering
+    seen_png: list[bool] = []
+    clean_seq = [0]
+
+    def _clean_runner(prompt, schema, sandbox_setup, settings, *, stage="agent"):
+        sb = tmp_path / f"clean_{clean_seq[0]}"
+        clean_seq[0] += 1
+        sb.mkdir(parents=True, exist_ok=True)
+        sandbox_setup(sb)
+        seen_png.append((sb / "source" / "page_images" / "page-001.png").is_file())
+        if stage == "material_extract":
+            return sample_three_layer("干净草稿"), {"stage": stage}
+        return {
+            "precision_rate": 0.98,
+            "recall_rate": 0.96,
+            "summary": "通过",
+            "flagged_items": [],
+            "missed_candidates": [],
+        }, {"stage": stage}
+
+    _, audit_off, _ = agent.run_material_pipeline(
+        material,
+        domain_info,
+        settings,
+        run_options={"refine_mode": "fast", "render_images": False},
+        runner=_clean_runner,
+    )
+    assert seen_png == [False, False]
+    assert audit_off["auto_refined_rounds"] == 0
+    assert "fast_flag_repaired" not in audit_off
+
+    seen_png.clear()
+    expert_mat = {**material, "material_id": "mat-exp-pdf", "material_type": "expert_note"}
+    agent.run_material_pipeline(
+        expert_mat,
+        domain_info,
+        settings,
+        run_options={"refine_mode": "fast"},
+        runner=_clean_runner,
+    )
+    assert seen_png == [False, False]
+
+
+def test_rd_plan_compact_card_preserves_ingredients_process_params_and_data_origin():
+    doc = sample_three_layer("结构化配方卡片")
+    doc["study_units"][0]["samples"][0]["sample_type"] = "formulation"
+    doc["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "EPDM",
+            "role": "基体生胶",
+            "grade": "Keltan 6950C",
+            "amount_text": "100",
+            "unit": "phr",
+            "is_variable": False,
+        }
+    ]
+    doc["study_units"][0]["samples"][0]["process_params"] = [
+        {"stage": "硫化", "param": "温度", "value_text": "170", "unit": "°C"}
+    ]
+    doc["measurements"][0]["data_origin"] = "model_predicted"
+
+    captured: dict = {}
+
+    def _plan_runner(prompt, schema, sandbox_setup, settings, *, stage="agent"):
+        with tempfile.TemporaryDirectory() as td:
+            wd = Path(td)
+            sandbox_setup(wd)
+            captured["card"] = json.loads(
+                (wd / "source" / "materials" / "mat-s1.json").read_text(encoding="utf-8")
+            )
+            captured["meas_tsv"] = (wd / "source" / "measurements.tsv").read_text(encoding="utf-8")
+        return {
+            "generated_title": "EPDM 配方优化方案",
+            "hypothesis": "调节生胶牌号",
+            "evidence_citations": [],
+            "experimental_matrix": [
+                {
+                    "sample_name": "E1",
+                    "role": "实验组",
+                    "formulation_or_process": "EPDM 100 phr",
+                    "expected_effect": "稳定性能",
+                }
+            ],
+            "test_protocol": "170°C MDR",
+            "success_criteria": [
+                {"metric": "拉伸强度", "target": ">= 15", "unit": "MPa", "method": "ASTM D412"}
+            ],
+            "risk_boundaries": "模型预测值需实测复核",
+        }, {"stage": stage}
+
+    agent.run_rd_plan_pipeline(
+        {"task_id": "MB-RD-8888", "domain_code": "elastomer-compound", "goal_input": "优化配方"},
+        {
+            "domain_code": "elastomer-compound",
+            "name": "弹性体混炼胶配方",
+            "description": "弹性体",
+            "focus_hints": "拉伸",
+            "standard_metrics": "拉伸强度 (MPa)",
+            "formulation_slots": "生胶、填料",
+        },
+        [
+            {
+                "material_id": "mat-s1",
+                "title": "结构化配方论文",
+                "material_type": "paper",
+                "three_layer_draft": doc,
+            }
+        ],
+        {"agent_profiles": {}},
+        runner=_plan_runner,
+    )
+    sample0 = captured["card"]["study_units"][0]["samples"][0]
+    assert sample0["sample_type"] == "formulation"
+    assert sample0["ingredients"][0]["grade"] == "Keltan 6950C"
+    assert sample0["process_params"][0]["value_text"] == "170"
+    assert captured["card"]["measurements"][0]["data_origin"] == "model_predicted"
+    assert "data_origin" in captured["meas_tsv"].splitlines()[0]
+    assert "\tmodel_predicted" in captured["meas_tsv"]

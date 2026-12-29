@@ -67,7 +67,103 @@ _UNIT_MAP = {
     "nm": "nm",
     "mm": "mm",
     "cm": "cm",
+    "n/mm": "N/mm",
+    "kn/m": "kN/m",
+    "dn·m": "dN·m",
+    "dn*m": "dN·m",
+    "dn-m": "dN·m",
+    "dn/m": "dN/m",
+    "n·m": "N·m",
+    "n*m": "N·m",
+    "lb·in": "lb·in",
+    "lbf·in": "lbf·in",
+    "lb-in": "lb·in",
+    "lbf-in": "lbf·in",
+    "kg·m": "kg·m",
+    "kgf·m": "kgf·m",
+    "kpa": "kPa",
+    "gpa": "GPa",
+    "pa": "Pa",
+    "psi": "psi",
+    "bar": "bar",
+    "mu": "MU",
+    "shore a": "Shore A",
+    "shore d": "Shore D",
+    "shore oo": "Shore OO",
+    "mol/cm^3": "mol/cm³",
+    "mol/cm3": "mol/cm³",
+    "mol cm^-3": "mol/cm³",
+    "mol cm-3": "mol/cm³",
+    "mm^3": "mm³",
+    "mm3": "mm³",
+    "phr": "phr",
+    "min": "min",
+    "s": "s",
+    "h": "h",
 }
+
+MAX_INGREDIENT_X_COLS = 16
+MAX_PROCESS_X_COLS = 10
+
+_TORQUE_METRIC_HINTS = ("转矩", "torque", "ml", "mh")
+_STRESS_METRIC_HINTS = ("强度", "应力", "模量", "stress", "strength", "modulus")
+
+
+def canonicalize_value_and_unit(
+    num_val: float | None, norm_unit: str, *, metric: str = ""
+) -> tuple[float | None, str]:
+    """Unify equivalent scientific dimensions (e.g. kN/m <-> N/mm, torque -> dN·m, stress -> MPa)."""
+    u = norm_unit
+    m_low = (metric or "").lower()
+    # Exact 1:1 equivalences (safe even when num_val is None)
+    if u == "kN/m":
+        return num_val, "N/mm"
+    if u == "dN/m" and any(tok in m_low for tok in _TORQUE_METRIC_HINTS):
+        return num_val, "dN·m"
+    if num_val is None:
+        return None, u
+    # Scaled torque equivalences -> dN·m
+    if u == "N·m":
+        return round(num_val * 10.0, 6), "dN·m"
+    if u in ("lb·in", "lbf·in"):
+        return round(num_val * 1.129848, 4), "dN·m"
+    if u in ("kg·m", "kgf·m"):
+        return round(num_val * 98.0665, 4), "dN·m"
+    # Scaled stress/strength equivalences -> MPa
+    if u == "psi":
+        return round(num_val * 0.00689476, 4), "MPa"
+    if u == "kgf/cm²":
+        return round(num_val * 0.0980665, 4), "MPa"
+    if u == "kPa" and any(tok in m_low for tok in _STRESS_METRIC_HINTS):
+        return round(num_val / 1000.0, 6), "MPa"
+    if u == "GPa" and any(tok in m_low for tok in _STRESS_METRIC_HINTS):
+        return round(num_val * 1000.0, 4), "MPa"
+    return num_val, u
+
+
+def _format_ingredient_entry(ing: dict) -> str:
+    name = str(ing.get("name") or "").strip()
+    grade = str(ing.get("grade") or "").strip()
+    amt = str(ing.get("amount_text") or "").strip()
+    unit = str(ing.get("unit") or "").strip()
+    label = name
+    if grade and grade.lower() not in name.lower():
+        label = f"{name}({grade})" if name else grade
+    parts = [p for p in (label, amt) if p]
+    if unit and (not amt or unit.lower() not in amt.lower()):
+        parts.append(unit)
+    return " ".join(parts).strip()
+
+
+def _format_process_param_entry(pp: dict, *, include_stage: bool = True) -> str:
+    stage = str(pp.get("stage") or "").strip()
+    param = str(pp.get("param") or "").strip()
+    val = str(pp.get("value_text") or "").strip()
+    unit = str(pp.get("unit") or "").strip()
+    val_part = f"{val} {unit}".strip() if (unit and unit.lower() not in val.lower()) else val
+    if include_stage and stage:
+        return f"{stage}·{param}: {val_part}".strip(": ")
+    return f"{param}: {val_part}".strip(": ")
 
 
 def normalize_unit(unit: str) -> str:
@@ -121,13 +217,15 @@ def build_library_wide_table(
     process_route: str = "",
     query: str = "",
 ) -> tuple[list[str], list[list[str]]]:
-    """Pivot confirmed materials into a sample-per-row wide table ordered by metric frequency."""
+    """Pivot confirmed materials into a sample-per-row X+Y modeling wide table."""
     rows = db._confirmed_materials(conn, domain_code=domain_code, material_type=material_type)
     q = query.strip().lower()
     route_filter = process_route.strip()
     target_metric = schemas.humanize_metric(metric) if metric.strip() else ""
 
     metric_counts: Counter[str] = Counter()
+    ing_col_counts: Counter[str] = Counter()
+    pp_col_counts: Counter[str] = Counter()
     sample_records: list[dict] = []
 
     for row in rows:
@@ -143,98 +241,250 @@ def build_library_wide_table(
             for u in draft.get("study_units", [])
             if isinstance(u, dict) and u.get("unit_id")
         }
-        meas_by_sample: dict[tuple[str, str], list[dict]] = {}
-        for m in draft.get("measurements", []):
-            if not isinstance(m, dict):
-                continue
-            uid = str(m.get("unit_id", ""))
-            sid = str(m.get("sample_id", ""))
-            m_name = schemas.humanize_metric(str(m.get("metric", "")).strip())
-            if target_metric and m_name != target_metric:
-                continue
-            meas_by_sample.setdefault((uid, sid), []).append(m)
 
-        for uid, unit in units.items():
+        # Merge repeated declarations of the same sample_id across study_units within one material
+        merged_samples: dict[str, dict] = {}
+        for _uid, unit in units.items():
+            u_question = str(unit.get("question", "")).strip()
             for sample in unit.get("samples", []):
                 if not isinstance(sample, dict) or not sample.get("sample_id"):
                     continue
-                sid = str(sample["sample_id"])
-                sample_route = str(sample.get("process_route") or "").strip()
-                sample_family = str(sample.get("material_family") or "").strip()
-                if route_filter and sample_route != route_filter:
+                sid = str(sample["sample_id"]).strip()
+                if not sid:
                     continue
-                sample_meas = meas_by_sample.get((uid, sid), [])
-                if target_metric and not sample_meas:
-                    continue
-                if q:
-                    haystack_parts = [
-                        row["title"],
-                        str(source_meta.get("doi", "")),
-                        str(unit.get("question", "")),
-                        str(sample.get("name", "")),
-                        sample_route,
-                        sample_family,
-                        str(sample.get("composition", "")),
-                    ]
-                    for m in sample_meas:
-                        haystack_parts.extend(
-                            [
-                                schemas.humanize_metric(str(m.get("metric", ""))),
-                                str(m.get("value_text", "")),
-                                str(m.get("unit", "")),
-                                schemas.humanize_conditions(str(m.get("conditions", ""))),
-                            ]
-                        )
-                    if q not in " ".join(haystack_parts).lower():
-                        continue
-
-                cells: dict[str, list[str]] = {}
-                pages: set[int] = set()
-                for m in sample_meas:
-                    m_name = schemas.humanize_metric(str(m.get("metric", "")).strip())
-                    if not m_name:
-                        continue
-                    metric_counts[m_name] += 1
-                    num_val, norm_u = normalize_numeric_value(
-                        str(m.get("value_text", "")), str(m.get("unit", ""))
-                    )
-                    val_disp = (
-                        f"{num_val:g}"
-                        if num_val is not None and abs(num_val) >= 1e-3 and abs(num_val) < 1e6
-                        else str(m.get("value_text", "")).strip()
-                    )
-                    cond_disp = schemas.humanize_conditions(str(m.get("conditions", "")).strip())
-                    cell_text = f"{val_disp} {norm_u}".strip()
-                    if cond_disp:
-                        cell_text = f"{cell_text} [{cond_disp}]"
-                    cells.setdefault(m_name, []).append(cell_text)
-                    for lid in m.get("locator_ids", []):
-                        if lid in locators:
-                            pages.add(int(locators[lid]["page"]))
-
-                sample_records.append(
-                    {
-                        "material_id": row["material_id"],
-                        "domain_name": row["domain_name"],
-                        "material_type": schemas.MATERIAL_TYPES.get(
-                            row["material_type"], row["material_type"]
-                        ),
-                        "title": row["title"],
-                        "doi": str(source_meta.get("doi", "")),
-                        "year": str(source_meta.get("year", "")),
-                        "venue": str(source_meta.get("venue", "")),
-                        "unit_question": str(unit.get("question", "")),
-                        "sample_name": str(sample.get("name", sid)),
-                        "sample_role": schemas.humanize_role(str(sample.get("role", ""))),
-                        "sample_process_route": sample_route,
-                        "sample_material_family": sample_family,
-                        "sample_composition": str(sample.get("composition", "")),
-                        "cells": {k: "；".join(v) for k, v in cells.items()},
-                        "pages": "、".join(str(p) for p in sorted(pages)),
+                entry = merged_samples.get(sid)
+                if entry is None:
+                    entry = {
+                        "sample_id": sid,
+                        "name": str(sample.get("name") or sid).strip(),
+                        "role": str(sample.get("role") or "").strip(),
+                        "process_route": str(sample.get("process_route") or "").strip(),
+                        "material_family": str(sample.get("material_family") or "").strip(),
+                        "sample_type": str(sample.get("sample_type") or "").strip(),
+                        "composition": str(sample.get("composition") or "").strip(),
+                        "ingredients": [],
+                        "ing_seen": set(),
+                        "process_params": [],
+                        "pp_seen": set(),
+                        "unit_questions": [],
                     }
-                )
+                    merged_samples[sid] = entry
+                else:
+                    cand_comp = str(sample.get("composition") or "").strip()
+                    if len(cand_comp) > len(entry["composition"]):
+                        entry["composition"] = cand_comp
+                    for fld in ("name", "role", "process_route", "material_family", "sample_type"):
+                        if not entry[fld] and str(sample.get(fld) or "").strip():
+                            entry[fld] = str(sample.get(fld) or "").strip()
+                if u_question and u_question not in entry["unit_questions"]:
+                    entry["unit_questions"].append(u_question)
+                for ing in sample.get("ingredients") or []:
+                    if not isinstance(ing, dict) or not str(ing.get("name") or "").strip():
+                        continue
+                    sig = (
+                        str(ing.get("role") or "").strip(),
+                        str(ing.get("name") or "").strip(),
+                        str(ing.get("grade") or "").strip(),
+                        str(ing.get("amount_text") or "").strip(),
+                        str(ing.get("unit") or "").strip(),
+                    )
+                    if sig not in entry["ing_seen"]:
+                        entry["ing_seen"].add(sig)
+                        entry["ingredients"].append(ing)
+                for pp in sample.get("process_params") or []:
+                    if not isinstance(pp, dict) or not str(pp.get("param") or "").strip():
+                        continue
+                    sig = (
+                        str(pp.get("stage") or "").strip(),
+                        str(pp.get("param") or "").strip(),
+                        str(pp.get("value_text") or "").strip(),
+                        str(pp.get("unit") or "").strip(),
+                    )
+                    if sig not in entry["pp_seen"]:
+                        entry["pp_seen"].add(sig)
+                        entry["process_params"].append(pp)
 
+        meas_by_sample: dict[str, list[dict]] = {}
+        for m in draft.get("measurements", []):
+            if not isinstance(m, dict):
+                continue
+            sid = str(m.get("sample_id", "")).strip()
+            clean_m, _ = schemas.strip_metric_unit_parens(str(m.get("metric", "")).strip())
+            m_name = schemas.humanize_metric(clean_m)
+            if target_metric and m_name != target_metric:
+                continue
+            meas_by_sample.setdefault(sid, []).append(m)
+
+        for sid, sample in merged_samples.items():
+            sample_route = sample["process_route"]
+            sample_family = sample["material_family"]
+            if route_filter and sample_route != route_filter:
+                continue
+            sample_meas = meas_by_sample.get(sid, [])
+            if target_metric and not sample_meas:
+                continue
+            if q:
+                haystack_parts = [
+                    row["title"],
+                    str(source_meta.get("doi", "")),
+                    " ".join(sample["unit_questions"]),
+                    sample["name"],
+                    sample_route,
+                    sample_family,
+                    sample["composition"],
+                ]
+                for ing in sample["ingredients"]:
+                    haystack_parts.extend(
+                        [
+                            str(ing.get("role") or ""),
+                            str(ing.get("name") or ""),
+                            str(ing.get("grade") or ""),
+                            str(ing.get("amount_text") or ""),
+                            str(ing.get("unit") or ""),
+                        ]
+                    )
+                for pp in sample["process_params"]:
+                    haystack_parts.extend(
+                        [
+                            str(pp.get("stage") or ""),
+                            str(pp.get("param") or ""),
+                            str(pp.get("value_text") or ""),
+                            str(pp.get("unit") or ""),
+                        ]
+                    )
+                for m in sample_meas:
+                    clean_m, _ = schemas.strip_metric_unit_parens(str(m.get("metric", "")))
+                    origin = schemas.infer_data_origin(m)
+                    haystack_parts.extend(
+                        [
+                            schemas.humanize_metric(clean_m),
+                            str(m.get("value_text", "")),
+                            str(m.get("unit", "")),
+                            schemas.humanize_conditions(str(m.get("conditions", ""))),
+                            schemas.DATA_ORIGIN_LABELS.get(origin, ""),
+                        ]
+                    )
+                if q not in " ".join(haystack_parts).lower():
+                    continue
+
+            cells: dict[str, list[str]] = {}
+            pages: set[int] = set()
+            for m in sample_meas:
+                clean_m, extracted_u = schemas.strip_metric_unit_parens(
+                    str(m.get("metric", "")).strip()
+                )
+                m_name = schemas.humanize_metric(clean_m)
+                if not m_name:
+                    continue
+                metric_counts[m_name] += 1
+                raw_val = str(m.get("value_text", "")).strip()
+                raw_unit = str(m.get("unit", "")).strip() or extracted_u
+                num_val, norm_u = normalize_numeric_value(raw_val, raw_unit)
+                canon_val, canon_u = canonicalize_value_and_unit(num_val, norm_u, metric=m_name)
+                val_disp = (
+                    f"{canon_val:g}"
+                    if canon_val is not None and abs(canon_val) >= 1e-3 and abs(canon_val) < 1e6
+                    else raw_val
+                )
+                cond_disp = schemas.humanize_conditions(str(m.get("conditions", "")).strip())
+                origin = schemas.infer_data_origin(m)
+                cell_text = f"{val_disp} {canon_u}".strip()
+                if origin == "model_predicted":
+                    cell_text = f"{cell_text} [模型预测]"
+                elif (
+                    origin == "plot_estimated"
+                    and "图表读数估算" not in cond_disp
+                    and "图表估读" not in cond_disp
+                ):
+                    cell_text = f"{cell_text} [图表估读]"
+                elif origin == "derived" and "推导计算" not in cond_disp:
+                    cell_text = f"{cell_text} [推导计算]"
+                if cond_disp:
+                    cell_text = f"{cell_text} [{cond_disp}]"
+                cells.setdefault(m_name, []).append(cell_text)
+                for lid in m.get("locator_ids", []):
+                    if lid in locators:
+                        pages.add(int(locators[lid]["page"]))
+
+            ing_cols: dict[str, list[str]] = {}
+            for ing in sample["ingredients"]:
+                role = str(ing.get("role") or "").strip()
+                name = str(ing.get("name") or "").strip()
+                col_key = f"配方·{role}" if role else f"配方·{name}"
+                text = _format_ingredient_entry(ing)
+                if text:
+                    bucket = ing_cols.setdefault(col_key, [])
+                    if text not in bucket:
+                        bucket.append(text)
+            for col_key in ing_cols:
+                ing_col_counts[col_key] += 1
+
+            pp_cols: dict[str, list[str]] = {}
+            pp_summaries: list[str] = []
+            for pp in sample["process_params"]:
+                stage = str(pp.get("stage") or "").strip()
+                param = str(pp.get("param") or "").strip()
+                val = str(pp.get("value_text") or "").strip()
+                unit = str(pp.get("unit") or "").strip()
+                col_key = f"工艺·{stage}·{param}" if stage else f"工艺·{param}"
+                val_text = (
+                    f"{val} {unit}".strip() if (unit and unit.lower() not in val.lower()) else val
+                )
+                if val_text:
+                    bucket = pp_cols.setdefault(col_key, [])
+                    if val_text not in bucket:
+                        bucket.append(val_text)
+                summary_part = _format_process_param_entry(pp)
+                if summary_part and summary_part not in pp_summaries:
+                    pp_summaries.append(summary_part)
+            for col_key in pp_cols:
+                pp_col_counts[col_key] += 1
+
+            domain_names = row.get("domain_names") or (
+                [row["domain_name"]] if row.get("domain_name") else []
+            )
+            sample_records.append(
+                {
+                    "material_id": row["material_id"],
+                    "domain_name": "、".join(domain_names),
+                    "material_type": schemas.MATERIAL_TYPES.get(
+                        row["material_type"], row["material_type"]
+                    ),
+                    "title": row["title"],
+                    "doi": str(source_meta.get("doi", "")),
+                    "year": str(source_meta.get("year", "")),
+                    "venue": str(source_meta.get("venue", "")),
+                    "unit_question": "；".join(sample["unit_questions"]),
+                    "sample_name": sample["name"],
+                    "sample_role": schemas.humanize_role(sample["role"]),
+                    "sample_process_route": sample_route,
+                    "sample_material_family": sample_family,
+                    "sample_composition": sample["composition"],
+                    "process_summary": "；".join(pp_summaries),
+                    "ing_cols": {k: "；".join(v) for k, v in ing_cols.items()},
+                    "pp_cols": {k: "；".join(v) for k, v in pp_cols.items()},
+                    "cells": {k: "；".join(v) for k, v in cells.items()},
+                    "pages": "、".join(str(p) for p in sorted(pages)),
+                }
+            )
+
+    structured_count = sum(1 for rec in sample_records if rec["ing_cols"] or rec["pp_cols"])
+    has_any_process = any(rec["process_summary"] for rec in sample_records)
+    min_x_count = (
+        max(2, int(structured_count * 0.05)) if (not domain_code and structured_count >= 20) else 1
+    )
+    ordered_ing_cols = [
+        k
+        for k, cnt in sorted(ing_col_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        if cnt >= min_x_count
+    ][:MAX_INGREDIENT_X_COLS]
+    ordered_pp_cols = [
+        k
+        for k, cnt in sorted(pp_col_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        if cnt >= min_x_count
+    ][:MAX_PROCESS_X_COLS]
     ordered_metrics = [name for name, _ in metric_counts.most_common()]
+
     fixed_headers = [
         "素材ID",
         "领域",
@@ -250,7 +500,9 @@ def build_library_wide_table(
         "材料体系",
         "样品配方",
     ]
-    headers = fixed_headers + ordered_metrics + ["页码溯源"]
+    if has_any_process:
+        fixed_headers.append("工艺参数")
+    headers = fixed_headers + ordered_ing_cols + ordered_pp_cols + ordered_metrics + ["页码溯源"]
 
     table_rows: list[list[str]] = []
     for rec in sample_records:
@@ -269,6 +521,10 @@ def build_library_wide_table(
             rec["sample_material_family"],
             rec["sample_composition"],
         ]
+        if has_any_process:
+            row_vals.append(rec["process_summary"])
+        row_vals.extend(rec["ing_cols"].get(col, "") for col in ordered_ing_cols)
+        row_vals.extend(rec["pp_cols"].get(col, "") for col in ordered_pp_cols)
         row_vals.extend(rec["cells"].get(m_name, "") for m_name in ordered_metrics)
         row_vals.append(rec["pages"])
         table_rows.append(row_vals)

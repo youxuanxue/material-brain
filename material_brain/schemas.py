@@ -26,9 +26,361 @@ MATERIAL_TYPES = {
     "paper": "论文",
     "patent": "专利",
     "experiment_record": "实验记录",
+    "expert_note": "专家笔记/机理经验",
     "book": "书籍/专著",
     "link": "在线资料/链接",
 }
+
+EVIDENCE_BASIS_VALUES = (
+    "experimental",
+    "mechanistic_prior",
+    "literature_review",
+)
+
+EVIDENCE_BASIS_LABELS = {
+    "experimental": "实测支撑",
+    "mechanistic_prior": "机理/经验先验",
+    "literature_review": "文献综述归纳",
+}
+
+SAMPLE_TYPE_VALUES = (
+    "formulation",
+    "precursor",
+    "characterization_alias",
+)
+
+SAMPLE_TYPE_LABELS = {
+    "formulation": "配方样品",
+    "precursor": "原料/前驱体",
+    "characterization_alias": "表征复测别名",
+}
+
+INGREDIENT_ROLE_SUGGESTIONS = (
+    "基体生胶",
+    "基膜",
+    "补强填料",
+    "功能填料",
+    "硫化剂",
+    "促进剂",
+    "活化剂",
+    "偶联剂",
+    "防老剂",
+    "操作油",
+    "粘结剂",
+    "溶剂",
+    "着色剂",
+    "其他助剂",
+)
+
+DATA_ORIGIN_VALUES = (
+    "table_measured",
+    "plot_estimated",
+    "model_predicted",
+    "derived",
+)
+
+DATA_ORIGIN_LABELS = {
+    "table_measured": "表格实测",
+    "plot_estimated": "图表估读",
+    "model_predicted": "模型预测",
+    "derived": "推导计算",
+}
+
+_INGREDIENT_KEYS = frozenset({"name", "role", "grade", "amount_text", "unit", "is_variable"})
+_PROCESS_PARAM_KEYS = frozenset({"stage", "param", "value_text", "unit"})
+
+_PLOT_ESTIMATE_HINTS = (
+    "图表读数估算",
+    "图表估读",
+    "图读数",
+    "曲线读数",
+    "目测读数",
+    "图中估算",
+    "plot_estimated",
+)
+
+_MODEL_PREDICT_HINTS = (
+    "模型预测",
+    "模拟预测",
+    "理论预测",
+    "拟合预测",
+    "模型计算",
+    "arrhenius",
+    "model_predicted",
+    "model predicted",
+    "predicted",
+)
+
+_DERIVED_HINTS = (
+    "推导计算",
+    "公式计算",
+    "间接计算",
+    "衍生计算",
+)
+
+
+def infer_data_origin(measurement: dict) -> str:
+    """Return explicit data_origin or infer a sensible default for legacy measurements."""
+    raw = str(measurement.get("data_origin") or "").strip()
+    if raw in DATA_ORIGIN_VALUES:
+        return raw
+    cond = str(measurement.get("conditions") or "").strip()
+    cond_low = cond.lower()
+    val = str(measurement.get("value_text") or "").strip()
+    if any(tok in cond_low for tok in _MODEL_PREDICT_HINTS):
+        return "model_predicted"
+    if any(tok in cond_low for tok in _PLOT_ESTIMATE_HINTS) or "≈" in val:
+        return "plot_estimated"
+    if any(tok in cond_low for tok in _DERIVED_HINTS):
+        return "derived"
+    return "table_measured"
+
+
+_EXACT_UNIT_TOKENS = frozenset(
+    {
+        "%",
+        "wt%",
+        "wt.%",
+        "vol%",
+        "vol.%",
+        "mol%",
+        "at%",
+        "phr",
+        "ppm",
+        "ppb",
+        "°",
+        "deg",
+        "°c",
+        "℃",
+        "°f",
+        "℉",
+        "k",
+        "s",
+        "sec",
+        "min",
+        "h",
+        "hr",
+        "hrs",
+        "nm",
+        "μm",
+        "µm",
+        "um",
+        "mm",
+        "cm",
+        "m",
+        "mil",
+        "in",
+        "g",
+        "mg",
+        "kg",
+        "lb",
+        "lbf",
+        "n",
+        "kn",
+        "gf",
+        "kgf",
+        "pa",
+        "kpa",
+        "mpa",
+        "gpa",
+        "bar",
+        "mbar",
+        "psi",
+        "atm",
+        "mu",
+        "irhd",
+        "shore a",
+        "shore d",
+        "shore oo",
+        "shore 00",
+        "n/mm",
+        "kn/m",
+        "n·m",
+        "n*m",
+        "dn·m",
+        "dn*m",
+        "dn/m",
+        "lb·in",
+        "lbf·in",
+        "lb-in",
+        "lbf-in",
+        "kg·m",
+        "kgf·m",
+        "kgf·cm",
+        "kgf/cm²",
+        "kgf/cm2",
+        "kgf cm^-2",
+        "kgf cm-2",
+        "gf/mm²",
+        "gf/mm2",
+        "gf/mil",
+        "s/cm",
+        "ms/cm",
+        "μs/cm",
+        "µs/cm",
+        "us/cm",
+        "s/m",
+        "s cm^-1",
+        "s cm-1",
+        "ms cm^-1",
+        "ms cm-1",
+        "s m^-1",
+        "s m-1",
+        "mah/g",
+        "mah g^-1",
+        "mah g-1",
+        "mah/cm²",
+        "mah/cm2",
+        "mah cm^-2",
+        "mah cm-2",
+        "g/cm³",
+        "g/cm3",
+        "g cm^-3",
+        "g cm-3",
+        "mg/cm²",
+        "mg/cm2",
+        "mg cm^-2",
+        "mg cm-2",
+        "mm³",
+        "mm3",
+        "cm³",
+        "cm3",
+        "mol/cm³",
+        "mol/cm3",
+        "mol cm^-3",
+        "mol cm-3",
+        "mol/m³",
+        "mol/m3",
+        "mol/l",
+        "s/100ml",
+        "s/100 ml",
+        "sec/100ml",
+        "sec/100 ml",
+        "s 100ml^-1",
+        "s 100ml-1",
+        "j/m",
+        "kj/m²",
+        "kj/m2",
+        "j/g",
+        "kj/mol",
+        "w/m·k",
+        "w/(m·k)",
+        "w/m k",
+        "m²/g",
+        "m2/g",
+        "ω",
+        "ohm",
+        "ω·cm²",
+        "ohm·cm²",
+        "v",
+        "mv",
+        "kv",
+        "ma",
+        "ma/cm²",
+        "ma/cm2",
+        "hz",
+        "khz",
+        "mhz",
+        "ml",
+        "g/mol",
+        "kda",
+        "db",
+        "c",
+        "rpm",
+    }
+)
+
+# Single-letter units that must match exact case so acronyms like (MD), (TD), (A), (C), (L) are not stripped
+_CASE_SENSITIVE_SINGLE_UNITS = frozenset({"m", "g", "s", "h", "N", "V", "K", "Ω", "%", "°"})
+
+_UNIT_ATOM_RE = (
+    r"(?:100\s*)?"
+    r"(?:kPa|MPa|GPa|Pa|kN|dN|mN|kgf|gf|lbf|lb|bar|mbar|psi|atm|"
+    r"mAh|Ah|mS|μS|µS|uS|S|mA|kV|mV|V|Hz|kHz|MHz|kJ|J|W|Ω|ohm|"
+    r"mol|kDa|Da|mg|kg|g|nm|μm|µm|um|mm|cm|m|mil|in|mL|ml|L|"
+    r"min|sec|hrs|hr|s|h|°C|℃|°F|℉|K|°|deg|MU|IRHD|rpm|dB|"
+    r"Shore\s+(?:A|D|OO|00)|wt\.?%|vol\.?%|mol%|at%|phr|ppm|ppb|%|N)"
+    r"(?:\^?-?[123]|²|³|⁻¹|⁻²|⁻³)?"
+)
+_COMPOUND_UNIT_RE = re.compile(rf"^{_UNIT_ATOM_RE}(?:(?:\s*[·•*/]\s*|\s+){_UNIT_ATOM_RE})+$")
+_TRAILING_UNIT_PAREN_RE = re.compile(r"^(.*?)\s*[（(]([^()（）]+)[)）]\s*$")
+
+
+def _looks_like_unit(token: str) -> bool:
+    cleaned = re.sub(r"\s+", " ", (token or "").strip())
+    if not cleaned:
+        return False
+    # Normalize unicode superscripts for lookup
+    norm = (
+        cleaned.replace("⁻¹", "^-1")
+        .replace("⁻²", "^-2")
+        .replace("⁻³", "^-3")
+        .replace("²", "^2")
+        .replace("³", "^3")
+    )
+    if len(cleaned) == 1:
+        return cleaned in _CASE_SENSITIVE_SINGLE_UNITS
+    # Avoid stripping short all-caps direction/method acronyms like MD, TD, MH, ML, EN, CN
+    if re.fullmatch(r"[A-Z]{2}", cleaned) and cleaned not in ("MU", "PA"):
+        return False
+    low = norm.lower()
+    if low in _EXACT_UNIT_TOKENS or cleaned.lower() in _EXACT_UNIT_TOKENS:
+        return True
+    if _COMPOUND_UNIT_RE.match(cleaned):
+        return True
+    return False
+
+
+def strip_metric_unit_parens(metric: str) -> tuple[str, str]:
+    """Strip a trailing unit parenthetical like '撕裂强度 (N/mm)' -> ('撕裂强度', 'N/mm')."""
+    raw = (metric or "").strip()
+    if not raw:
+        return "", ""
+    m = _TRAILING_UNIT_PAREN_RE.match(raw)
+    if not m:
+        return raw, ""
+    base = m.group(1).strip()
+    inside = m.group(2).strip()
+    if not base or not _looks_like_unit(inside):
+        return raw, ""
+    return base, inside
+
+
+def sanitize_three_layer_metrics(doc: object) -> object:
+    """Deterministically strip unit parens from measurement metrics and fill missing unit/data_origin."""
+    if not isinstance(doc, dict):
+        return doc
+    measurements = doc.get("measurements")
+    if not isinstance(measurements, list):
+        return doc
+    for meas in measurements:
+        if not isinstance(meas, dict):
+            continue
+        raw_metric = meas.get("metric")
+        if isinstance(raw_metric, str) and raw_metric.strip():
+            clean_metric, extracted_unit = strip_metric_unit_parens(raw_metric)
+            if clean_metric and extracted_unit:
+                meas["metric"] = clean_metric
+                if not str(meas.get("unit") or "").strip():
+                    meas["unit"] = extracted_unit
+        if not str(meas.get("data_origin") or "").strip():
+            meas["data_origin"] = infer_data_origin(meas)
+    return doc
+
+
+def infer_evidence_basis(finding: dict, *, material_type: str = "") -> str:
+    """Return explicit evidence_basis or infer a sensible default for legacy findings."""
+    raw = str(finding.get("evidence_basis") or "").strip()
+    if raw in EVIDENCE_BASIS_VALUES:
+        return raw
+    if finding.get("measurement_ids"):
+        return "experimental"
+    if material_type == "expert_note":
+        return "mechanistic_prior"
+    if material_type == "experiment_record":
+        return "experimental"
+    return "literature_review"
+
 
 RELATION_LABELS = {
     "supports": "支撑",
@@ -91,6 +443,47 @@ THREE_LAYER_SCHEMA: dict = {
                                 "composition": {"type": "string"},
                                 "process_route": {"type": "string"},
                                 "material_family": {"type": "string"},
+                                "sample_type": {
+                                    "type": "string",
+                                    "enum": list(SAMPLE_TYPE_VALUES),
+                                },
+                                "ingredients": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": False,
+                                        "required": [
+                                            "name",
+                                            "role",
+                                            "grade",
+                                            "amount_text",
+                                            "unit",
+                                            "is_variable",
+                                        ],
+                                        "properties": {
+                                            "name": {"type": "string", "minLength": 1},
+                                            "role": {"type": "string"},
+                                            "grade": {"type": "string"},
+                                            "amount_text": {"type": "string"},
+                                            "unit": {"type": "string"},
+                                            "is_variable": {"type": "boolean"},
+                                        },
+                                    },
+                                },
+                                "process_params": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": False,
+                                        "required": ["stage", "param", "value_text", "unit"],
+                                        "properties": {
+                                            "stage": {"type": "string"},
+                                            "param": {"type": "string", "minLength": 1},
+                                            "value_text": {"type": "string", "minLength": 1},
+                                            "unit": {"type": "string"},
+                                        },
+                                    },
+                                },
                             },
                         },
                     },
@@ -131,6 +524,7 @@ THREE_LAYER_SCHEMA: dict = {
                     "unit": {"type": "string"},
                     "conditions": {"type": "string"},
                     "baseline_delta": {"type": "string"},
+                    "data_origin": {"type": "string", "enum": list(DATA_ORIGIN_VALUES)},
                     "locator_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                 },
             },
@@ -162,6 +556,7 @@ THREE_LAYER_SCHEMA: dict = {
                     "conditions": {"type": "string"},
                     "assessment": {"type": "string", "enum": list(ASSESSMENT_VALUES)},
                     "assessment_rationale": {"type": "string"},
+                    "evidence_basis": {"type": "string", "enum": list(EVIDENCE_BASIS_VALUES)},
                     "measurement_ids": {"type": "array", "items": {"type": "string"}},
                     "locator_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                 },
@@ -389,6 +784,73 @@ def validate_three_layer(doc: object) -> list[str]:
                 val = sample.get(opt_key)
                 if val is not None and not isinstance(val, str):
                     errors.append(f"study_units[{idx}].samples[{s_idx}].{opt_key} 必须是字符串")
+            if "sample_type" in sample and sample.get("sample_type") is not None:
+                st = sample.get("sample_type")
+                if not isinstance(st, str) or st not in SAMPLE_TYPE_VALUES:
+                    errors.append(
+                        f"study_units[{idx}].samples[{s_idx}].sample_type {st!r} 不在允许词表中"
+                    )
+            if "ingredients" in sample and sample.get("ingredients") is not None:
+                ings = sample.get("ingredients")
+                if not isinstance(ings, list):
+                    errors.append(f"study_units[{idx}].samples[{s_idx}].ingredients 必须是数组")
+                else:
+                    for ing_idx, ing in enumerate(ings):
+                        if not isinstance(ing, dict):
+                            errors.append(
+                                f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}] 必须是对象"
+                            )
+                            continue
+                        extra_ing = set(ing.keys()) - _INGREDIENT_KEYS
+                        if extra_ing:
+                            errors.append(
+                                f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}] 包含未知字段: {', '.join(sorted(extra_ing))}"
+                            )
+                        if not isinstance(ing.get("name"), str) or not ing["name"].strip():
+                            errors.append(
+                                f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}] 缺少有效的 name"
+                            )
+                        for str_key in ("role", "grade", "amount_text", "unit"):
+                            if str_key in ing and not isinstance(ing.get(str_key), str):
+                                errors.append(
+                                    f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].{str_key} 必须是字符串"
+                                )
+                        if "is_variable" in ing and not isinstance(ing.get("is_variable"), bool):
+                            errors.append(
+                                f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].is_variable 必须是布尔值"
+                            )
+            if "process_params" in sample and sample.get("process_params") is not None:
+                pps = sample.get("process_params")
+                if not isinstance(pps, list):
+                    errors.append(f"study_units[{idx}].samples[{s_idx}].process_params 必须是数组")
+                else:
+                    for pp_idx, pp in enumerate(pps):
+                        if not isinstance(pp, dict):
+                            errors.append(
+                                f"study_units[{idx}].samples[{s_idx}].process_params[{pp_idx}] 必须是对象"
+                            )
+                            continue
+                        extra_pp = set(pp.keys()) - _PROCESS_PARAM_KEYS
+                        if extra_pp:
+                            errors.append(
+                                f"study_units[{idx}].samples[{s_idx}].process_params[{pp_idx}] 包含未知字段: {', '.join(sorted(extra_pp))}"
+                            )
+                        if not isinstance(pp.get("param"), str) or not pp["param"].strip():
+                            errors.append(
+                                f"study_units[{idx}].samples[{s_idx}].process_params[{pp_idx}] 缺少有效的 param"
+                            )
+                        if (
+                            not isinstance(pp.get("value_text"), str)
+                            or not pp["value_text"].strip()
+                        ):
+                            errors.append(
+                                f"study_units[{idx}].samples[{s_idx}].process_params[{pp_idx}] 缺少有效的 value_text"
+                            )
+                        for str_key in ("stage", "unit"):
+                            if str_key in pp and not isinstance(pp.get(str_key), str):
+                                errors.append(
+                                    f"study_units[{idx}].samples[{s_idx}].process_params[{pp_idx}].{str_key} 必须是字符串"
+                                )
         unit_samples[uid] = sample_ids
         fig = unit.get("figure")
         if fig is not None and (
@@ -420,6 +882,10 @@ def validate_three_layer(doc: object) -> list[str]:
         for req in ("metric", "value_text"):
             if not isinstance(meas.get(req), str) or not meas[req].strip():
                 errors.append(f"measurements[{idx}] 缺少 {req}")
+        if "data_origin" in meas and meas.get("data_origin") is not None:
+            origin = meas.get("data_origin")
+            if not isinstance(origin, str) or origin not in DATA_ORIGIN_VALUES:
+                errors.append(f"measurements[{idx}] data_origin {origin!r} 不在允许词表中")
         lids = meas.get("locator_ids")
         if not isinstance(lids, list) or not lids:
             errors.append(f"measurements[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
@@ -451,6 +917,10 @@ def validate_three_layer(doc: object) -> list[str]:
             errors.append(f"findings[{idx}] relation_to_l1 无效")
         if fnd.get("assessment") not in ASSESSMENT_VALUES:
             errors.append(f"findings[{idx}] assessment {fnd.get('assessment')!r} 不在允许词表中")
+        if "evidence_basis" in fnd and fnd.get("evidence_basis") is not None:
+            eb = fnd.get("evidence_basis")
+            if not isinstance(eb, str) or eb not in EVIDENCE_BASIS_VALUES:
+                errors.append(f"findings[{idx}] evidence_basis {eb!r} 不在允许词表中")
         if not isinstance(fnd.get("statement"), str) or not fnd["statement"].strip():
             errors.append(f"findings[{idx}] 缺少 statement")
         mids = fnd.get("measurement_ids")
@@ -595,7 +1065,10 @@ _SOLVENT_ZH_MAP = {
 
 def humanize_metric(text: str) -> str:
     cleaned = (text or "").strip()
-    return METRIC_ZH_MAP.get(cleaned, cleaned)
+    if cleaned in METRIC_ZH_MAP:
+        return METRIC_ZH_MAP[cleaned]
+    stripped, _ = strip_metric_unit_parens(cleaned)
+    return METRIC_ZH_MAP.get(stripped, stripped)
 
 
 def humanize_role(text: str) -> str:

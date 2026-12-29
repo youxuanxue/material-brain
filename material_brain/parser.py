@@ -195,6 +195,30 @@ def strip_html(raw_html: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+_SUBHEADING_LINE_RE = re.compile(r"^(#{3,6})\s+(.+?)\s*$")
+_DOCX_HEADING_NUM_RE = re.compile(r"^(?:heading\s*|标题\s*)([1-6])$", re.IGNORECASE)
+_DOCX_HEADING_ZH_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
+_DOCX_HEADING_ZH_RE = re.compile(r"^标题\s*([一二三四五六])$")
+_DOCX_LIST_STYLE_RE = re.compile(
+    r"(?:^list|bullet|number|列表|项目符号|编号)",
+    re.IGNORECASE,
+)
+
+
+def _update_heading_stack(stack: list[tuple[int, str]], chunk: str) -> list[tuple[int, str]]:
+    updated = list(stack)
+    for line in chunk.splitlines():
+        m = _SUBHEADING_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        lvl = len(m.group(1))
+        title = m.group(2).strip()
+        while updated and updated[-1][0] >= lvl:
+            updated.pop()
+        updated.append((lvl, title))
+    return updated
+
+
 def _split_text_pages(text: str, chars_per_page: int = 4000) -> list[str]:
     stripped = text.strip()
     if not stripped:
@@ -204,17 +228,53 @@ def _split_text_pages(text: str, chars_per_page: int = 4000) -> list[str]:
     pages: list[str] = []
     pos = 0
     page_no = 1
+    active_headings: list[tuple[int, str]] = []
     while pos < len(stripped):
         end = min(len(stripped), pos + chars_per_page)
         if end < len(stripped):
-            newline = stripped.rfind("\n", pos, end)
-            if newline > pos + chars_per_page // 2:
-                end = newline
+            min_heading_pos = pos + max(1, chars_per_page // 3)
+            heading_cuts = [
+                m.start() for m in re.finditer(r"\n#{3,6}\s+", stripped[min_heading_pos:end])
+            ]
+            if heading_cuts:
+                cut_idx = len(heading_cuts) - 1
+                end = min_heading_pos + heading_cuts[cut_idx]
+                while cut_idx > 0:
+                    prev_chunk_lines = [
+                        ln.strip() for ln in stripped[pos:end].splitlines() if ln.strip()
+                    ]
+                    if prev_chunk_lines and _SUBHEADING_LINE_RE.match(prev_chunk_lines[-1]):
+                        cut_idx -= 1
+                        end = min_heading_pos + heading_cuts[cut_idx]
+                    else:
+                        break
+            else:
+                para_break = stripped.rfind("\n\n", pos + chars_per_page // 2, end)
+                if para_break > pos + chars_per_page // 2:
+                    end = para_break
+                else:
+                    newline = stripped.rfind("\n", pos, end)
+                    if newline > pos + chars_per_page // 2:
+                        end = newline
         chunk = stripped[pos:end].strip()
         if chunk:
-            pages.append(f"## Page {page_no}\n\n{chunk}")
+            context_prefix = ""
+            if page_no > 1 and active_headings:
+                first_line = next((ln.strip() for ln in chunk.splitlines() if ln.strip()), "")
+                first_m = _SUBHEADING_LINE_RE.match(first_line)
+                if first_m:
+                    first_lvl = len(first_m.group(1))
+                    parents = [title for lvl, title in active_headings if lvl < first_lvl]
+                else:
+                    parents = [title for _, title in active_headings]
+                if parents:
+                    context_prefix = f"> [续接章节：{' > '.join(parents)}]\n\n"
+            pages.append(f"## Page {page_no}\n\n{context_prefix}{chunk}")
+            active_headings = _update_heading_stack(active_headings, chunk)
             page_no += 1
         pos = end
+        while pos < len(stripped) and stripped[pos] in "\r\n":
+            pos += 1
     return pages or ["## Page 1\n\n(空内容)"]
 
 
@@ -264,6 +324,136 @@ def _xml_text(elem: ET.Element) -> str:
     return "".join(elem.itertext()).strip()
 
 
+def _infer_heading_level_from_name(raw_name: str) -> int | None:
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return None
+    m = _DOCX_HEADING_NUM_RE.match(cleaned)
+    if m:
+        return int(m.group(1))
+    m_zh = _DOCX_HEADING_ZH_RE.match(cleaned)
+    if m_zh:
+        return _DOCX_HEADING_ZH_NUM[m_zh.group(1)]
+    low = cleaned.lower()
+    if low in ("title", "标题"):
+        return 1
+    if low in ("subtitle", "副标题"):
+        return 2
+    return None
+
+
+def _parse_outline_lvl(ppr: ET.Element | None, ns: str) -> int | None:
+    if ppr is None:
+        return None
+    ol = ppr.find(f"{ns}outlineLvl")
+    if ol is None:
+        return None
+    raw = (ol.attrib.get(f"{ns}val") or "").strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _parse_docx_styles(styles_bytes: bytes | None, ns: str) -> tuple[dict[str, int], set[str]]:
+    if not styles_bytes:
+        return {}, set()
+    root = _parse_safe_xml(styles_bytes)
+    style_meta: dict[str, dict[str, object]] = {}
+    for st in root.findall(f"{ns}style"):
+        stype = (st.attrib.get(f"{ns}type") or "paragraph").lower()
+        if stype != "paragraph":
+            continue
+        sid = (st.attrib.get(f"{ns}styleId") or "").strip()
+        if not sid:
+            continue
+        name_el = st.find(f"{ns}name")
+        sname = (name_el.attrib.get(f"{ns}val") or "").strip() if name_el is not None else ""
+        based_el = st.find(f"{ns}basedOn")
+        based_on = (based_el.attrib.get(f"{ns}val") or "").strip() if based_el is not None else ""
+        ppr = st.find(f"{ns}pPr")
+        outline_lvl = _parse_outline_lvl(ppr, ns)
+        has_num_pr = ppr is not None and ppr.find(f"{ns}numPr") is not None
+        style_meta[sid] = {
+            "name": sname,
+            "based_on": based_on,
+            "outline_lvl": outline_lvl,
+            "has_num_pr": has_num_pr,
+        }
+
+    heading_levels: dict[str, int] = {}
+    list_styles: set[str] = set()
+
+    def _resolve_heading(sid: str, seen: set[str]) -> int | None:
+        if sid in seen:
+            return None
+        meta = style_meta.get(sid)
+        if not meta:
+            return _infer_heading_level_from_name(sid)
+        seen.add(sid)
+        ol = meta["outline_lvl"]
+        if isinstance(ol, int):
+            if 0 <= ol <= 8:
+                return ol + 1
+            return None  # outlineLvl >= 9 explicitly marks body text (e.g. TOCHeading)
+        by_name = _infer_heading_level_from_name(
+            str(meta["name"])
+        ) or _infer_heading_level_from_name(sid)
+        if by_name is not None:
+            return by_name
+        parent = str(meta["based_on"])
+        if parent:
+            return _resolve_heading(parent, seen)
+        return None
+
+    def _resolve_is_list(sid: str, seen: set[str]) -> bool:
+        if sid in seen:
+            return False
+        meta = style_meta.get(sid)
+        if not meta:
+            return bool(_DOCX_LIST_STYLE_RE.search(sid))
+        seen.add(sid)
+        if meta["has_num_pr"]:
+            return True
+        if _DOCX_LIST_STYLE_RE.search(str(meta["name"])) or _DOCX_LIST_STYLE_RE.search(sid):
+            return True
+        parent = str(meta["based_on"])
+        return _resolve_is_list(parent, seen) if parent else False
+
+    for sid in style_meta:
+        lvl = _resolve_heading(sid, set())
+        if lvl is not None:
+            heading_levels[sid] = lvl
+        elif _resolve_is_list(sid, set()):
+            list_styles.add(sid)
+
+    return heading_levels, list_styles
+
+
+def _extract_docx_paragraph_text(p_elem: ET.Element, ns: str) -> str:
+    parts: list[str] = []
+    t_tag = f"{ns}t"
+    br_tag = f"{ns}br"
+    cr_tag = f"{ns}cr"
+    tab_tag = f"{ns}tab"
+    for elem in p_elem.iter():
+        if elem.tag == t_tag:
+            parts.append(elem.text or "")
+        elif elem.tag in (br_tag, cr_tag):
+            parts.append("\n")
+        elif elem.tag == tab_tag:
+            parts.append("\t")
+    raw = "".join(parts)
+    if "\n" not in raw:
+        return raw.strip()
+    lines = [ln.rstrip() for ln in raw.splitlines()]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
 def parse_docx_bytes(raw: bytes) -> list[str]:
     entries = _read_safe_zip(raw)
     doc_bytes = entries.get("word/document.xml")
@@ -271,6 +461,7 @@ def parse_docx_bytes(raw: bytes) -> list[str]:
         raise SourceParseError("DOCX 缺少 word/document.xml")
     root = _parse_safe_xml(doc_bytes)
     ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    heading_map, list_styles = _parse_docx_styles(entries.get("word/styles.xml"), ns)
     body = root.find(f"{ns}body")
     if body is None:
         return ["## Page 1\n\n(空文档)"]
@@ -278,18 +469,55 @@ def parse_docx_bytes(raw: bytes) -> list[str]:
     blocks: list[str] = []
     for child in body:
         if child.tag == f"{ns}p":
-            txt = "".join(t.text or "" for t in child.iter(f"{ns}t")).strip()
-            if txt:
-                blocks.append(txt)
+            txt = _extract_docx_paragraph_text(child, ns)
+            if not txt:
+                continue
+            ppr = child.find(f"{ns}pPr")
+            p_ol = _parse_outline_lvl(ppr, ns)
+            p_style_el = ppr.find(f"{ns}pStyle") if ppr is not None else None
+            p_style = (
+                (p_style_el.attrib.get(f"{ns}val") or "").strip() if p_style_el is not None else ""
+            )
+
+            heading_level: int | None = None
+            if p_ol is not None:
+                heading_level = p_ol + 1 if 0 <= p_ol <= 8 else None
+            elif p_style:
+                heading_level = heading_map.get(p_style)
+                if heading_level is None and not entries.get("word/styles.xml"):
+                    heading_level = _infer_heading_level_from_name(p_style)
+
+            if heading_level is not None:
+                # Map DOCX H1..H4 to Markdown ###..###### so they never collide with `## Page N`
+                hashes = "#" * (min(max(1, heading_level), 4) + 2)
+                heading_line = " ".join(txt.split())
+                blocks.append(f"{hashes} {heading_line}")
+            else:
+                is_list = (ppr is not None and ppr.find(f"{ns}numPr") is not None) or (
+                    p_style in list_styles
+                    or (
+                        bool(p_style)
+                        and not entries.get("word/styles.xml")
+                        and bool(_DOCX_LIST_STYLE_RE.search(p_style))
+                    )
+                )
+                if is_list:
+                    clean_item = re.sub(r"^[•●▪]\s*", "", txt)
+                    if not re.match(r"^(?:[-*+]|\d+[.)])\s+", clean_item):
+                        clean_item = f"- {clean_item}"
+                    blocks.append(clean_item)
+                else:
+                    blocks.append(txt)
         elif child.tag == f"{ns}tbl":
             rows: list[list[str]] = []
             for tr in child.findall(f"{ns}tr"):
                 row_cells: list[str] = []
                 for tc in tr.findall(f"{ns}tc"):
-                    cell_text = " ".join(
-                        "".join(t.text or "" for t in p.iter(f"{ns}t")).strip()
+                    cell_parts = [
+                        " ".join(_extract_docx_paragraph_text(p, ns).split())
                         for p in tc.findall(f"{ns}p")
-                    ).strip()
+                    ]
+                    cell_text = " ".join(part for part in cell_parts if part).strip()
                     row_cells.append(cell_text)
                 if any(row_cells):
                     rows.append(row_cells)

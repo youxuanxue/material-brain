@@ -109,31 +109,54 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
             assert page.locator("#src-hitl-revise").is_visible()
             page.get_by_role("tab", name="✎ 直接修改内容").click()
             assert page.locator("#src-hitl-direct").is_visible()
+            # Direct sample edit: update sample_1 (owner of meas_0) + add structured ingredient & process param + data_origin
+            page.fill('input[name="unit_0_sample_1_name"]', "Al2O3-PE-E2E")
+            page.click('button[data-add-ing="unit_0_sample_1_"]')
+            page.fill('input[name="unit_0_sample_1_ing_0_role"]', "功能填料")
+            page.fill('input[name="unit_0_sample_1_ing_0_name"]', "纳米 Al2O3")
+            page.fill('input[name="unit_0_sample_1_ing_0_amount_text"]', "12")
+            page.fill('input[name="unit_0_sample_1_ing_0_unit"]', "wt%")
+            page.check('input[name="unit_0_sample_1_ing_0_is_variable"]')
+            page.click('button[data-add-pp="unit_0_sample_1_"]')
+            page.fill('input[name="unit_0_sample_1_pp_0_stage"]', "烘干")
+            page.fill('input[name="unit_0_sample_1_pp_0_param"]', "温度")
+            page.fill('input[name="unit_0_sample_1_pp_0_value_text"]', "80")
+            page.fill('input[name="unit_0_sample_1_pp_0_unit"]', "°C")
             page.fill('textarea[name="meas_0_value_text"]', "4.6")
+            page.select_option('select[name="meas_0_data_origin"]', "plot_estimated")
             page.locator("#src-hitl-direct-form").get_by_role(
                 "button", name="确认入库（同步至科学库）"
             ).click()
             page.wait_for_selector("text=已确认入库", timeout=10000)
             assert "素材修改已保存并确认入库" in page.content()
 
-            # Confirmed reading view: L1/L2-A/L2-B horizontal tabs + client-side measurement filter
+            # Confirmed reading view: L1/L2-A/L2-B horizontal tabs + structured subtables + client-side measurement filter
             assert page.locator("#detail-tab-l1").is_visible()
+            assert "纳米 Al2O3" in page.locator("#detail-tab-l1").inner_text()
+            assert "80 °C" in page.locator("#detail-tab-l1").inner_text()
             assert page.locator("#detail-tab-measurements").is_hidden()
             assert page.locator("#detail-tab-findings").is_hidden()
             assert page.locator("#detail-tab-locators").count() == 0
             assert page.locator('textarea[name="meas_0_value_text"]').count() == 0
             page.locator('button[data-detail-tab="detail-tab-measurements"]').click()
             assert page.locator("#detail-tab-measurements").is_visible()
+            assert "图表估读" in page.locator("#detail-tab-measurements").inner_text()
             page.fill("#meas-filter-q", "4.6")
             assert "显示 1 /" in page.locator("#meas-filter-count").inner_text()
             page.click("#meas-filter-reset")
             page.locator('button[data-detail-tab="detail-tab-findings"]').click()
             assert page.locator("#detail-tab-findings").is_visible()
 
-            # 3. Library dual-view projection & no record_type select
-            page.goto(f"{live_server}/library?view=measurements", wait_until="networkidle")
+            # 3. Library dual-view projection & structured ingredient search/capsules & data_origin badge
+            page.goto(
+                f"{live_server}/library?view=measurements&q=纳米+Al2O3", wait_until="networkidle"
+            )
             assert page.locator('select[name="record_type"]').count() == 0
-            assert "4.6 %" in page.content()
+            lib_text = page.content()
+            assert "4.6 %" in lib_text
+            assert "纳米 Al2O3" in lib_text
+            assert "图表估读" in lib_text
+            assert "formula-chips" in lib_text
             page.goto(f"{live_server}/library?view=findings", wait_until="networkidle")
             assert "Al2O3 涂层显著抑制 PE 隔膜高温热收缩" in page.content()
 
@@ -217,7 +240,7 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
                 "/sources",
                 "/library?view=measurements",
                 "/library?view=findings",
-                "/sources/demo-rubber-exp",
+                "/sources/demo-elastomer-exp",
                 "/tasks/MB-RD-0002",
             ):
                 page.goto(f"{live_server}{route}", wait_until="networkidle")

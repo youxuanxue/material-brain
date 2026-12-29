@@ -1,0 +1,829 @@
+"""Unit tests for OpenAI native multi-protocol runtime, sandbox guards, and heterogeneous failover."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import re
+import ssl
+import urllib.error
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from material_brain import agent, db, openai_runtime, schemas, web
+
+# Minimal valid 1x1 PNG bytes
+_TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict | bytes, status: int = 200):
+        self.status = status
+        self._raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+        self._stream = io.BytesIO(self._raw)
+
+    def read(self, n: int = -1) -> bytes:
+        return self._stream.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class _ScriptedOpener:
+    def __init__(self, responses: list):
+        self._responses = list(responses)
+        self.requests: list[dict] = []
+
+    def open(self, req, timeout=None):
+        body_bytes = req.data or b""
+        self.requests.append(
+            {
+                "url": req.full_url,
+                "headers": dict(req.header_items()),
+                "body": json.loads(body_bytes.decode("utf-8")) if body_bytes else None,
+                "timeout": timeout,
+            }
+        )
+        nxt = self._responses.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+
+def _make_http_error(
+    code: int, body: dict | str, url: str = "https://api.example.com/v1/responses"
+):
+    raw = body.encode("utf-8") if isinstance(body, str) else json.dumps(body).encode("utf-8")
+    return urllib.error.HTTPError(url, code, f"HTTP {code}", hdrs={}, fp=io.BytesIO(raw))
+
+
+def test_protocol_normalization_and_auto_routing():
+    assert openai_runtime.normalize_protocol(None) == "auto"
+    assert openai_runtime.normalize_protocol("") == "auto"
+    assert openai_runtime.normalize_protocol("  OPENAI_RESPONSES ") == "openai_responses"
+
+    with pytest.raises(ValueError, match="不支持的请求协议"):
+        openai_runtime.normalize_protocol("gemini_native")
+
+    # Auto routing: claude* -> anthropic_cli; everything else -> openai_responses
+    assert openai_runtime.resolve_endpoint_protocol("auto", "claude-sonnet-4-6") == "anthropic_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "Claude-Opus-4") == "anthropic_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "gpt-6.3-astra") == "openai_responses"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "gpt-5.4") == "openai_responses"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "o3-mini") == "openai_responses"
+
+    # Explicit protocols override auto
+    assert (
+        openai_runtime.resolve_endpoint_protocol("openai_chat", "claude-sonnet-4-6")
+        == "openai_chat"
+    )
+    assert (
+        openai_runtime.resolve_endpoint_protocol("anthropic_cli", "gpt-6.3-astra")
+        == "anthropic_cli"
+    )
+    assert (
+        openai_runtime.resolve_endpoint_protocol("openai_responses", "claude-opus")
+        == "openai_responses"
+    )
+
+    assert (
+        openai_runtime._resolve_api_url("https://api.tokenkey.dev", "openai_responses")
+        == "https://api.tokenkey.dev/v1/responses"
+    )
+    assert (
+        openai_runtime._resolve_api_url("https://api.tokenkey.dev/v1", "openai_responses")
+        == "https://api.tokenkey.dev/v1/responses"
+    )
+    assert (
+        openai_runtime._resolve_api_url("https://api.tokenkey.dev", "openai_chat")
+        == "https://api.tokenkey.dev/v1/chat/completions"
+    )
+
+
+def test_sandbox_tools_readonly_and_path_escape_blocked(tmp_path: Path):
+    outside = tmp_path / "outside_secret.txt"
+    outside.write_text("TOP_SECRET_OUTSIDE", encoding="utf-8")
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (outside_dir / "leak.txt").write_text("DIR_SECRET_LEAK", encoding="utf-8")
+
+    work_dir = tmp_path / "sandbox"
+    src = work_dir / "source"
+    src.mkdir(parents=True)
+    (src / "fulltext.md").write_text("Line 1: Bare PE 45%\nLine 2: Al2O3-PE 5%\n", encoding="utf-8")
+    (src / "img.png").write_bytes(_TINY_PNG)
+    (src / "escape_file.txt").symlink_to(outside)
+    (src / "escape_dir").symlink_to(outside_dir)
+
+    # Path traversal & absolute path & null byte & symlink escapes must be blocked
+    for bad_path in (
+        "../outside_secret.txt",
+        "source/../../outside_secret.txt",
+        str(outside),
+        "/etc/passwd",
+        "source/escape_file.txt",
+        "source/escape_dir/leak.txt",
+        "source/fulltext.md\x00.txt",
+        "",
+    ):
+        with pytest.raises(PermissionError):
+            openai_runtime._resolve_sandbox_path(work_dir, bad_path)
+        res, img = openai_runtime.execute_sandbox_tool(
+            work_dir, ("Read", "Grep", "Glob"), "Read", {"file_path": bad_path}
+        )
+        assert res.startswith("Error:")
+        assert img is None
+        assert "TOP_SECRET_OUTSIDE" not in res
+        assert "DIR_SECRET_LEAK" not in res
+
+    # Grep must never follow escaping symlinks or accept '..' path
+    grep_res, _ = openai_runtime.execute_sandbox_tool(
+        work_dir, ("Read", "Grep", "Glob"), "Grep", {"pattern": "SECRET"}
+    )
+    assert "TOP_SECRET_OUTSIDE" not in grep_res
+    assert "DIR_SECRET_LEAK" not in grep_res
+    grep_bad, _ = openai_runtime.execute_sandbox_tool(
+        work_dir, ("Read", "Grep", "Glob"), "Grep", {"pattern": "SECRET", "path": ".."}
+    )
+    assert grep_bad.startswith("Error:")
+
+    # Glob must reject '..' and absolute patterns and exclude escaping symlinks
+    glob_bad, _ = openai_runtime.execute_sandbox_tool(
+        work_dir, ("Read", "Grep", "Glob"), "Glob", {"pattern": "../*"}
+    )
+    assert glob_bad.startswith("Error:")
+    glob_ok, _ = openai_runtime.execute_sandbox_tool(
+        work_dir, ("Read", "Grep", "Glob"), "Glob", {"pattern": "source/**/*"}
+    )
+    assert "source/fulltext.md" in glob_ok
+    assert "source/img.png" in glob_ok
+    assert "escape_file.txt" not in glob_ok
+    assert "leak.txt" not in glob_ok
+
+    # Disallowed write/exec tools are strictly rejected
+    for forbidden in ("Bash", "Write", "Edit"):
+        out, _ = openai_runtime.execute_sandbox_tool(
+            work_dir, ("Read", "Grep", "Glob"), forbidden, {"command": "rm -rf /"}
+        )
+        assert "禁止调用未授权工具" in out
+
+    # Valid text read with offset/limit + valid PNG read
+    txt, img = openai_runtime.execute_sandbox_tool(
+        work_dir, ("Read",), "Read", {"file_path": "source/fulltext.md", "offset": 2, "limit": 1}
+    )
+    assert img is None
+    assert "2\tLine 2: Al2O3-PE 5%" in txt
+    assert "Line 1" not in txt
+
+    img_msg, img_pair = openai_runtime.execute_sandbox_tool(
+        work_dir, ("Read",), "Read", {"file_path": "source/img.png"}
+    )
+    assert "image/png" in img_msg
+    assert img_pair is not None
+    assert img_pair[0] == "source/img.png"
+    assert img_pair[1].startswith("data:image/png;base64,")
+
+
+def test_openai_responses_tool_loop_with_png_and_usage():
+    final_json = {
+        "precision_rate": 0.96,
+        "recall_rate": 0.92,
+        "summary": "图表读数与正文一致",
+        "flagged_items": [],
+        "missed_candidates": [],
+    }
+    opener = _ScriptedOpener(
+        [
+            # Turn 1: parallel Glob + Read(text) + Read(png)
+            _FakeHTTPResponse(
+                {
+                    "id": "resp_1",
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "function_call",
+                            "call_id": "call_glob",
+                            "name": "Glob",
+                            "arguments": json.dumps({"pattern": "source/**/*"}),
+                        },
+                        {
+                            "type": "function_call",
+                            "call_id": "call_txt",
+                            "name": "Read",
+                            "arguments": json.dumps({"file_path": "source/fulltext.md"}),
+                        },
+                        {
+                            "type": "function_call",
+                            "call_id": "call_png",
+                            "name": "Read",
+                            "arguments": json.dumps(
+                                {"file_path": "source/page_images/page-001.png"}
+                            ),
+                        },
+                    ],
+                    "usage": {
+                        "input_tokens": 1200,
+                        "output_tokens": 60,
+                        "input_tokens_details": {"cached_tokens": 400, "cache_write_tokens": 50},
+                    },
+                }
+            ),
+            # Turn 2: final structured JSON
+            _FakeHTTPResponse(
+                {
+                    "id": "resp_2",
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": json.dumps(final_json)}],
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 1800,
+                        "output_tokens": 140,
+                        "input_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 0},
+                    },
+                }
+            ),
+        ]
+    )
+
+    def _setup(work_dir: Path) -> None:
+        (work_dir / "source" / "page_images").mkdir(parents=True)
+        (work_dir / "source" / "fulltext.md").write_text(
+            "## Page 1\nShrinkage 5%\n", encoding="utf-8"
+        )
+        (work_dir / "source" / "page_images" / "page-001.png").write_bytes(_TINY_PNG)
+
+    env, output, prompt, exec_id, started_at, duration_ms = (
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "请读取沙箱并核对",
+            schemas.AUDIT_REPORT_SCHEMA,
+            _setup,
+            protocol="openai_responses",
+            model="gpt-6.3-astra",
+            endpoint="https://api.tokenkey.dev",
+            api_key="sk-secret-responses",
+            proxy_url="http://127.0.0.1:7890",
+            timeout=60,
+            budget=2.0,
+            tools=["Read", "Grep", "Glob"],
+            effort="medium",
+            system_prompt="严禁猜测数值",
+            opener_factory=lambda _p: opener,
+        )
+    )
+
+    assert output == final_json
+    assert env["_protocol"] == "openai_responses"
+    assert env["_page_image_count"] == 1
+    assert env["turns"] == 2
+    assert env["usage"] == {
+        "input_tokens": 3000,
+        "output_tokens": 200,
+        "cache_read_input_tokens": 1400,
+        "cache_creation_input_tokens": 50,
+    }
+    assert len(opener.requests) == 2
+
+    req1 = opener.requests[0]
+    assert req1["url"] == "https://api.tokenkey.dev/v1/responses"
+    assert req1["headers"]["Authorization"] == "Bearer sk-secret-responses"
+    assert req1["body"]["reasoning"] == {"effort": "medium"}
+    assert req1["body"]["text"]["format"]["type"] == "json_schema"
+    assert req1["body"]["text"]["format"]["strict"] is False
+    assert "严禁猜测数值" in req1["body"]["instructions"]
+    assert [t["name"] for t in req1["body"]["tools"]] == ["Read", "Grep", "Glob"]
+
+    # Turn 2 input must contain all 3 function_call_output items BEFORE the user input_image item
+    req2_input = opener.requests[1]["body"]["input"]
+    fc_out_indices = [
+        i for i, item in enumerate(req2_input) if item.get("type") == "function_call_output"
+    ]
+    assert len(fc_out_indices) == 3
+    img_msg = req2_input[-1]
+    assert img_msg["role"] == "user"
+    assert fc_out_indices[-1] < len(req2_input) - 1
+    assert any(
+        part.get("type") == "input_image"
+        and part.get("image_url", "").startswith("data:image/png;base64,")
+        for part in img_msg["content"]
+    )
+
+
+def test_openai_chat_tool_loop_with_grep_png_and_usage():
+    final_json = {
+        "precision_rate": 0.98,
+        "recall_rate": 0.95,
+        "summary": "Chat 协议核验通过",
+        "flagged_items": [],
+        "missed_candidates": [],
+    }
+    opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(
+                {
+                    "id": "chatcmpl_1",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "tc_grep",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "Grep",
+                                            "arguments": json.dumps({"pattern": "Al2O3"}),
+                                        },
+                                    },
+                                    {
+                                        "id": "tc_img",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "Read",
+                                            "arguments": json.dumps(
+                                                {"file_path": "source/fig.jpg"}
+                                            ),
+                                        },
+                                    },
+                                ],
+                            }
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 500,
+                        "completion_tokens": 40,
+                        "prompt_tokens_details": {"cached_tokens": 100},
+                    },
+                }
+            ),
+            _FakeHTTPResponse(
+                {
+                    "id": "chatcmpl_2",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": json.dumps(final_json),
+                            }
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 700,
+                        "completion_tokens": 80,
+                        "prompt_tokens_details": {"cached_tokens": 250},
+                    },
+                }
+            ),
+        ]
+    )
+
+    def _setup(work_dir: Path) -> None:
+        (work_dir / "source").mkdir(parents=True)
+        (work_dir / "source" / "fulltext.md").write_text(
+            "PE-Al2O3 shrinkage 5%\n", encoding="utf-8"
+        )
+        (work_dir / "source" / "fig.jpg").write_bytes(b"\xff\xd8\xff\xe0fakejpeg")
+
+    env, output, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "核验数据",
+        schemas.AUDIT_REPORT_SCHEMA,
+        _setup,
+        protocol="openai_chat",
+        model="gpt-6.3-astra",
+        endpoint="https://api.tokenkey.dev",
+        api_key="sk-secret-chat",
+        proxy_url="",
+        timeout=60,
+        budget=2.0,
+        tools=["Read", "Grep"],
+        effort="high",
+        system_prompt="",
+        opener_factory=lambda _p: opener,
+    )
+
+    assert output == final_json
+    assert env["_protocol"] == "openai_chat"
+    assert env["usage"] == {
+        "input_tokens": 1200,
+        "output_tokens": 120,
+        "cache_read_input_tokens": 350,
+    }
+    req1 = opener.requests[0]
+    assert req1["url"] == "https://api.tokenkey.dev/v1/chat/completions"
+    assert req1["body"]["response_format"]["type"] == "json_schema"
+    assert req1["body"]["response_format"]["json_schema"]["strict"] is False
+    assert req1["body"]["reasoning_effort"] == "high"
+
+    req2_msgs = opener.requests[1]["body"]["messages"]
+    tool_msgs = [m for m in req2_msgs if m.get("role") == "tool"]
+    assert len(tool_msgs) == 2
+    assert "PE-Al2O3 shrinkage 5%" in tool_msgs[0]["content"]
+    img_user_msg = req2_msgs[-1]
+    assert img_user_msg["role"] == "user"
+    assert any(
+        p.get("type") == "image_url"
+        and p.get("image_url", {}).get("url", "").startswith("data:image/jpeg;base64,")
+        for p in img_user_msg["content"]
+    )
+
+
+def test_openai_runtime_guardrails_proxy_filter_and_secret_redaction(monkeypatch):
+    # 1. Proxy builder filters out socks5 env vars when proxy_url is empty
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://127.0.0.1:1171")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+    opener = openai_runtime._build_proxy_opener("")
+    proxy_handler = next(h for h in opener.handlers if hasattr(h, "proxies"))
+    assert "https" not in proxy_handler.proxies
+    assert proxy_handler.proxies["http"] == "http://127.0.0.1:7890"
+
+    opener_explicit = openai_runtime._build_proxy_opener("http://127.0.0.1:9999")
+    proxy_handler_ex = next(h for h in opener_explicit.handlers if hasattr(h, "proxies"))
+    assert proxy_handler_ex.proxies == {
+        "http": "http://127.0.0.1:9999",
+        "https": "http://127.0.0.1:9999",
+    }
+
+    # 2. Secret redaction in HTTP error detail
+    secret = "sk-super-secret-do-not-leak"
+    err_opener = _ScriptedOpener(
+        [
+            _make_http_error(
+                401, {"error": {"code": "invalid_api_key", "message": f"bad key {secret}"}}
+            )
+        ]
+    )
+    with pytest.raises(agent.AgentExecutionError) as exc_info:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "hi",
+            {"type": "object"},
+            lambda _wd: None,
+            protocol="openai_responses",
+            model="gpt-6.3-astra",
+            endpoint="https://api.tokenkey.dev",
+            api_key=secret,
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=[],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: err_opener,
+        )
+    assert secret not in str(exc_info.value)
+    assert "[REDACTED]" in str(exc_info.value)
+    assert agent._is_hard_failover_error(exc_info.value) is True
+
+    # 3. Max turns guard records accumulated usage in failed_provenance
+    loop_resp = _FakeHTTPResponse(
+        {
+            "status": "completed",
+            "output": [
+                {
+                    "type": "function_call",
+                    "call_id": "c1",
+                    "name": "Glob",
+                    "arguments": json.dumps({"pattern": "*"}),
+                }
+            ],
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+        }
+    )
+    loop_opener = _ScriptedOpener([loop_resp, _FakeHTTPResponse(json.loads(loop_resp._raw))])
+    with pytest.raises(agent.AgentExecutionError) as max_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "loop",
+            {"type": "object"},
+            lambda _wd: None,
+            protocol="openai_responses",
+            model="gpt-6.3-astra",
+            endpoint="https://api.tokenkey.dev",
+            api_key="sk-x",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Glob"],
+            effort="",
+            system_prompt="",
+            max_turns=2,
+            opener_factory=lambda _p: loop_opener,
+        )
+    assert max_exc.value.code == "AGENT_MAX_TURNS"
+    assert max_exc.value.failed_provenance["usage"]["input_tokens"] == 200
+
+    # 4. Transient SSL EOF retries automatically within _post_json
+    monkeypatch.setattr(openai_runtime.time, "sleep", lambda _s: None)
+    retry_opener = _ScriptedOpener(
+        [
+            urllib.error.URLError(ssl.SSLEOFError("EOF occurred in violation of protocol")),
+            _FakeHTTPResponse(
+                {
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": '{"ok":true}'}],
+                        }
+                    ],
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                }
+            ),
+        ]
+    )
+    _, out, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "hi",
+        {"type": "object"},
+        lambda _wd: None,
+        protocol="openai_responses",
+        model="gpt-6.3-astra",
+        endpoint="https://api.tokenkey.dev",
+        api_key="sk-x",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=[],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: retry_opener,
+    )
+    assert out == {"ok": True}
+    assert len(retry_opener.requests) == 2
+
+    # 5. Output size cap raises AGENT_OUTPUT_LIMIT
+    oversize_opener = _ScriptedOpener(
+        [_FakeHTTPResponse(b"{" + b" " * (openai_runtime.MAX_OUTPUT_BYTES + 10) + b"}")]
+    )
+    with pytest.raises(agent.AgentExecutionError) as lim_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "hi",
+            {"type": "object"},
+            lambda _wd: None,
+            protocol="openai_responses",
+            model="gpt-6.3-astra",
+            endpoint="https://api.tokenkey.dev",
+            api_key="sk-x",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=[],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: oversize_opener,
+        )
+    assert lim_exc.value.code == "AGENT_OUTPUT_LIMIT"
+
+
+def test_heterogeneous_protocol_failover_openai_to_claude_and_back(monkeypatch):
+    # Scenario A: Primary OpenAI Responses endpoint returns HTTP 400 (hard fail) ->
+    # automatically fails over to backup Claude CLI endpoint (auto resolves claude-* -> anthropic_cli).
+    seen_calls: list[tuple[str, str]] = []
+
+    def _fake_openai(*args, **kwargs):
+        seen_calls.append(("openai", kwargs["protocol"] + ":" + kwargs["model"]))
+        raise agent.AgentExecutionError(
+            "AGENT_FAILED", "HTTP 400: invalid_request_error / unsupported"
+        )
+
+    real_popen = agent.subprocess.Popen
+
+    def _fake_popen(*args, **kwargs):
+        cmd = args[0] if args else []
+        if not any("claude" in str(part) for part in cmd):
+            return real_popen(*args, **kwargs)
+        seen_calls.append(("claude_cli", cmd[cmd.index("--model") + 1]))
+        stdout_f = kwargs["stdout"]
+        envelope = {
+            "is_error": False,
+            "subtype": "success",
+            "usage": {"input_tokens": 222, "output_tokens": 33},
+            "total_cost_usd": 0.015,
+            "structured_output": {"result": "from-claude"},
+        }
+        stdout_f.write(json.dumps(envelope).encode("utf-8"))
+        stdout_f.flush()
+        return SimpleNamespace(pid=99998, returncode=0, poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(agent, "invoke_openai_sandbox_endpoint", _fake_openai)
+    monkeypatch.setattr(agent.shutil, "which", lambda *_a, **_kw: "/usr/bin/claude")
+    monkeypatch.setattr(agent.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(agent, "_stop_process", lambda *_a, **_kw: None)
+
+    out, prov = agent.invoke_claude_sandbox(
+        "test heterogeneous failover",
+        {"type": "object"},
+        lambda wd: (wd / "source").mkdir(parents=True, exist_ok=True),
+        {
+            "max_attempts": 3,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-openai",
+                    "name": "OpenAI 主节点",
+                    "provider_base_url": "https://api.tokenkey.dev",
+                    "api_key": "sk-oai",
+                    "model": "gpt-6.3-astra",
+                    "protocol": "auto",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-claude",
+                    "name": "Claude 备节点",
+                    "provider_base_url": "https://api.anthropic.example",
+                    "api_key": "sk-ant",
+                    "model": "claude-sonnet-4-6",
+                    "protocol": "auto",
+                    "enabled": True,
+                },
+            ],
+        },
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"result": "from-claude"}
+    assert seen_calls == [
+        ("openai", "openai_responses:gpt-6.3-astra"),
+        ("claude_cli", "claude-sonnet-4-6"),
+    ]
+    assert prov["protocol"] == "anthropic_cli"
+    assert prov["endpoint_id"] == "ep-claude"
+    assert [t["protocol"] for t in prov["attempt_trace"]] == ["openai_responses", "anthropic_cli"]
+
+    # Scenario B: Primary Claude CLI endpoint fails because claude CLI is not installed ->
+    # fails over cleanly to backup OpenAI Chat endpoint WITHOUT blocking on claude CLI!
+    monkeypatch.setattr(agent.shutil, "which", lambda *_a, **_kw: None)
+
+    def _fake_openai_ok(*args, **kwargs):
+        return (
+            {
+                "subtype": "success",
+                "is_error": False,
+                "structured_output": {"result": "from-openai-chat"},
+                "usage": {"input_tokens": 50, "output_tokens": 10},
+                "total_cost_usd": None,
+                "_protocol": kwargs["protocol"],
+            },
+            {"result": "from-openai-chat"},
+            "prompt",
+            "exec-oai",
+            "2026-12-29T00:00:00+00:00",
+            25,
+        )
+
+    monkeypatch.setattr(agent, "invoke_openai_sandbox_endpoint", _fake_openai_ok)
+    out2, prov2 = agent.invoke_claude_sandbox(
+        "test missing claude failover",
+        {"type": "object"},
+        lambda wd: None,
+        {
+            "max_attempts": 2,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-cli",
+                    "name": "Claude 主节点",
+                    "provider_base_url": "https://api.anthropic.example",
+                    "api_key": "sk-ant",
+                    "model": "claude-sonnet-4-6",
+                    "protocol": "anthropic_cli",
+                    "enabled": True,
+                },
+                {
+                    "endpoint_id": "ep-chat",
+                    "name": "OpenAI Chat 备节点",
+                    "provider_base_url": "https://api.tokenkey.dev",
+                    "api_key": "sk-oai",
+                    "model": "gpt-6.3-astra",
+                    "protocol": "openai_chat",
+                    "enabled": True,
+                },
+            ],
+        },
+        sleep_fn=lambda _s: None,
+    )
+    assert out2 == {"result": "from-openai-chat"}
+    assert prov2["protocol"] == "openai_chat"
+    assert prov2["attempt_trace"][0]["error_code"] == "AGENT_CLI_MISSING"
+
+
+def test_db_and_web_endpoint_protocol_roundtrip(tmp_path: Path, monkeypatch):
+    import subprocess
+    import tempfile
+
+    from tests.test_dual_loop_workflows import _pg_bin
+
+    initdb = _pg_bin("initdb")
+    pg_ctl = _pg_bin("pg_ctl")
+    if not initdb or not pg_ctl:
+        pytest.skip("PostgreSQL binaries not installed")
+
+    pg_dir = tmp_path / "pgdata"
+    with tempfile.TemporaryDirectory(prefix="mb-pg-", dir="/tmp") as sock_root:
+        sock_dir = Path(sock_root)
+        subprocess.run(
+            [
+                initdb,
+                "-D",
+                str(pg_dir),
+                "-U",
+                "postgres",
+                "-A",
+                "trust",
+                "--no-locale",
+                "--encoding=UTF8",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                pg_ctl,
+                "-D",
+                str(pg_dir),
+                "-o",
+                f"-k {sock_dir} -c listen_addresses=",
+                "-l",
+                str(tmp_path / "pg.log"),
+                "start",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        try:
+            monkeypatch.setenv(
+                "MATERIALSPACE_DSN", f"host={sock_dir} dbname=postgres user=postgres"
+            )
+            with db.connect() as conn:
+                db.init_schema(conn)
+                db.upsert_account(conn, "researcher", "pw-test")
+                cfg = db.load_model_settings(conn, include_secret=False)
+                assert cfg["endpoints"][0]["protocol"] == "auto"
+
+                db.upsert_model_endpoint(
+                    conn,
+                    endpoint_id="ep-primary",
+                    name="主节点",
+                    provider_base_url="https://api.tokenkey.dev",
+                    api_key="sk-primary-1234",
+                    model="gpt-6.3-astra",
+                    protocol="openai_responses",
+                    actor="researcher",
+                )
+                cfg2 = db.load_model_settings(conn, include_secret=False)
+                assert cfg2["endpoints"][0]["protocol"] == "openai_responses"
+                assert cfg2["protocol"] == "openai_responses"
+
+                with pytest.raises(ValueError, match="不支持的请求协议"):
+                    db.upsert_model_endpoint(
+                        conn,
+                        name="坏协议",
+                        provider_base_url="https://bad.example",
+                        api_key="sk-bad",
+                        model="m",
+                        protocol="invalid_proto",
+                        actor="researcher",
+                    )
+                conn.commit()
+
+            app = web.create_app()
+            client = app.test_client()
+            login_html = client.get("/login").get_data(as_text=True)
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', login_html).group(1)
+            client.post(
+                "/login", data={"_csrf": csrf, "username": "researcher", "password": "pw-test"}
+            )
+
+            rt_html = client.get("/settings?tab=runtime").get_data(as_text=True)
+            assert "OpenAI Responses (/v1/responses)" in rt_html
+            csrf2 = re.search(r'name="_csrf" value="([^"]+)"', rt_html).group(1)
+            res = client.post(
+                "/settings/endpoints",
+                data={
+                    "_csrf": csrf2,
+                    "name": "Chat 备用节点",
+                    "provider_base_url": "https://chat-backup.example",
+                    "model": "gpt-6.3-astra",
+                    "protocol": "openai_chat",
+                    "api_key": "sk-chat-9999",
+                    "proxy_url": "",
+                    "enabled": "1",
+                },
+                follow_redirects=True,
+            )
+            body = res.get_data(as_text=True)
+            assert res.status_code == 200
+            assert "Chat 备用节点" in body
+            assert "OpenAI Chat (/v1/chat/completions)" in body
+        finally:
+            subprocess.run(
+                [pg_ctl, "-D", str(pg_dir), "-m", "immediate", "stop"], capture_output=True
+            )

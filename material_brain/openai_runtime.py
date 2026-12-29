@@ -1,0 +1,1110 @@
+"""Multi-protocol OpenAI-native sandboxed tool-loop runtime (stdlib only).
+
+Supports:
+- ``openai_responses``: OpenAI Responses API (``POST <base>/v1/responses``)
+- ``openai_chat``: OpenAI Chat Completions API (``POST <base>/v1/chat/completions``)
+
+Strictly enforces read-only sandbox access inside ``work_dir`` (Read / Grep / Glob)
+with path-traversal and symlink-escape prevention, bounded output sizes, HTTP proxy
+support (filtering unsupported ``socks*`` environment variables), and structured
+usage accounting.
+"""
+
+from __future__ import annotations
+
+import base64
+import fnmatch
+import http.client
+import json
+import os
+import re
+import socket
+import ssl
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+DEFAULT_PROTOCOL = "auto"
+ALLOWED_PROTOCOLS = ("auto", "openai_responses", "openai_chat", "anthropic_cli")
+PROTOCOL_LABELS = {
+    "auto": "自动识别（Claude 走 CLI，其余走 Responses）",
+    "openai_responses": "OpenAI Responses (/v1/responses)",
+    "openai_chat": "OpenAI Chat (/v1/chat/completions)",
+    "anthropic_cli": "Claude CLI (/v1/messages)",
+}
+
+MAX_OUTPUT_BYTES = 4_000_000
+MAX_ERROR_BODY_BYTES = 8_192
+DEFAULT_MAX_TOOL_TURNS = 32
+MAX_TOOL_OUTPUT_CHARS = 120_000
+MAX_GREP_OUTPUT_CHARS = 32_000
+MAX_GREP_LINE_CHARS = 500
+MAX_GREP_RESULTS = 200
+DEFAULT_GREP_RESULTS = 50
+GREP_TIMEOUT_SECONDS = 5.0
+MAX_GLOB_RESULTS = 200
+DEFAULT_READ_LIMIT = 500
+MAX_READ_LIMIT = 2000
+MAX_IMAGE_BYTES = 10_000_000
+MAX_IMAGES_PER_RUN = 12
+TRANSPORT_MAX_RETRIES = 2
+
+_IMAGE_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+def normalize_protocol(protocol: str | None) -> str:
+    """Normalize and validate an endpoint protocol value."""
+    val = (protocol or "").strip().lower()
+    if not val:
+        return DEFAULT_PROTOCOL
+    if val not in ALLOWED_PROTOCOLS:
+        raise ValueError(f"不支持的请求协议: {protocol!r}，允许值为 {', '.join(ALLOWED_PROTOCOLS)}")
+    return val
+
+
+def resolve_endpoint_protocol(protocol: str | None, model: str) -> str:
+    """Resolve effective wire protocol; in ``auto`` mode, ``claude*`` -> CLI, others -> Responses."""
+    proto = normalize_protocol(protocol)
+    if proto != "auto":
+        return proto
+    if (model or "").strip().lower().startswith("claude"):
+        return "anthropic_cli"
+    return "openai_responses"
+
+
+def _make_agent_error(
+    code: str, message: str, *, failed_provenance: dict | None = None
+) -> Exception:
+    from .agent import AgentExecutionError
+
+    return AgentExecutionError(code, message, failed_provenance=failed_provenance)
+
+
+def _redact_secret(text: str, api_key: str) -> str:
+    cleaned = text
+    if api_key and api_key in cleaned:
+        cleaned = cleaned.replace(api_key, "[REDACTED]")
+    return cleaned
+
+
+def _resolve_sandbox_path(work_dir: Path, raw_path: str) -> Path:
+    """Resolve a path strictly inside ``work_dir``, blocking ``..`` and symlink escapes."""
+    if not isinstance(raw_path, str):
+        raise PermissionError("路径参数必须是字符串")
+    cleaned = raw_path.strip()
+    if not cleaned or "\x00" in cleaned:
+        raise PermissionError("路径不能为空且不得包含空字符")
+
+    root = work_dir.resolve(strict=True)
+    candidate = Path(cleaned)
+    joined = candidate if candidate.is_absolute() else (root / candidate)
+
+    # Check lexical/parent components and full resolved target against sandbox root.
+    try:
+        resolved = joined.resolve(strict=False)
+    except OSError as exc:
+        raise PermissionError(f"无法解析路径: {exc}") from None
+
+    if not resolved.is_relative_to(root):
+        raise PermissionError("路径越界：仅允许访问只读沙箱工作目录内的文件")
+    return resolved
+
+
+def _is_within_root(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve(strict=False).is_relative_to(root)
+    except OSError:
+        return False
+
+
+def _is_probably_binary(path: Path) -> bool:
+    if path.suffix.lower() in _IMAGE_MIME_BY_EXT:
+        return True
+    try:
+        with path.open("rb") as fh:
+            chunk = fh.read(1024)
+        return b"\x00" in chunk
+    except OSError:
+        return True
+
+
+def _tool_read(
+    work_dir: Path,
+    args: dict[str, Any],
+    *,
+    images_loaded_so_far: int,
+) -> tuple[str, tuple[str, str] | None]:
+    raw_path = args.get("file_path") if "file_path" in args else args.get("path", "")
+    try:
+        target = _resolve_sandbox_path(work_dir, str(raw_path or ""))
+    except PermissionError as exc:
+        return f"Error: {exc}", None
+
+    root = work_dir.resolve(strict=True)
+    if not target.exists():
+        return f"Error: 文件不存在: {raw_path}", None
+    if target.is_dir():
+        return f"Error: 目标是目录而非文件: {raw_path}", None
+
+    rel = str(target.relative_to(root))
+    mime = _IMAGE_MIME_BY_EXT.get(target.suffix.lower())
+    if mime:
+        if images_loaded_so_far >= MAX_IMAGES_PER_RUN:
+            return (
+                f"Error: 本次调用已达到单轮最多读取 {MAX_IMAGES_PER_RUN} 张图片的上限，"
+                "请基于已读取的关键图表页与 fulltext.md 完成分析。",
+                None,
+            )
+        size = target.stat().st_size
+        if size > MAX_IMAGE_BYTES:
+            return f"Error: 图片文件过大（{size} bytes > {MAX_IMAGE_BYTES} bytes）: {rel}", None
+        data = target.read_bytes()
+        b64 = base64.b64encode(data).decode("ascii")
+        data_url = f"data:{mime};base64,{b64}"
+        return (
+            f"已读取图片 `{rel}`（{mime}, {size} bytes），图像内容已随附在下一条用户消息中供直接读图。",
+            (rel, data_url),
+        )
+
+    try:
+        offset = int(args.get("offset") or 1)
+    except (TypeError, ValueError):
+        offset = 1
+    try:
+        limit = int(args.get("limit") or DEFAULT_READ_LIMIT)
+    except (TypeError, ValueError):
+        limit = DEFAULT_READ_LIMIT
+    offset = max(1, offset)
+    limit = max(1, min(MAX_READ_LIMIT, limit))
+
+    text = target.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    total_lines = len(lines)
+    start_idx = offset - 1
+    if start_idx >= total_lines and total_lines > 0:
+        return f"[文件 `{rel}` 共 {total_lines} 行，offset={offset} 超出文件末尾]", None
+
+    selected = lines[start_idx : start_idx + limit]
+    out_lines: list[str] = []
+    char_count = 0
+    truncated = False
+    for idx, line in enumerate(selected, start=offset):
+        formatted = f"{idx:6d}\t{line}"
+        if char_count + len(formatted) + 1 > MAX_TOOL_OUTPUT_CHARS:
+            truncated = True
+            break
+        out_lines.append(formatted)
+        char_count += len(formatted) + 1
+
+    header = f"# File: {rel} (lines {offset}-{offset + len(out_lines) - 1} of {total_lines})"
+    if total_lines == 0:
+        return f"# File: {rel} (empty file)", None
+    body = "\n".join(out_lines)
+    if truncated or (start_idx + limit < total_lines):
+        next_offset = offset + len(out_lines)
+        body += f"\n...(已截断，总计 {total_lines} 行；如需后续内容可传 offset={next_offset})"
+    return f"{header}\n{body}", None
+
+
+def _tool_grep(work_dir: Path, args: dict[str, Any]) -> str:
+    pattern = args.get("pattern")
+    if not isinstance(pattern, str) or not pattern:
+        return "Error: pattern 不能为空"
+    flags = re.IGNORECASE if (args.get("case_insensitive") or args.get("-i")) else 0
+    try:
+        regex = re.compile(pattern, flags)
+    except re.error as exc:
+        return f"Error: 无效正则表达式: {exc}"
+
+    raw_path = args.get("path")
+    root = work_dir.resolve(strict=True)
+    if raw_path:
+        try:
+            search_root = _resolve_sandbox_path(work_dir, str(raw_path))
+        except PermissionError as exc:
+            return f"Error: {exc}"
+    else:
+        search_root = root
+
+    if not search_root.exists():
+        return f"Error: 路径不存在: {raw_path}"
+
+    glob_filter = str(args.get("glob") or "").strip()
+    try:
+        max_results = int(args.get("max_results") or args.get("head_limit") or DEFAULT_GREP_RESULTS)
+    except (TypeError, ValueError):
+        max_results = DEFAULT_GREP_RESULTS
+    max_results = max(1, min(MAX_GREP_RESULTS, max_results))
+
+    files: list[Path] = []
+    if search_root.is_file():
+        files = [search_root]
+    else:
+        for dirpath, dirnames, filenames in os.walk(search_root, followlinks=False):
+            current = Path(dirpath)
+            # Prune symlinks or anything outside root
+            safe_dirs = []
+            for d in sorted(dirnames):
+                cand_dir = current / d
+                if not cand_dir.is_symlink() and _is_within_root(cand_dir, root):
+                    safe_dirs.append(d)
+            dirnames[:] = safe_dirs
+            for fname in sorted(filenames):
+                cand = current / fname
+                if cand.is_symlink() and not _is_within_root(cand, root):
+                    continue
+                if not _is_within_root(cand, root):
+                    continue
+                rel_str = str(cand.resolve(strict=False).relative_to(root))
+                if glob_filter and not (
+                    fnmatch.fnmatch(fname, glob_filter) or fnmatch.fnmatch(rel_str, glob_filter)
+                ):
+                    continue
+                files.append(cand)
+
+    deadline = time.monotonic() + GREP_TIMEOUT_SECONDS
+    matches: list[str] = []
+    char_count = 0
+    timed_out = False
+    truncated = False
+
+    for fpath in files:
+        if time.monotonic() > deadline:
+            timed_out = True
+            break
+        if _is_probably_binary(fpath):
+            continue
+        rel = str(fpath.resolve(strict=False).relative_to(root))
+        try:
+            with fpath.open("r", encoding="utf-8", errors="replace") as fh:
+                for lineno, raw_line in enumerate(fh, start=1):
+                    if lineno % 256 == 0 and time.monotonic() > deadline:
+                        timed_out = True
+                        break
+                    if regex.search(raw_line):
+                        snippet = raw_line.rstrip("\r\n")
+                        if len(snippet) > MAX_GREP_LINE_CHARS:
+                            snippet = snippet[:MAX_GREP_LINE_CHARS] + "..."
+                        entry = f"{rel}:{lineno}:{snippet}"
+                        if char_count + len(entry) + 1 > MAX_GREP_OUTPUT_CHARS:
+                            truncated = True
+                            break
+                        matches.append(entry)
+                        char_count += len(entry) + 1
+                        if len(matches) >= max_results:
+                            truncated = True
+                            break
+        except OSError:
+            continue
+        if timed_out or truncated:
+            break
+
+    if not matches:
+        return "（未找到匹配项）"
+    suffix = ""
+    if timed_out:
+        suffix = "\n...(Grep 达到耗时上限，结果已截断)"
+    elif truncated:
+        suffix = f"\n...(已达到最多 {max_results} 条或输出体积上限，请缩小检索范围)"
+    return "\n".join(matches) + suffix
+
+
+def _tool_glob(work_dir: Path, args: dict[str, Any]) -> str:
+    pattern = args.get("pattern")
+    if not isinstance(pattern, str) or not pattern.strip():
+        return "Error: pattern 不能为空"
+    clean_pattern = pattern.strip()
+    if (
+        clean_pattern.startswith("/")
+        or ".." in Path(clean_pattern).parts
+        or "\x00" in clean_pattern
+    ):
+        return "Error: 路径越界：Glob 模式不得包含绝对路径或 '..'"
+
+    raw_path = args.get("path")
+    root = work_dir.resolve(strict=True)
+    if raw_path:
+        try:
+            base = _resolve_sandbox_path(work_dir, str(raw_path))
+        except PermissionError as exc:
+            return f"Error: {exc}"
+    else:
+        base = root
+
+    if not base.exists() or not base.is_dir():
+        return f"Error: 目录不存在: {raw_path or '.'}"
+
+    results: list[str] = []
+    truncated = False
+    try:
+        for match in sorted(base.glob(clean_pattern)):
+            if not _is_within_root(match, root):
+                continue
+            resolved = match.resolve(strict=False)
+            if not resolved.exists():
+                continue
+            rel = str(resolved.relative_to(root))
+            if rel not in results:
+                results.append(rel)
+                if len(results) >= MAX_GLOB_RESULTS:
+                    truncated = True
+                    break
+    except (OSError, ValueError) as exc:
+        return f"Error: Glob 执行失败: {exc}"
+
+    if not results:
+        return "（未匹配到任何文件）"
+    out = "\n".join(results)
+    if truncated:
+        out += f"\n...(结果超过 {MAX_GLOB_RESULTS} 条上限已截断)"
+    return out
+
+
+def execute_sandbox_tool(
+    work_dir: Path,
+    allowed_tools: list[str] | tuple[str, ...],
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    images_loaded_so_far: int = 0,
+) -> tuple[str, tuple[str, str] | None]:
+    """Execute one allowlisted read-only sandbox tool call."""
+    if tool_name not in allowed_tools:
+        return (
+            f"Error: 禁止调用未授权工具 {tool_name!r}，只读沙箱仅允许 {list(allowed_tools)}",
+            None,
+        )
+    if tool_name == "Read":
+        return _tool_read(work_dir, arguments, images_loaded_so_far=images_loaded_so_far)
+    if tool_name == "Grep":
+        return _tool_grep(work_dir, arguments), None
+    if tool_name == "Glob":
+        return _tool_glob(work_dir, arguments), None
+    return f"Error: 未知只读工具 {tool_name!r}", None
+
+
+def _build_tool_definitions(tools: list[str], *, wire_format: str) -> list[dict[str, Any]]:
+    specs: dict[str, dict[str, Any]] = {
+        "Read": {
+            "name": "Read",
+            "description": (
+                "读取只读沙箱目录内的文本文件（按行号分页）或图片文件（.png/.jpg/.webp，"
+                "加载后供直接读图）。路径相对于工作目录，如 `source/fulltext.md` 或 `source/page_images/page-001.png`。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "相对沙箱目录的文件路径，例如 source/fulltext.md",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "可选，文本起始行号（1-based，默认 1）",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "可选，最多读取行数（默认 500，上限 2000）",
+                    },
+                },
+                "required": ["file_path"],
+                "additionalProperties": False,
+            },
+        },
+        "Grep": {
+            "name": "Grep",
+            "description": "在只读沙箱文本文件中按正则表达式检索匹配行，返回 `相对路径:行号:行内容`。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "Python 正则表达式"},
+                    "path": {
+                        "type": "string",
+                        "description": "可选，限定搜索的相对文件或目录路径（默认整个沙箱）",
+                    },
+                    "glob": {
+                        "type": "string",
+                        "description": "可选，文件名通配过滤（如 *.tsv 或 *.md）",
+                    },
+                    "case_insensitive": {
+                        "type": "boolean",
+                        "description": "可选，是否忽略大小写",
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "description": "可选，最多返回匹配条数（默认 50，上限 200）",
+                    },
+                },
+                "required": ["pattern"],
+                "additionalProperties": False,
+            },
+        },
+        "Glob": {
+            "name": "Glob",
+            "description": "在只读沙箱目录内按通配符查找文件列表（如 `source/**/*` 或 `source/materials/*.json`）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "相对通配符模式"},
+                    "path": {"type": "string", "description": "可选，相对起始子目录"},
+                },
+                "required": ["pattern"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    defs: list[dict[str, Any]] = []
+    for name in tools:
+        spec = specs.get(name)
+        if not spec:
+            continue
+        if wire_format == "openai_responses":
+            defs.append({"type": "function", **spec})
+        else:
+            defs.append({"type": "function", "function": spec})
+    return defs
+
+
+def _build_proxy_opener(proxy_url: str) -> urllib.request.OpenerDirector:
+    explicit = (proxy_url or "").strip()
+    if explicit:
+        proxies = {"http": explicit, "https": explicit}
+    else:
+        # Filter out unsupported socks* env vars so stdlib urllib never fails on SOCKS proxies.
+        proxies = {}
+        for proto, env_keys in (
+            ("http", ("http_proxy", "HTTP_PROXY")),
+            ("https", ("https_proxy", "HTTPS_PROXY")),
+        ):
+            for key in env_keys:
+                val = (os.environ.get(key) or "").strip()
+                if val and val.lower().startswith(("http://", "https://")):
+                    proxies[proto] = val
+                    break
+    return urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+
+
+def _resolve_api_url(endpoint: str, protocol: str) -> str:
+    base = endpoint.strip().rstrip("/")
+    suffix = "/responses" if protocol == "openai_responses" else "/chat/completions"
+    if base.endswith("/v1"):
+        return f"{base}{suffix}"
+    return f"{base}/v1{suffix}"
+
+
+def _extract_http_error_detail(raw_bytes: bytes, api_key: str) -> str:
+    text = raw_bytes.decode("utf-8", errors="replace").strip()
+    if text:
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                err = parsed.get("error")
+                if isinstance(err, dict):
+                    parts = [
+                        str(err.get("code") or "").strip(),
+                        str(err.get("type") or "").strip(),
+                        str(err.get("message") or "").strip(),
+                    ]
+                    joined = " / ".join(p for p in parts if p)
+                    if joined:
+                        return _redact_secret(joined, api_key)[:360]
+                if isinstance(err, str) and err.strip():
+                    return _redact_secret(err.strip(), api_key)[:360]
+                msg = parsed.get("message")
+                if isinstance(msg, str) and msg.strip():
+                    return _redact_secret(msg.strip(), api_key)[:360]
+        except ValueError:
+            pass
+    return _redact_secret(text, api_key)[:360]
+
+
+def _is_transient_transport_error(exc: Exception) -> bool:
+    if isinstance(
+        exc,
+        (
+            ssl.SSLError,
+            ConnectionResetError,
+            BrokenPipeError,
+            http.client.RemoteDisconnected,
+            http.client.IncompleteRead,
+        ),
+    ):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(
+            reason,
+            (
+                ssl.SSLError,
+                ConnectionResetError,
+                BrokenPipeError,
+                http.client.RemoteDisconnected,
+                http.client.IncompleteRead,
+            ),
+        ):
+            return True
+        msg = str(reason).lower()
+        return any(
+            tok in msg
+            for tok in (
+                "unexpected_eof",
+                "eof occurred",
+                "connection reset",
+                "remote end closed",
+                "broken pipe",
+            )
+        )
+    return False
+
+
+def _post_json(
+    opener: urllib.request.OpenerDirector,
+    url: str,
+    payload: dict[str, Any],
+    *,
+    api_key: str,
+    deadline: float,
+    timeout_total: float,
+    failed_provenance: dict | None,
+) -> dict[str, Any]:
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    last_exc: Exception | None = None
+
+    for attempt in range(TRANSPORT_MAX_RETRIES + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _make_agent_error(
+                "AGENT_TIMEOUT",
+                f"Agent 执行超时（>{timeout_total:g}s）",
+                failed_provenance=failed_provenance,
+            )
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "MaterialBrain/0.1",
+                "Connection": "close",
+            },
+            method="POST",
+        )
+        try:
+            with opener.open(req, timeout=max(1.0, remaining)) as resp:
+                raw = resp.read(MAX_OUTPUT_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            try:
+                err_bytes = exc.read(MAX_ERROR_BODY_BYTES)
+            except Exception:
+                err_bytes = b""
+            detail = _extract_http_error_detail(err_bytes, api_key)
+            code = int(exc.code)
+            raise _make_agent_error(
+                "AGENT_FAILED",
+                f"HTTP {code}{': ' + detail if detail else ''}",
+                failed_provenance=failed_provenance,
+            ) from None
+        except TimeoutError:
+            raise _make_agent_error(
+                "AGENT_TIMEOUT",
+                f"Agent 执行超时（>{timeout_total:g}s）",
+                failed_provenance=failed_provenance,
+            ) from None
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                raise _make_agent_error(
+                    "AGENT_TIMEOUT",
+                    f"Agent 执行超时（>{timeout_total:g}s）",
+                    failed_provenance=failed_provenance,
+                ) from None
+            last_exc = exc
+            if _is_transient_transport_error(exc) and attempt < TRANSPORT_MAX_RETRIES:
+                backoff = min(1.5, 0.5 * (attempt + 1))
+                if deadline - time.monotonic() > backoff + 2.0:
+                    time.sleep(backoff)
+                    continue
+            raise _make_agent_error(
+                "AGENT_FAILED",
+                f"网络请求失败: {_redact_secret(str(exc.reason or exc), api_key)[:320]}",
+                failed_provenance=failed_provenance,
+            ) from None
+        except Exception as exc:
+            last_exc = exc
+            if _is_transient_transport_error(exc) and attempt < TRANSPORT_MAX_RETRIES:
+                backoff = min(1.5, 0.5 * (attempt + 1))
+                if deadline - time.monotonic() > backoff + 2.0:
+                    time.sleep(backoff)
+                    continue
+            raise _make_agent_error(
+                "AGENT_FAILED",
+                f"网络传输异常: {_redact_secret(str(exc), api_key)[:320]}",
+                failed_provenance=failed_provenance,
+            ) from None
+
+        if len(raw) > MAX_OUTPUT_BYTES:
+            raise _make_agent_error(
+                "AGENT_OUTPUT_LIMIT",
+                "Agent 响应超过 4 MB 安全限额",
+                failed_provenance=failed_provenance,
+            )
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise _make_agent_error(
+                "AGENT_INVALID_JSON",
+                f"模型接口返回非合法 JSON: {exc}",
+                failed_provenance=failed_provenance,
+            ) from None
+        if not isinstance(parsed, dict):
+            raise _make_agent_error(
+                "AGENT_INVALID_JSON",
+                "模型接口返回的 JSON 顶层不是对象",
+                failed_provenance=failed_provenance,
+            )
+        return parsed
+
+    raise _make_agent_error(
+        "AGENT_FAILED",
+        f"网络请求失败: {_redact_secret(str(last_exc), api_key)[:320]}",
+        failed_provenance=failed_provenance,
+    )
+
+
+def _accumulate_responses_usage(acc: dict[str, int], raw_usage: Any) -> None:
+    if not isinstance(raw_usage, dict):
+        return
+    for key in ("input_tokens", "output_tokens"):
+        val = raw_usage.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            acc[key] = acc.get(key, 0) + val
+    details = raw_usage.get("input_tokens_details")
+    if isinstance(details, dict):
+        cached = details.get("cached_tokens")
+        if isinstance(cached, int) and not isinstance(cached, bool) and cached > 0:
+            acc["cache_read_input_tokens"] = acc.get("cache_read_input_tokens", 0) + cached
+        cache_write = details.get("cache_write_tokens")
+        if isinstance(cache_write, int) and not isinstance(cache_write, bool) and cache_write > 0:
+            acc["cache_creation_input_tokens"] = (
+                acc.get("cache_creation_input_tokens", 0) + cache_write
+            )
+
+
+def _accumulate_chat_usage(acc: dict[str, int], raw_usage: Any) -> None:
+    if not isinstance(raw_usage, dict):
+        return
+    in_tok = raw_usage.get("prompt_tokens")
+    if not isinstance(in_tok, int) or isinstance(in_tok, bool):
+        in_tok = raw_usage.get("input_tokens")
+    if isinstance(in_tok, int) and not isinstance(in_tok, bool):
+        acc["input_tokens"] = acc.get("input_tokens", 0) + in_tok
+
+    out_tok = raw_usage.get("completion_tokens")
+    if not isinstance(out_tok, int) or isinstance(out_tok, bool):
+        out_tok = raw_usage.get("output_tokens")
+    if isinstance(out_tok, int) and not isinstance(out_tok, bool):
+        acc["output_tokens"] = acc.get("output_tokens", 0) + out_tok
+
+    details = raw_usage.get("prompt_tokens_details") or raw_usage.get("input_tokens_details")
+    if isinstance(details, dict):
+        cached = details.get("cached_tokens")
+        if isinstance(cached, int) and not isinstance(cached, bool) and cached > 0:
+            acc["cache_read_input_tokens"] = acc.get("cache_read_input_tokens", 0) + cached
+
+
+def _parse_tool_arguments(raw_args: Any) -> tuple[dict[str, Any] | None, str]:
+    if isinstance(raw_args, dict):
+        return raw_args, ""
+    if not isinstance(raw_args, str) or not raw_args.strip():
+        return {}, ""
+    try:
+        parsed = json.loads(raw_args)
+    except ValueError as exc:
+        return None, f"Error: 工具参数 JSON 解析失败: {exc}"
+    if not isinstance(parsed, dict):
+        return None, "Error: 工具参数必须是 JSON 对象"
+    return parsed, ""
+
+
+def _parse_structured_json_text(raw_text: str) -> dict[str, Any]:
+    cleaned = (raw_text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*\n?", "", cleaned)
+        cleaned = re.sub(r"\n?```\s*$", "", cleaned).strip()
+    parsed = json.loads(cleaned)
+    if not isinstance(parsed, dict):
+        raise TypeError("expected dict output")
+    return parsed
+
+
+def _build_instructions(system_prompt: str, tools: list[str]) -> str:
+    parts: list[str] = []
+    if system_prompt.strip():
+        parts.append(system_prompt.strip())
+    if tools:
+        parts.append(
+            "你运行在严格只读的材料科学沙箱目录中，仅可调用授权的只读工具"
+            f"（{', '.join(tools)}）访问相对路径下的沙箱文件（如 `source/fulltext.md`、"
+            "`source/metadata.json`）。完成必要检索后，直接输出严格符合 JSON Schema 的单一 JSON 对象。"
+        )
+    return "\n\n".join(parts)
+
+
+def _responses_text_format(schema: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(schema, dict) and "properties" in schema:
+        # Note: OpenAI strict=true rejects schemas with optional properties (e.g. THREE_LAYER_SCHEMA
+        # has optional source_meta / figure / process_route / material_family), so strict=False is required.
+        return {
+            "type": "json_schema",
+            "name": "material_brain_output",
+            "strict": False,
+            "schema": schema,
+        }
+    return {"type": "json_object"}
+
+
+def _chat_response_format(schema: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(schema, dict) and "properties" in schema:
+        return {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "material_brain_output",
+                "strict": False,
+                "schema": schema,
+            },
+        }
+    return {"type": "json_object"}
+
+
+def _extract_responses_text(body: dict[str, Any]) -> str:
+    texts: list[str] = []
+    for item in body.get("output") or []:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        for block in item.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") in ("output_text", "text") and isinstance(block.get("text"), str):
+                texts.append(block["text"])
+    if texts:
+        return "".join(texts)
+    top = body.get("output_text")
+    return top if isinstance(top, str) else ""
+
+
+def _extract_chat_text(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "".join(parts)
+    return ""
+
+
+def _failed_prov(usage: dict[str, int]) -> dict | None:
+    return {"usage": dict(usage), "total_cost_usd": None} if usage else None
+
+
+def invoke_openai_sandbox_endpoint(
+    final_prompt_builder: Callable[[Path], str],
+    schema: dict,
+    sandbox_setup: Callable[[Path], None],
+    *,
+    protocol: str,
+    model: str,
+    endpoint: str,
+    api_key: str,
+    proxy_url: str,
+    timeout: float,
+    budget: float,
+    tools: list[str],
+    effort: str,
+    system_prompt: str,
+    max_turns: int = DEFAULT_MAX_TOOL_TURNS,
+    opener_factory: Callable[[str], urllib.request.OpenerDirector] | None = None,
+) -> tuple[dict, dict, str, str, str, int]:
+    """Execute one OpenAI Responses or Chat Completions run inside a 0700 read-only sandbox."""
+    del budget  # OpenAI HTTP endpoints do not accept CLI-side max-budget flags.
+    wire_protocol = normalize_protocol(protocol)
+    if wire_protocol not in ("openai_responses", "openai_chat"):
+        raise _make_agent_error("AGENT_CONFIG", f"无效 OpenAI 协议: {wire_protocol!r}")
+
+    execution_id = str(uuid4())
+    started_at = datetime.now(UTC).isoformat()
+    started = time.monotonic()
+    deadline = started + float(timeout)
+    url = _resolve_api_url(endpoint, wire_protocol)
+    opener = opener_factory(proxy_url) if opener_factory else _build_proxy_opener(proxy_url)
+    tool_defs = _build_tool_definitions(tools, wire_format=wire_protocol)
+    instructions = _build_instructions(system_prompt, tools)
+    usage_acc: dict[str, int] = {}
+    turns_used = 0
+
+    with tempfile.TemporaryDirectory(prefix="mb-agent-sandbox-") as tmp:
+        root = Path(tmp)
+        os.chmod(root, 0o700)
+        work_dir = root / "workspace"
+        work_dir.mkdir(mode=0o755)
+        sandbox_setup(work_dir)
+        img_dir = work_dir / "source" / "page_images"
+        page_image_count = len(list(img_dir.glob("*.png"))) if img_dir.is_dir() else 0
+        final_prompt = final_prompt_builder(work_dir)
+
+        images_loaded = 0
+        raw_output_text = ""
+
+        if wire_protocol == "openai_responses":
+            input_items: list[dict[str, Any]] = [
+                {"role": "user", "content": [{"type": "input_text", "text": final_prompt}]}
+            ]
+            for turn_no in range(1, max_turns + 1):
+                turns_used = turn_no
+                payload: dict[str, Any] = {
+                    "model": model,
+                    "input": input_items,
+                    "text": {"format": _responses_text_format(schema)},
+                }
+                if instructions:
+                    payload["instructions"] = instructions
+                if tool_defs:
+                    payload["tools"] = tool_defs
+                if effort in ("low", "medium", "high"):
+                    payload["reasoning"] = {"effort": effort}
+
+                body = _post_json(
+                    opener,
+                    url,
+                    payload,
+                    api_key=api_key,
+                    deadline=deadline,
+                    timeout_total=float(timeout),
+                    failed_provenance=_failed_prov(usage_acc),
+                )
+                _accumulate_responses_usage(usage_acc, body.get("usage"))
+
+                if body.get("error"):
+                    err_detail = _redact_secret(str(body["error"]), api_key)[:320]
+                    raise _make_agent_error(
+                        "AGENT_FAILED",
+                        f"Responses API 错误: {err_detail}",
+                        failed_provenance=_failed_prov(usage_acc),
+                    )
+                if body.get("status") == "failed":
+                    raise _make_agent_error(
+                        "AGENT_FAILED",
+                        "Responses API 返回 failed 状态",
+                        failed_provenance=_failed_prov(usage_acc),
+                    )
+
+                output_items = body.get("output") if isinstance(body.get("output"), list) else []
+                function_calls = [
+                    item
+                    for item in output_items
+                    if isinstance(item, dict) and item.get("type") == "function_call"
+                ]
+
+                if not function_calls:
+                    raw_output_text = _extract_responses_text(body)
+                    break
+
+                if turn_no >= max_turns:
+                    raise _make_agent_error(
+                        "AGENT_MAX_TURNS",
+                        f"Agent 工具调用超过最大轮次限制（{max_turns} 轮）",
+                        failed_provenance=_failed_prov(usage_acc),
+                    )
+
+                # Echo clean function_call items, then emit all matching function_call_output items
+                # before attaching any loaded images in a follow-up user message.
+                pending_images: list[tuple[str, str]] = []
+                tool_outputs: list[dict[str, Any]] = []
+                for fc in function_calls:
+                    call_id = str(fc.get("call_id") or fc.get("id") or f"call_{uuid4().hex[:8]}")
+                    tool_name = str(fc.get("name") or "")
+                    raw_args = fc.get("arguments")
+                    args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {})
+                    input_items.append(
+                        {
+                            "type": "function_call",
+                            "call_id": call_id,
+                            "name": tool_name,
+                            "arguments": args_str,
+                        }
+                    )
+                    parsed_args, arg_err = _parse_tool_arguments(raw_args)
+                    if arg_err or parsed_args is None:
+                        result_text, img_item = arg_err, None
+                    else:
+                        result_text, img_item = execute_sandbox_tool(
+                            work_dir,
+                            tools,
+                            tool_name,
+                            parsed_args,
+                            images_loaded_so_far=images_loaded,
+                        )
+                    if img_item is not None:
+                        images_loaded += 1
+                        pending_images.append(img_item)
+                    tool_outputs.append(
+                        {
+                            "type": "function_call_output",
+                            "call_id": call_id,
+                            "output": result_text,
+                        }
+                    )
+
+                input_items.extend(tool_outputs)
+                if pending_images:
+                    img_content: list[dict[str, Any]] = []
+                    for rel_path, data_url in pending_images:
+                        img_content.append(
+                            {"type": "input_text", "text": f"沙箱图片 `{rel_path}` 内容如下："}
+                        )
+                        img_content.append({"type": "input_image", "image_url": data_url})
+                    input_items.append({"role": "user", "content": img_content})
+        else:
+            messages: list[dict[str, Any]] = []
+            if instructions:
+                messages.append({"role": "system", "content": instructions})
+            messages.append({"role": "user", "content": final_prompt})
+
+            for turn_no in range(1, max_turns + 1):
+                turns_used = turn_no
+                payload = {
+                    "model": model,
+                    "messages": messages,
+                    "response_format": _chat_response_format(schema),
+                }
+                if tool_defs:
+                    payload["tools"] = tool_defs
+                if effort in ("low", "medium", "high"):
+                    payload["reasoning_effort"] = effort
+
+                body = _post_json(
+                    opener,
+                    url,
+                    payload,
+                    api_key=api_key,
+                    deadline=deadline,
+                    timeout_total=float(timeout),
+                    failed_provenance=_failed_prov(usage_acc),
+                )
+                _accumulate_chat_usage(usage_acc, body.get("usage"))
+
+                if body.get("error"):
+                    err_detail = _redact_secret(str(body["error"]), api_key)[:320]
+                    raise _make_agent_error(
+                        "AGENT_FAILED",
+                        f"Chat Completions API 错误: {err_detail}",
+                        failed_provenance=_failed_prov(usage_acc),
+                    )
+                choices = body.get("choices")
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise _make_agent_error(
+                        "AGENT_INVALID_JSON",
+                        "Chat Completions 响应缺少 choices",
+                        failed_provenance=_failed_prov(usage_acc),
+                    )
+                message = choices[0].get("message")
+                if not isinstance(message, dict):
+                    raise _make_agent_error(
+                        "AGENT_INVALID_JSON",
+                        "Chat Completions 响应缺少 message",
+                        failed_provenance=_failed_prov(usage_acc),
+                    )
+                tool_calls = message.get("tool_calls")
+                if not isinstance(tool_calls, list) or not tool_calls:
+                    raw_output_text = _extract_chat_text(message)
+                    break
+
+                if turn_no >= max_turns:
+                    raise _make_agent_error(
+                        "AGENT_MAX_TURNS",
+                        f"Agent 工具调用超过最大轮次限制（{max_turns} 轮）",
+                        failed_provenance=_failed_prov(usage_acc),
+                    )
+
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": message.get("content") or "",
+                        "tool_calls": tool_calls,
+                    }
+                )
+                pending_images = []
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    tc_id = str(tc.get("id") or f"call_{uuid4().hex[:8]}")
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    tool_name = str(fn.get("name") or "")
+                    parsed_args, arg_err = _parse_tool_arguments(fn.get("arguments"))
+                    if arg_err or parsed_args is None:
+                        result_text, img_item = arg_err, None
+                    else:
+                        result_text, img_item = execute_sandbox_tool(
+                            work_dir,
+                            tools,
+                            tool_name,
+                            parsed_args,
+                            images_loaded_so_far=images_loaded,
+                        )
+                    if img_item is not None:
+                        images_loaded += 1
+                        pending_images.append(img_item)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "content": result_text,
+                        }
+                    )
+
+                if pending_images:
+                    img_parts: list[dict[str, Any]] = []
+                    for rel_path, data_url in pending_images:
+                        img_parts.append(
+                            {"type": "text", "text": f"沙箱图片 `{rel_path}` 内容如下："}
+                        )
+                        img_parts.append({"type": "image_url", "image_url": {"url": data_url}})
+                    messages.append({"role": "user", "content": img_parts})
+
+    try:
+        output = _parse_structured_json_text(raw_output_text)
+    except (ValueError, TypeError) as exc:
+        raise _make_agent_error(
+            "AGENT_INVALID_JSON",
+            f"Agent 未返回合法 JSON 结构化结果: {exc}",
+            failed_provenance=_failed_prov(usage_acc),
+        ) from None
+
+    duration_ms = round((time.monotonic() - started) * 1000)
+    envelope = {
+        "subtype": "success",
+        "is_error": False,
+        "protocol": wire_protocol,
+        "turns": turns_used,
+        "structured_output": output,
+        "usage": usage_acc,
+        "total_cost_usd": None,
+        "_page_image_count": page_image_count,
+        "_images_loaded": images_loaded,
+        "_protocol": wire_protocol,
+    }
+    return envelope, output, final_prompt, execution_id, started_at, duration_ms

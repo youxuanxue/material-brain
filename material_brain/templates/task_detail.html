@@ -5,7 +5,10 @@
   <div class="row-actions" style="justify-content:space-between;">
     <div class="row-actions">
       <span class="badge badge-id">{{ task.task_id }}</span>
-      <span class="badge">{{ task.domain_name }}</span>
+      <span class="badge">主域：{{ task.domain_name }}</span>
+      {% for rname in task.reference_domain_names or [] %}
+      <span class="badge badge-linked-domain">参考：{{ rname }}</span>
+      {% endfor %}
       <span class="badge badge-{{ task.plan_status }}">{{ status_labels.get(task.plan_status, task.plan_status) }}</span>
       <span class="meta mono">第 {{ task.revision }} 版</span>
     </div>
@@ -58,7 +61,7 @@
 
     {% if task.plan_draft.evidence_citations %}
     <div class="citations-box">
-      <div class="citations-title">参考同领域素材（{{ task.plan_draft.evidence_citations|length }} 条）</div>
+      <div class="citations-title">{{ '参考素材（主领域 + 跨领域参考，' if task.reference_domains else '参考同领域素材（' }}{{ task.plan_draft.evidence_citations|length }} 条）</div>
       <ul>
         {% for cite in task.plan_draft.evidence_citations %}
         <li><a href="/sources/{{ cite.material_id }}">{{ cited_titles.get(cite.material_id, cite.material_id) }}</a>：{{ cite.relevance }}</li>
@@ -181,7 +184,7 @@
   <p><strong>核心假设：</strong></p>
   <p class="pre-line">{{ task.plan_draft.hypothesis }}</p>
   {% if task.plan_draft.evidence_citations %}
-  <h3>参考同领域素材</h3>
+  <h3>{{ '参考素材（主领域 + 跨领域参考）' if task.reference_domains else '参考同领域素材' }}</h3>
   <ul>
     {% for cite in task.plan_draft.evidence_citations %}
     <li><a href="/sources/{{ cite.material_id }}">{{ cited_titles.get(cite.material_id, cite.material_id) }}</a>：{{ cite.relevance }}</li>
@@ -220,7 +223,7 @@
   <form method="post" action="/tasks/{{ task.task_id }}/feedback" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
     <label>实测数据与实验观察记录
-      <textarea name="notes" placeholder="{{ '例如：实验组实测拉伸断裂伸长率 310%、48 h 压缩恢复率 92.5%，对照组压缩恢复率 84.0%。' if task.domain_code == 'medical-rubber' else '例如：实验组 150°C/30min 热收缩率 2.4%，25°C 离子电导率 0.89 mS/cm；对照组热收缩率 9.1%。' }}">{{ (task.feedback_input or {}).get('notes', '') }}</textarea>
+      <textarea name="notes" placeholder="{{ '例如：实验组实测拉伸断裂伸长率 340%、100°C/24 h 压缩永久变形 18.5%，对照组压缩永久变形 26.4%。' if task.domain_code == 'elastomer-compound' else '例如：实验组 150°C/30min 热收缩率 2.4%，25°C 离子电导率 0.89 mS/cm；对照组热收缩率 9.1%。' }}">{{ (task.feedback_input or {}).get('notes', '') }}</textarea>
     </label>
     <label>上传原始实验记录文件（可选，支持 PDF、Word、Excel、CSV、TXT 等）<input type="file" name="attachment" accept=".pdf,.docx,.xlsx,.txt,.md,.markdown,.csv"></label>
     <button class="btn">提交实验结果并生成分析报告</button>
@@ -244,7 +247,7 @@
     <a href="/sources/{{ task.produced_material_id }}"><strong>{{ task.produced_material_title or task.produced_material_id }}</strong></a>
     （当前状态：{{ status_labels.get(task.produced_material_status, task.produced_material_status) }}，前往素材库核对确认后即可同步至科学库）。
   </div>
-  <a class="btn btn-secondary btn-sm" href="/tasks?preset_domain={{ task.domain_code }}&preset_goal={{ task.iteration_summary.next_iteration_advice|urlencode }}">基于本轮建议开启下一轮研发任务</a>
+  <a class="btn btn-secondary btn-sm" href="/tasks?preset_domain={{ task.domain_code }}{% for rc in task.reference_domains or [] %}&preset_ref_domains={{ rc|urlencode }}{% endfor %}&preset_goal={{ task.iteration_summary.next_iteration_advice|urlencode }}">基于本轮建议开启下一轮研发任务</a>
   {% endif %}
 </div>
 {% endif %}

@@ -208,6 +208,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             material_types=schemas.MATERIAL_TYPES,
             relation_labels=schemas.RELATION_LABELS,
             assessment_labels=schemas.ASSESSMENT_LABELS,
+            evidence_basis_labels=schemas.EVIDENCE_BASIS_LABELS,
+            infer_evidence_basis=schemas.infer_evidence_basis,
+            data_origin_labels=schemas.DATA_ORIGIN_LABELS,
+            infer_data_origin=schemas.infer_data_origin,
+            sample_type_labels=schemas.SAMPLE_TYPE_LABELS,
+            ingredient_role_suggestions=schemas.INGREDIENT_ROLE_SUGGESTIONS,
             **ctx,
         )
 
@@ -312,15 +318,6 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             )
             uploads = [f for f in request.files.getlist("file") if f and f.filename]
 
-            existing_shas = {
-                r["file_sha256"]: r["material_id"]
-                for r in c.execute(
-                    "SELECT file_sha256, material_id FROM materials "
-                    "WHERE domain_code = %s AND status != 'deleted' AND file_sha256 != ''",
-                    (domain_code,),
-                ).fetchall()
-            }
-
             if uploads:
                 raw_items: list[tuple[str, bytes]] = []
                 for up in uploads:
@@ -331,16 +328,28 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                     raw_items.append((fname, fbytes))
                 paired_items = parser.pair_uploaded_files(raw_items)
                 created_ids: list[str] = []
+                linked_ids: list[str] = []
                 skipped = 0
                 first_dup_id = ""
+                first_linked_id = ""
                 for item in paired_items:
                     main_name = item["file_name"]
                     main_bytes = item["file_bytes"]
                     sha = parser.sha256_bytes(main_bytes)
-                    if sha in existing_shas:
-                        skipped += 1
-                        if not first_dup_id:
-                            first_dup_id = existing_shas[sha]
+                    existing = db.find_active_material_by_sha(c, sha)
+                    if existing is not None:
+                        existing_domains = existing.get("domain_codes") or [existing["domain_code"]]
+                        if domain_code in existing_domains:
+                            skipped += 1
+                            if not first_dup_id:
+                                first_dup_id = existing["material_id"]
+                        else:
+                            db.attach_material_domain(
+                                c, existing["material_id"], domain_code, current_actor()
+                            )
+                            linked_ids.append(existing["material_id"])
+                            if not first_linked_id:
+                                first_linked_id = existing["material_id"]
                         continue
                     main_pages, parsed_md = parser.parse_source_bytes(main_name, main_bytes)
                     ref_payload: dict | None = None
@@ -384,15 +393,19 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                         current_actor(),
                         run_options={"refine_mode": refine_mode},
                     )
-                    existing_shas[sha] = mat["material_id"]
                     created_ids.append(mat["material_id"])
 
                 if len(paired_items) == 1 and len(created_ids) == 1:
                     return redirect(f"/sources/{created_ids[0]}", code=303)
+                if len(paired_items) == 1 and len(linked_ids) == 1:
+                    return redirect(
+                        f"/sources?msg=linked_existing&linked_id={first_linked_id}&target_domain={domain_code}",
+                        code=303,
+                    )
                 if len(paired_items) == 1 and skipped == 1:
                     return redirect(f"/sources?msg=dup&dup_id={first_dup_id}", code=303)
                 return redirect(
-                    f"/sources?msg=batch_uploaded&queued={len(created_ids)}&skipped={skipped}",
+                    f"/sources?msg=batch_uploaded&queued={len(created_ids)}&linked={len(linked_ids)}&skipped={skipped}",
                     code=303,
                 )
 
@@ -413,8 +426,16 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             else:
                 raise ValueError("请上传文件、填写公开链接，或粘贴素材正文")
 
-            if file_sha in existing_shas:
-                return redirect(f"/sources?msg=dup&dup_id={existing_shas[file_sha]}", code=303)
+            existing = db.find_active_material_by_sha(c, file_sha)
+            if existing is not None:
+                existing_domains = existing.get("domain_codes") or [existing["domain_code"]]
+                if domain_code in existing_domains:
+                    return redirect(f"/sources?msg=dup&dup_id={existing['material_id']}", code=303)
+                db.attach_material_domain(c, existing["material_id"], domain_code, current_actor())
+                return redirect(
+                    f"/sources?msg=linked_existing&linked_id={existing['material_id']}&target_domain={domain_code}",
+                    code=303,
+                )
 
             mat = db.create_material(
                 c,
@@ -476,11 +497,18 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             per_page_choices=(24, 50, 100),
         )
 
+        all_domains = db.list_domains(c)
+        target_domain_code = request.args.get("target_domain", "").strip()
+        target_domain_name = next(
+            (d["name"] for d in all_domains if d["domain_code"] == target_domain_code),
+            target_domain_code,
+        )
+
         return render_page(
             "sources.html",
             area="sources",
             title="素材库",
-            domains=db.list_domains(c),
+            domains=all_domains,
             materials=page_data["items"],
             pagination=pagination,
             domain_filter=domain_filter,
@@ -491,7 +519,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             msg=request.args.get("msg", "").strip(),
             deleted_id=request.args.get("deleted_id", "").strip(),
             dup_id=request.args.get("dup_id", "").strip(),
+            linked_id=request.args.get("linked_id", "").strip(),
+            target_domain_name=target_domain_name,
             queued_count=_nonneg_int(request.args.get("queued", "0").strip()),
+            linked_count=_nonneg_int(request.args.get("linked", "0").strip()),
             skipped_count=_nonneg_int(request.args.get("skipped", "0").strip()),
         )
 
@@ -543,6 +574,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             and bool(draft)
             and request.args.get("mode", "").strip() == "edit"
         )
+        all_domains = db.list_domains(c)
+        attached_codes = set(mat.get("domain_codes") or [mat["domain_code"]])
+        available_domains = [d for d in all_domains if d["domain_code"] not in attached_codes]
         return render_page(
             "source_detail.html",
             area="sources",
@@ -556,8 +590,25 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             measurement_samples=measurement_samples,
             audit_has_issues=audit_has_issues,
             edit_mode_page=edit_mode_page,
+            available_domains=available_domains,
             msg=request.args.get("msg", "").strip(),
         )
+
+    @app.post("/sources/<material_id>/domains")
+    def source_domains(material_id: str):
+        c = conn()
+        action = request.form.get("action", "attach").strip().lower()
+        domain_code = request.form.get("domain_code", "").strip()
+        if not domain_code:
+            raise ValueError("请选择材料领域")
+        if action == "detach":
+            db.detach_material_domain(c, material_id, domain_code)
+            return redirect(f"/sources/{material_id}?msg=domain_detached", code=303)
+        if action == "attach":
+            added = db.attach_material_domain(c, material_id, domain_code, current_actor())
+            msg = "domain_attached" if added else "domain_already_attached"
+            return redirect(f"/sources/{material_id}?msg={msg}", code=303)
+        raise ValueError(f"不支持的领域关联操作: {action}")
 
     @app.get("/sources/<material_id>/file")
     def source_file(material_id: str):
@@ -723,6 +774,86 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 unit["limit_text"] = form.get(
                     f"unit_{i}_limit_text", unit.get("limit_text", "")
                 ).strip()
+                for s_idx, sample in enumerate(unit.get("samples", [])):
+                    sp = f"unit_{i}_sample_{s_idx}_"
+                    if f"{sp}name" in form:
+                        sample["name"] = form.get(f"{sp}name", "").strip()
+                    if f"{sp}role" in form:
+                        sample["role"] = form.get(f"{sp}role", "").strip()
+                    if f"{sp}composition" in form:
+                        sample["composition"] = form.get(f"{sp}composition", "").strip()
+                    if f"{sp}process_route" in form:
+                        pr_val = form.get(f"{sp}process_route", "").strip()
+                        if pr_val or "process_route" in sample:
+                            sample["process_route"] = pr_val
+                    if f"{sp}material_family" in form:
+                        mf_val = form.get(f"{sp}material_family", "").strip()
+                        if mf_val or "material_family" in sample:
+                            sample["material_family"] = mf_val
+                    if f"{sp}sample_type" in form:
+                        st_val = form.get(f"{sp}sample_type", "").strip()
+                        if st_val:
+                            sample["sample_type"] = st_val
+                        else:
+                            sample.pop("sample_type", None)
+
+                    ing_re = re.compile(rf"^{re.escape(sp)}ing_(\d+)_")
+                    ing_indices = sorted(
+                        {int(m.group(1)) for k in form.keys() if (m := ing_re.match(k))}
+                    )
+                    if ing_indices or f"{sp}has_ing_editor" in form:
+                        parsed_ings: list[dict] = []
+                        for k_idx in ing_indices:
+                            i_name = form.get(f"{sp}ing_{k_idx}_name", "").strip()
+                            i_role = form.get(f"{sp}ing_{k_idx}_role", "").strip()
+                            i_grade = form.get(f"{sp}ing_{k_idx}_grade", "").strip()
+                            i_amt = form.get(f"{sp}ing_{k_idx}_amount_text", "").strip()
+                            i_unit = form.get(f"{sp}ing_{k_idx}_unit", "").strip()
+                            i_var = form.get(
+                                f"{sp}ing_{k_idx}_is_variable", ""
+                            ).strip().lower() in ("1", "true", "on", "yes")
+                            if not any((i_name, i_role, i_grade, i_amt, i_unit)):
+                                continue
+                            parsed_ings.append(
+                                {
+                                    "name": i_name,
+                                    "role": i_role,
+                                    "grade": i_grade,
+                                    "amount_text": i_amt,
+                                    "unit": i_unit,
+                                    "is_variable": i_var,
+                                }
+                            )
+                        if parsed_ings:
+                            sample["ingredients"] = parsed_ings
+                        else:
+                            sample.pop("ingredients", None)
+
+                    pp_re = re.compile(rf"^{re.escape(sp)}pp_(\d+)_")
+                    pp_indices = sorted(
+                        {int(m.group(1)) for k in form.keys() if (m := pp_re.match(k))}
+                    )
+                    if pp_indices or f"{sp}has_pp_editor" in form:
+                        parsed_pps: list[dict] = []
+                        for k_idx in pp_indices:
+                            p_stage = form.get(f"{sp}pp_{k_idx}_stage", "").strip()
+                            p_param = form.get(f"{sp}pp_{k_idx}_param", "").strip()
+                            p_val = form.get(f"{sp}pp_{k_idx}_value_text", "").strip()
+                            p_unit = form.get(f"{sp}pp_{k_idx}_unit", "").strip()
+                            if not any((p_stage, p_param, p_val, p_unit)):
+                                continue
+                            parsed_pps.append(
+                                {
+                                    "stage": p_stage,
+                                    "param": p_param,
+                                    "value_text": p_val,
+                                    "unit": p_unit,
+                                }
+                            )
+                        if parsed_pps:
+                            sample["process_params"] = parsed_pps
+                        else:
+                            sample.pop("process_params", None)
             for i, meas in enumerate(edited.get("measurements", [])):
                 meas["metric"] = form.get(f"meas_{i}_metric", meas.get("metric", "")).strip()
                 meas["value_text"] = form.get(
@@ -735,6 +866,13 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 meas["conditions"] = form.get(
                     f"meas_{i}_conditions", meas.get("conditions", "")
                 ).strip()
+                raw_origin = form.get(f"meas_{i}_data_origin")
+                if raw_origin is not None:
+                    origin_val = raw_origin.strip()
+                    if origin_val:
+                        meas["data_origin"] = origin_val
+                    else:
+                        meas.pop("data_origin", None)
             for i, finding in enumerate(edited.get("findings", [])):
                 finding["relation_to_l1"] = form.get(
                     f"find_{i}_relation_to_l1", finding.get("relation_to_l1", "supports")
@@ -751,6 +889,13 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 finding["assessment_rationale"] = form.get(
                     f"find_{i}_assessment_rationale", finding.get("assessment_rationale", "")
                 ).strip()
+                raw_eb = form.get(f"find_{i}_evidence_basis")
+                if raw_eb is not None:
+                    eb_val = raw_eb.strip()
+                    if eb_val:
+                        finding["evidence_basis"] = eb_val
+                    else:
+                        finding.pop("evidence_basis", None)
             for i, loc in enumerate(edited.get("locators", [])):
                 raw_page = form.get(f"loc_{i}_page", str(loc.get("page", 1))).strip()
                 try:
@@ -884,6 +1029,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         metric_filter = request.args.get("metric", "").strip()
         route_filter = request.args.get("route", "").strip()
         assessment_filter = request.args.get("assessment", "").strip()
+        evidence_basis_filter = request.args.get("evidence_basis", "").strip()
         q = request.args.get("q", "").strip()
         page, per_page = _parse_page_args(50)
         proj = db.project_library_views(
@@ -893,6 +1039,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             metric=metric_filter,
             process_route=route_filter,
             assessment=assessment_filter,
+            evidence_basis=evidence_basis_filter,
             query=q,
             view=view,
             page=page,
@@ -913,6 +1060,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 "metric": metric_filter if view == "measurements" else "",
                 "route": route_filter if view == "measurements" else "",
                 "assessment": assessment_filter if view == "findings" else "",
+                "evidence_basis": evidence_basis_filter if view == "findings" else "",
                 "q": q,
             },
             per_page_choices=(50, 100),
@@ -930,6 +1078,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             metric_filter=metric_filter,
             route_filter=route_filter,
             assessment_filter=assessment_filter,
+            evidence_basis_filter=evidence_basis_filter,
             q=q,
         )
 
@@ -977,16 +1126,26 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             goal_input = request.form.get("goal_input", "").strip()
             if not goal_input:
                 raise ValueError("研究问题或产品目标必填")
+            ref_domains = [
+                code.strip() for code in request.form.getlist("reference_domains") if code.strip()
+            ]
             task = db.create_rd_task(
                 c,
                 domain_code=domain_code,
                 goal_input=goal_input,
                 created_by=current_actor(),
+                reference_domains=ref_domains,
             )
             db.enqueue_run(c, "rd_plan", task["task_id"], task["revision"], current_actor())
             return redirect(f"/tasks/{task['task_id']}", code=303)
 
         domain_filter = request.args.get("domain", "").strip()
+        preset_ref_domains: list[str] = []
+        for raw_rc in request.args.getlist("preset_ref_domains"):
+            for part in raw_rc.split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in preset_ref_domains:
+                    preset_ref_domains.append(cleaned)
         return render_page(
             "tasks.html",
             area="tasks",
@@ -995,6 +1154,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             tasks=db.list_rd_tasks(c, domain_code=domain_filter),
             domain_filter=domain_filter,
             preset_domain=request.args.get("preset_domain", "").strip(),
+            preset_ref_domains=preset_ref_domains,
             preset_goal=request.args.get("preset_goal", "").strip(),
         )
 
@@ -1308,6 +1468,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             selected_agent=selected_agent,
             active_profile=profiles[selected_agent],
             allowed_tools=agent.ALLOWED_SANDBOX_TOOLS,
+            allowed_protocols=agent.ALLOWED_PROTOCOLS,
+            protocol_labels=agent.PROTOCOL_LABELS,
             customized_count=customized_count,
             domains=domains,
             cost_summary=cost_summary,
@@ -1410,6 +1572,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             provider_base_url=request.form.get("provider_base_url", ""),
             api_key=request.form.get("api_key", ""),
             model=request.form.get("model", ""),
+            protocol=request.form.get("protocol", agent.DEFAULT_PROTOCOL),
             proxy_url=request.form.get("proxy_url", ""),
             enabled=request.form.get("enabled", "1") == "1",
             actor=current_actor(),
