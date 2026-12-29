@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import http.client
 import io
+import json
 import socket
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -1047,3 +1050,345 @@ def test_expert_note_closure_evidence_basis_and_prompts(tmp_path: Path):
         for ln in lines
     )
     assert captured_tsv["expert_card"]["findings"][0]["evidence_basis"] == "mechanistic_prior"
+
+
+def test_structured_ingredients_process_params_sample_type_and_data_origin_validation():
+    # Legacy doc without any PR 5 optional fields remains 100% valid
+    legacy = sample_three_layer("存量兼容验证")
+    assert schemas.validate_three_layer(legacy) == []
+
+    # Rich structured sample with ingredients, process_params, sample_type, and data_origin
+    doc = sample_three_layer("EPDM 结构化配方")
+    s0 = doc["study_units"][0]["samples"][0]
+    s0["sample_type"] = "formulation"
+    s0["ingredients"] = [
+        {
+            "name": "EPDM",
+            "role": "基体生胶",
+            "grade": "Keltan 6950C",
+            "amount_text": "100",
+            "unit": "phr",
+            "is_variable": False,
+        },
+        {
+            "name": "炭黑 N330",
+            "role": "补强填料",
+            "grade": "N330",
+            "amount_text": "50",
+            "unit": "phr",
+            "is_variable": True,
+        },
+        {
+            "name": "氧化锌",
+            "role": "活化剂",
+            "grade": "工业级",
+            "amount_text": "5",
+            "unit": "phr",
+            "is_variable": False,
+        },
+    ]
+    s0["process_params"] = [
+        {"stage": "硫化", "param": "温度", "value_text": "180 → 150", "unit": "°C"},
+        {"stage": "硫化", "param": "时间", "value_text": "1.25 t90", "unit": "min"},
+    ]
+    doc["study_units"][0]["samples"][1]["sample_type"] = "precursor"
+    doc["measurements"][0]["data_origin"] = "plot_estimated"
+    assert schemas.validate_three_layer(doc) == []
+
+    # Verify OpenAI strict=False & additionalProperties=False schema invariants on new items
+    sample_props = schemas.THREE_LAYER_SCHEMA["properties"]["study_units"]["items"]["properties"][
+        "samples"
+    ]["items"]["properties"]
+    assert sample_props["ingredients"]["items"]["additionalProperties"] is False
+    assert sample_props["process_params"]["items"]["additionalProperties"] is False
+    assert set(sample_props["sample_type"]["enum"]) == set(schemas.SAMPLE_TYPE_VALUES)
+    meas_props = schemas.THREE_LAYER_SCHEMA["properties"]["measurements"]["items"]["properties"]
+    assert set(meas_props["data_origin"]["enum"]) == set(schemas.DATA_ORIGIN_VALUES)
+
+    # Negative validation checks
+    bad_st = copy.deepcopy(doc)
+    bad_st["study_units"][0]["samples"][0]["sample_type"] = "invalid_type"
+    assert any("sample_type" in e for e in schemas.validate_three_layer(bad_st))
+
+    bad_ing_name = copy.deepcopy(doc)
+    bad_ing_name["study_units"][0]["samples"][0]["ingredients"][0]["name"] = "   "
+    assert any(
+        "ingredients[0]" in e and "name" in e for e in schemas.validate_three_layer(bad_ing_name)
+    )
+
+    bad_ing_bool = copy.deepcopy(doc)
+    bad_ing_bool["study_units"][0]["samples"][0]["ingredients"][0]["is_variable"] = "yes"
+    assert any("is_variable" in e for e in schemas.validate_three_layer(bad_ing_bool))
+
+    bad_ing_extra = copy.deepcopy(doc)
+    bad_ing_extra["study_units"][0]["samples"][0]["ingredients"][0]["extra_col"] = "x"
+    assert any("未知字段" in e for e in schemas.validate_three_layer(bad_ing_extra))
+
+    bad_pp = copy.deepcopy(doc)
+    bad_pp["study_units"][0]["samples"][0]["process_params"][0]["value_text"] = ""
+    assert any(
+        "process_params[0]" in e and "value_text" in e for e in schemas.validate_three_layer(bad_pp)
+    )
+
+    bad_origin = copy.deepcopy(doc)
+    bad_origin["measurements"][0]["data_origin"] = "guessed"
+    assert any("data_origin" in e for e in schemas.validate_three_layer(bad_origin))
+
+    # infer_data_origin fallback logic
+    assert (
+        schemas.infer_data_origin({"conditions": "150°C（图表读数估算，约值）"}) == "plot_estimated"
+    )
+    assert schemas.infer_data_origin({"value_text": "≈12.5", "conditions": ""}) == "plot_estimated"
+    assert schemas.infer_data_origin({"conditions": "Arrhenius 模型预测值"}) == "model_predicted"
+    assert schemas.infer_data_origin({"conditions": "公式推导计算"}) == "derived"
+    assert schemas.infer_data_origin({"conditions": "160°C, 20 min"}) == "table_measured"
+
+
+def test_sanitize_three_layer_metrics_and_strip_unit_parens():
+    assert schemas.strip_metric_unit_parens("撕裂强度 (N/mm)") == ("撕裂强度", "N/mm")
+    assert schemas.strip_metric_unit_parens("撕裂强度 (kN/m)") == ("撕裂强度", "kN/m")
+    assert schemas.strip_metric_unit_parens("拉伸强度（MPa）") == ("拉伸强度", "MPa")
+    assert schemas.strip_metric_unit_parens("最大转矩 MH (dN·m)") == ("最大转矩 MH", "dN·m")
+    assert schemas.strip_metric_unit_parens("断裂伸长率 (%)") == ("断裂伸长率", "%")
+    assert schemas.strip_metric_unit_parens("透气度 (s/100 mL)") == ("透气度", "s/100 mL")
+
+    # Non-unit qualifiers must NOT be stripped
+    assert schemas.strip_metric_unit_parens("热收缩率 (MD)") == ("热收缩率 (MD)", "")
+    assert schemas.strip_metric_unit_parens("拉伸强度 (纵向)") == ("拉伸强度 (纵向)", "")
+    assert schemas.strip_metric_unit_parens("撕裂强度 (Die C)") == ("撕裂强度 (Die C)", "")
+    assert schemas.strip_metric_unit_parens("压缩永久变形 (120°C)") == ("压缩永久变形 (120°C)", "")
+    assert schemas.humanize_metric("透气度 (Gurley)") == "透气度"
+    assert schemas.humanize_metric("撕裂强度 (kN/m)") == "撕裂强度"
+
+    doc = sample_three_layer("指标清洗测试")
+    doc["measurements"][0]["metric"] = "撕裂强度 (N/mm)"
+    doc["measurements"][0]["unit"] = ""
+    doc["measurements"][0]["conditions"] = "室温（图表读数估算，约值）"
+    doc["measurements"].append(
+        {
+            "measurement_id": "m2",
+            "unit_id": "u1",
+            "sample_id": "s2",
+            "metric": "拉伸强度 (MPa)",
+            "value_text": "18.4",
+            "unit": "MPa",
+            "conditions": "23°C",
+            "baseline_delta": "",
+            "locator_ids": ["L1"],
+        }
+    )
+    schemas.sanitize_three_layer_metrics(doc)
+    assert doc["measurements"][0]["metric"] == "撕裂强度"
+    assert doc["measurements"][0]["unit"] == "N/mm"
+    assert doc["measurements"][0]["data_origin"] == "plot_estimated"
+    assert doc["measurements"][1]["metric"] == "拉伸强度"
+    assert doc["measurements"][1]["unit"] == "MPa"
+    assert doc["measurements"][1]["data_origin"] == "table_measured"
+
+
+def test_fast_mode_render_images_decoupled_and_targeted_flag_repair(tmp_path: Path):
+    import pypdfium2 as pdfium
+
+    pdf_doc = pdfium.PdfDocument.new()
+    pdf_doc.new_page(200, 200)
+    pdf_buf = io.BytesIO()
+    pdf_doc.save(pdf_buf)
+    pdf_bytes = pdf_buf.getvalue()
+
+    domain_info = {
+        "domain_code": "elastomer-compound",
+        "name": "弹性体混炼胶配方",
+        "description": "EPDM 橡胶",
+        "focus_hints": "拉伸/撕裂/硫化",
+        "standard_metrics": "拉伸强度 (MPa)、撕裂强度 (N/mm)",
+        "formulation_slots": "生胶、填料、硫化剂",
+    }
+    material = {
+        "material_id": "mat-fast-img",
+        "domain_code": "elastomer-compound",
+        "material_type": "paper",
+        "title": "EPDM 读图与定点修复测试",
+        "source_uri": "",
+        "file_name": "epdm.pdf",
+        "file_bytes": pdf_bytes,
+        "parsed_markdown": "## Page 1\nEPDM tear strength 48.5 N/mm\n",
+    }
+    settings = {"auto_refine_rounds": 2, "agent_profiles": {}}
+
+    # 1. fast mode defaults to render_images=True for PDF AND triggers 1 targeted repair on flagged_items (no 2nd audit!)
+    observed_calls: list[dict] = []
+
+    def _flagged_fast_runner(
+        prompt: str, schema: dict, sandbox_setup, settings: dict, *, stage: str = "agent"
+    ):
+        sb = tmp_path / f"fast_flag_{len(observed_calls)}"
+        sb.mkdir(parents=True, exist_ok=True)
+        sandbox_setup(sb)
+        has_png = (sb / "source" / "page_images" / "page-001.png").is_file()
+        has_flagged_file = (sb / "source" / "flagged_items.json").is_file()
+        observed_calls.append(
+            {"stage": stage, "has_png": has_png, "has_flagged_file": has_flagged_file}
+        )
+        if stage == "material_extract":
+            d = sample_three_layer("修正后" if has_flagged_file else "初稿")
+            d["measurements"][0]["metric"] = "撕裂强度 (N/mm)"
+            d["measurements"][0]["unit"] = ""
+            d["measurements"][0]["value_text"] = "48.5" if has_flagged_file else "99.9"
+            return d, {"stage": stage}
+        if stage == "material_audit":
+            return {
+                "precision_rate": 0.90,
+                "recall_rate": 0.95,
+                "summary": "发现 1 处数值错位",
+                "flagged_items": [
+                    {
+                        "target_id": "m1",
+                        "issue": "撕裂强度误写为 99.9，原文为 48.5",
+                        "page": 1,
+                        "suggested_fix": "改为 48.5 N/mm",
+                    }
+                ],
+                "missed_candidates": [],
+            }, {"stage": stage}
+        raise AssertionError(f"Unexpected stage: {stage}")
+
+    draft, audit, provs = agent.run_material_pipeline(
+        material,
+        domain_info,
+        settings,
+        run_options={"refine_mode": "fast"},
+        runner=_flagged_fast_runner,
+    )
+    assert [c["stage"] for c in observed_calls] == [
+        "material_extract",
+        "material_audit",
+        "material_extract",
+    ]
+    assert observed_calls[0]["has_png"] is True
+    assert observed_calls[1]["has_png"] is True
+    assert observed_calls[2]["has_flagged_file"] is True
+    assert draft["measurements"][0]["value_text"] == "48.5"
+    assert draft["measurements"][0]["metric"] == "撕裂强度"
+    assert draft["measurements"][0]["unit"] == "N/mm"
+    assert audit["auto_refined_rounds"] == 1
+    assert audit["fast_flag_repaired"] is True
+    assert len(provs) == 3
+
+    # 2. Explicit render_images=False disables PDF page rendering; expert_note auto-skips rendering
+    seen_png: list[bool] = []
+    clean_seq = [0]
+
+    def _clean_runner(prompt, schema, sandbox_setup, settings, *, stage="agent"):
+        sb = tmp_path / f"clean_{clean_seq[0]}"
+        clean_seq[0] += 1
+        sb.mkdir(parents=True, exist_ok=True)
+        sandbox_setup(sb)
+        seen_png.append((sb / "source" / "page_images" / "page-001.png").is_file())
+        if stage == "material_extract":
+            return sample_three_layer("干净草稿"), {"stage": stage}
+        return {
+            "precision_rate": 0.98,
+            "recall_rate": 0.96,
+            "summary": "通过",
+            "flagged_items": [],
+            "missed_candidates": [],
+        }, {"stage": stage}
+
+    _, audit_off, _ = agent.run_material_pipeline(
+        material,
+        domain_info,
+        settings,
+        run_options={"refine_mode": "fast", "render_images": False},
+        runner=_clean_runner,
+    )
+    assert seen_png == [False, False]
+    assert audit_off["auto_refined_rounds"] == 0
+    assert "fast_flag_repaired" not in audit_off
+
+    seen_png.clear()
+    expert_mat = {**material, "material_id": "mat-exp-pdf", "material_type": "expert_note"}
+    agent.run_material_pipeline(
+        expert_mat,
+        domain_info,
+        settings,
+        run_options={"refine_mode": "fast"},
+        runner=_clean_runner,
+    )
+    assert seen_png == [False, False]
+
+
+def test_rd_plan_compact_card_preserves_ingredients_process_params_and_data_origin():
+    doc = sample_three_layer("结构化配方卡片")
+    doc["study_units"][0]["samples"][0]["sample_type"] = "formulation"
+    doc["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "EPDM",
+            "role": "基体生胶",
+            "grade": "Keltan 6950C",
+            "amount_text": "100",
+            "unit": "phr",
+            "is_variable": False,
+        }
+    ]
+    doc["study_units"][0]["samples"][0]["process_params"] = [
+        {"stage": "硫化", "param": "温度", "value_text": "170", "unit": "°C"}
+    ]
+    doc["measurements"][0]["data_origin"] = "model_predicted"
+
+    captured: dict = {}
+
+    def _plan_runner(prompt, schema, sandbox_setup, settings, *, stage="agent"):
+        with tempfile.TemporaryDirectory() as td:
+            wd = Path(td)
+            sandbox_setup(wd)
+            captured["card"] = json.loads(
+                (wd / "source" / "materials" / "mat-s1.json").read_text(encoding="utf-8")
+            )
+            captured["meas_tsv"] = (wd / "source" / "measurements.tsv").read_text(encoding="utf-8")
+        return {
+            "generated_title": "EPDM 配方优化方案",
+            "hypothesis": "调节生胶牌号",
+            "evidence_citations": [],
+            "experimental_matrix": [
+                {
+                    "sample_name": "E1",
+                    "role": "实验组",
+                    "formulation_or_process": "EPDM 100 phr",
+                    "expected_effect": "稳定性能",
+                }
+            ],
+            "test_protocol": "170°C MDR",
+            "success_criteria": [
+                {"metric": "拉伸强度", "target": ">= 15", "unit": "MPa", "method": "ASTM D412"}
+            ],
+            "risk_boundaries": "模型预测值需实测复核",
+        }, {"stage": stage}
+
+    agent.run_rd_plan_pipeline(
+        {"task_id": "MB-RD-8888", "domain_code": "elastomer-compound", "goal_input": "优化配方"},
+        {
+            "domain_code": "elastomer-compound",
+            "name": "弹性体混炼胶配方",
+            "description": "弹性体",
+            "focus_hints": "拉伸",
+            "standard_metrics": "拉伸强度 (MPa)",
+            "formulation_slots": "生胶、填料",
+        },
+        [
+            {
+                "material_id": "mat-s1",
+                "title": "结构化配方论文",
+                "material_type": "paper",
+                "three_layer_draft": doc,
+            }
+        ],
+        {"agent_profiles": {}},
+        runner=_plan_runner,
+    )
+    sample0 = captured["card"]["study_units"][0]["samples"][0]
+    assert sample0["sample_type"] == "formulation"
+    assert sample0["ingredients"][0]["grade"] == "Keltan 6950C"
+    assert sample0["process_params"][0]["value_text"] == "170"
+    assert captured["card"]["measurements"][0]["data_origin"] == "model_predicted"
+    assert "data_origin" in captured["meas_tsv"].splitlines()[0]
+    assert "\tmodel_predicted" in captured["meas_tsv"]

@@ -35,7 +35,15 @@ from .agent import (
     validate_agent_tools,
 )
 from .openai_runtime import DEFAULT_PROTOCOL, normalize_protocol
-from .schemas import humanize_conditions, humanize_metric, humanize_role, infer_evidence_basis
+from .schemas import (
+    DATA_ORIGIN_LABELS,
+    humanize_conditions,
+    humanize_metric,
+    humanize_role,
+    infer_data_origin,
+    infer_evidence_basis,
+    strip_metric_unit_parens,
+)
 
 
 def connect():
@@ -1781,7 +1789,24 @@ def _build_library_base_projection(
                 units[u["unit_id"]] = u
                 for s in u.get("samples", []):
                     if isinstance(s, dict) and s.get("sample_id"):
-                        samples[s["sample_id"]] = s
+                        sid = s["sample_id"]
+                        prev = samples.get(sid)
+                        if prev is None:
+                            samples[sid] = dict(s)
+                        else:
+                            merged = dict(prev)
+                            if len(str(s.get("composition") or "")) > len(
+                                str(prev.get("composition") or "")
+                            ):
+                                merged["composition"] = s.get("composition", "")
+                            for opt_k in ("process_route", "material_family", "sample_type"):
+                                if not merged.get(opt_k) and s.get(opt_k):
+                                    merged[opt_k] = s[opt_k]
+                            if not merged.get("ingredients") and s.get("ingredients"):
+                                merged["ingredients"] = s["ingredients"]
+                            if not merged.get("process_params") and s.get("process_params"):
+                                merged["process_params"] = s["process_params"]
+                            samples[sid] = merged
         locators = {
             loc["locator_id"]: loc
             for loc in (raw_locators or [])
@@ -1794,29 +1819,59 @@ def _build_library_base_projection(
                 if not isinstance(m, dict):
                     continue
                 total_measurements += 1
-                metric_name = humanize_metric(str(m.get("metric", "")).strip())
+                clean_metric, extracted_unit = strip_metric_unit_parens(
+                    str(m.get("metric", "")).strip()
+                )
+                metric_name = humanize_metric(clean_metric)
                 if metric_name:
                     metric_counts[metric_name] += 1
+                unit_text = str(m.get("unit", "")).strip() or extracted_unit
+                data_origin = infer_data_origin(m)
                 unit = units.get(m.get("unit_id"), {})
                 sample = samples.get(m.get("sample_id"), {})
                 sample_route = str(sample.get("process_route") or "").strip()
                 sample_family = str(sample.get("material_family") or "").strip()
+                sample_type = str(sample.get("sample_type") or "").strip()
+                sample_ingredients = [
+                    ing
+                    for ing in (sample.get("ingredients") or [])
+                    if isinstance(ing, dict) and str(ing.get("name") or "").strip()
+                ]
+                sample_process_params = [
+                    pp
+                    for pp in (sample.get("process_params") or [])
+                    if isinstance(pp, dict) and str(pp.get("param") or "").strip()
+                ]
                 if sample_route:
                     route_counts[sample_route] += 1
                 cond_text = humanize_conditions(str(m.get("conditions", "")))
                 role_text = humanize_role(str(sample.get("role", "")))
+                ing_tokens = [
+                    " ".join(
+                        str(ing.get(k) or "")
+                        for k in ("role", "name", "grade", "amount_text", "unit")
+                    )
+                    for ing in sample_ingredients
+                ]
+                pp_tokens = [
+                    " ".join(str(pp.get(k) or "") for k in ("stage", "param", "value_text", "unit"))
+                    for pp in sample_process_params
+                ]
                 haystack = " ".join(
                     [
                         row["title"],
                         metric_name,
                         str(m.get("value_text", "")),
-                        str(m.get("unit", "")),
+                        unit_text,
                         cond_text,
                         str(m.get("baseline_delta", "")),
+                        DATA_ORIGIN_LABELS.get(data_origin, ""),
                         str(sample.get("name", "")),
                         sample_route,
                         sample_family,
                         str(sample.get("composition", "")),
+                        *ing_tokens,
+                        *pp_tokens,
                         str(unit.get("question", "")),
                     ]
                 ).lower()
@@ -1836,13 +1891,17 @@ def _build_library_base_projection(
                         "unit_question": unit.get("question", ""),
                         "sample_name": sample.get("name", m.get("sample_id", "")),
                         "sample_role": role_text,
+                        "sample_type": sample_type,
                         "sample_process_route": sample_route,
                         "sample_material_family": sample_family,
                         "sample_composition": sample.get("composition", ""),
+                        "sample_ingredients": sample_ingredients,
+                        "sample_process_params": sample_process_params,
                         "measurement_id": m.get("measurement_id", ""),
                         "metric": metric_name,
                         "value_text": m.get("value_text", ""),
-                        "unit": m.get("unit", ""),
+                        "unit": unit_text,
+                        "data_origin": data_origin,
                         "baseline_delta": m.get("baseline_delta", ""),
                         "conditions": cond_text,
                         "pages": pages,

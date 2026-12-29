@@ -210,6 +210,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             assessment_labels=schemas.ASSESSMENT_LABELS,
             evidence_basis_labels=schemas.EVIDENCE_BASIS_LABELS,
             infer_evidence_basis=schemas.infer_evidence_basis,
+            data_origin_labels=schemas.DATA_ORIGIN_LABELS,
+            infer_data_origin=schemas.infer_data_origin,
+            sample_type_labels=schemas.SAMPLE_TYPE_LABELS,
+            ingredient_role_suggestions=schemas.INGREDIENT_ROLE_SUGGESTIONS,
             **ctx,
         )
 
@@ -770,6 +774,86 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 unit["limit_text"] = form.get(
                     f"unit_{i}_limit_text", unit.get("limit_text", "")
                 ).strip()
+                for s_idx, sample in enumerate(unit.get("samples", [])):
+                    sp = f"unit_{i}_sample_{s_idx}_"
+                    if f"{sp}name" in form:
+                        sample["name"] = form.get(f"{sp}name", "").strip()
+                    if f"{sp}role" in form:
+                        sample["role"] = form.get(f"{sp}role", "").strip()
+                    if f"{sp}composition" in form:
+                        sample["composition"] = form.get(f"{sp}composition", "").strip()
+                    if f"{sp}process_route" in form:
+                        pr_val = form.get(f"{sp}process_route", "").strip()
+                        if pr_val or "process_route" in sample:
+                            sample["process_route"] = pr_val
+                    if f"{sp}material_family" in form:
+                        mf_val = form.get(f"{sp}material_family", "").strip()
+                        if mf_val or "material_family" in sample:
+                            sample["material_family"] = mf_val
+                    if f"{sp}sample_type" in form:
+                        st_val = form.get(f"{sp}sample_type", "").strip()
+                        if st_val:
+                            sample["sample_type"] = st_val
+                        else:
+                            sample.pop("sample_type", None)
+
+                    ing_re = re.compile(rf"^{re.escape(sp)}ing_(\d+)_")
+                    ing_indices = sorted(
+                        {int(m.group(1)) for k in form.keys() if (m := ing_re.match(k))}
+                    )
+                    if ing_indices or f"{sp}has_ing_editor" in form:
+                        parsed_ings: list[dict] = []
+                        for k_idx in ing_indices:
+                            i_name = form.get(f"{sp}ing_{k_idx}_name", "").strip()
+                            i_role = form.get(f"{sp}ing_{k_idx}_role", "").strip()
+                            i_grade = form.get(f"{sp}ing_{k_idx}_grade", "").strip()
+                            i_amt = form.get(f"{sp}ing_{k_idx}_amount_text", "").strip()
+                            i_unit = form.get(f"{sp}ing_{k_idx}_unit", "").strip()
+                            i_var = form.get(
+                                f"{sp}ing_{k_idx}_is_variable", ""
+                            ).strip().lower() in ("1", "true", "on", "yes")
+                            if not any((i_name, i_role, i_grade, i_amt, i_unit)):
+                                continue
+                            parsed_ings.append(
+                                {
+                                    "name": i_name,
+                                    "role": i_role,
+                                    "grade": i_grade,
+                                    "amount_text": i_amt,
+                                    "unit": i_unit,
+                                    "is_variable": i_var,
+                                }
+                            )
+                        if parsed_ings:
+                            sample["ingredients"] = parsed_ings
+                        else:
+                            sample.pop("ingredients", None)
+
+                    pp_re = re.compile(rf"^{re.escape(sp)}pp_(\d+)_")
+                    pp_indices = sorted(
+                        {int(m.group(1)) for k in form.keys() if (m := pp_re.match(k))}
+                    )
+                    if pp_indices or f"{sp}has_pp_editor" in form:
+                        parsed_pps: list[dict] = []
+                        for k_idx in pp_indices:
+                            p_stage = form.get(f"{sp}pp_{k_idx}_stage", "").strip()
+                            p_param = form.get(f"{sp}pp_{k_idx}_param", "").strip()
+                            p_val = form.get(f"{sp}pp_{k_idx}_value_text", "").strip()
+                            p_unit = form.get(f"{sp}pp_{k_idx}_unit", "").strip()
+                            if not any((p_stage, p_param, p_val, p_unit)):
+                                continue
+                            parsed_pps.append(
+                                {
+                                    "stage": p_stage,
+                                    "param": p_param,
+                                    "value_text": p_val,
+                                    "unit": p_unit,
+                                }
+                            )
+                        if parsed_pps:
+                            sample["process_params"] = parsed_pps
+                        else:
+                            sample.pop("process_params", None)
             for i, meas in enumerate(edited.get("measurements", [])):
                 meas["metric"] = form.get(f"meas_{i}_metric", meas.get("metric", "")).strip()
                 meas["value_text"] = form.get(
@@ -782,6 +866,13 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 meas["conditions"] = form.get(
                     f"meas_{i}_conditions", meas.get("conditions", "")
                 ).strip()
+                raw_origin = form.get(f"meas_{i}_data_origin")
+                if raw_origin is not None:
+                    origin_val = raw_origin.strip()
+                    if origin_val:
+                        meas["data_origin"] = origin_val
+                    else:
+                        meas.pop("data_origin", None)
             for i, finding in enumerate(edited.get("findings", [])):
                 finding["relation_to_l1"] = form.get(
                     f"find_{i}_relation_to_l1", finding.get("relation_to_l1", "supports")

@@ -3444,3 +3444,467 @@ def test_rd_task_cross_domain_reference_retrieval_and_ui_passthrough(temp_pg):
         "/tasks?preset_domain=separator-coating&preset_ref_domains=solid-electrolyte&preset_goal=下一轮验证"
     ).get_data(as_text=True)
     assert re.search(r'name="reference_domains"\s+value="solid-electrolyte"\s+checked', preset_html)
+
+
+def test_pr5_xy_wide_table_export_library_search_and_sample_direct_edit(temp_pg):
+    """Verify X+Y wide-table export, unit/metric unification, cross-unit sample merge, library search & sample direct edit."""
+    from material_brain import export as mb_export
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+    csrf_tok = _csrf(client.get("/sources").get_data(as_text=True))
+
+    structured_draft = {
+        "title": "EPDM 配方 X+Y 建模验证论文",
+        "abstract_zh": "研究炭黑 N330 用量与硫化温度对 EPDM 撕裂、转矩与拉伸性能的影响。",
+        "source_meta": {
+            "original_title": "EPDM Compounding Study",
+            "doi": "10.1000/epdm-xy",
+            "year": "2024",
+            "venue": "Rubber Chemistry",
+        },
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "流变与撕裂性能",
+                "design": "固定生胶，变化填料",
+                "summary": "N330 提升撕裂与转矩",
+                "limit_text": "",
+                "samples": [
+                    {
+                        "sample_id": "S1",
+                        "name": "EPDM-CB50",
+                        "role": "实验组",
+                        "sample_type": "formulation",
+                        "process_route": "硫黄硫化",
+                        "material_family": "EPDM",
+                        "composition": "Keltan 6950C 100 phr; N330 50 phr; 硫黄 1.5 phr",
+                        "ingredients": [
+                            {
+                                "name": "EPDM",
+                                "role": "基体生胶",
+                                "grade": "Keltan 6950C",
+                                "amount_text": "100",
+                                "unit": "phr",
+                                "is_variable": False,
+                            },
+                            {
+                                "name": "炭黑 N330",
+                                "role": "补强填料",
+                                "grade": "N330",
+                                "amount_text": "50",
+                                "unit": "phr",
+                                "is_variable": True,
+                            },
+                            {
+                                "name": "硫黄",
+                                "role": "硫化剂",
+                                "grade": "",
+                                "amount_text": "1.5",
+                                "unit": "phr",
+                                "is_variable": False,
+                            },
+                        ],
+                        "process_params": [
+                            {
+                                "stage": "硫化",
+                                "param": "温度",
+                                "value_text": "180 → 150",
+                                "unit": "°C",
+                            },
+                            {
+                                "stage": "硫化",
+                                "param": "时间",
+                                "value_text": "1.25 t90",
+                                "unit": "min",
+                            },
+                        ],
+                    },
+                    {
+                        "sample_id": "S2",
+                        "name": "EPDM-CB30",
+                        "role": "对照组",
+                        "sample_type": "formulation",
+                        "process_route": "硫黄硫化",
+                        "material_family": "EPDM",
+                        "composition": "Keltan 6950C 100 phr; N330 30 phr; 硫黄 1.5 phr",
+                        "ingredients": [
+                            {
+                                "name": "EPDM",
+                                "role": "基体生胶",
+                                "grade": "Keltan 6950C",
+                                "amount_text": "100",
+                                "unit": "phr",
+                                "is_variable": False,
+                            },
+                            {
+                                "name": "炭黑 N330",
+                                "role": "补强填料",
+                                "grade": "N330",
+                                "amount_text": "30",
+                                "unit": "phr",
+                                "is_variable": True,
+                            },
+                        ],
+                        "process_params": [
+                            {"stage": "硫化", "param": "温度", "value_text": "160", "unit": "°C"}
+                        ],
+                    },
+                ],
+            },
+            {
+                "unit_id": "u2",
+                "ordinal": 2,
+                "question": "拉伸与预测验证",
+                "design": "同一物理配方 S1 在另一单元复测拉伸",
+                "summary": "S1 跨单元共享 sample_id",
+                "limit_text": "",
+                "samples": [
+                    {
+                        "sample_id": "S1",
+                        "name": "EPDM-CB50",
+                        "role": "实验组",
+                        "composition": "EPDM-CB50 简写",
+                    }
+                ],
+            },
+        ],
+        "measurements": [
+            {
+                "measurement_id": "m1",
+                "unit_id": "u1",
+                "sample_id": "S1",
+                "metric": "撕裂强度 (N/mm)",
+                "value_text": "48.5",
+                "unit": "",
+                "conditions": "23°C",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "locator_ids": ["L1"],
+            },
+            {
+                "measurement_id": "m2",
+                "unit_id": "u1",
+                "sample_id": "S2",
+                "metric": "撕裂强度 (kN/m)",
+                "value_text": "34",
+                "unit": "kN/m",
+                "conditions": "23°C",
+                "baseline_delta": "",
+                "data_origin": "plot_estimated",
+                "locator_ids": ["L1"],
+            },
+            {
+                "measurement_id": "m3",
+                "unit_id": "u1",
+                "sample_id": "S1",
+                "metric": "最大转矩 MH (N·m)",
+                "value_text": "2.45",
+                "unit": "N·m",
+                "conditions": "170°C",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "locator_ids": ["L1"],
+            },
+            {
+                "measurement_id": "m4",
+                "unit_id": "u2",
+                "sample_id": "S1",
+                "metric": "拉伸强度",
+                "value_text": "150",
+                "unit": "kgf/cm²",
+                "conditions": "ASTM D412",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "locator_ids": ["L1"],
+            },
+            {
+                "measurement_id": "m5",
+                "unit_id": "u2",
+                "sample_id": "S1",
+                "metric": "正硫化时间 t90 (min)",
+                "value_text": "28.97",
+                "unit": "min",
+                "conditions": "Arrhenius 拟合",
+                "baseline_delta": "",
+                "data_origin": "model_predicted",
+                "locator_ids": ["L1"],
+            },
+        ],
+        "findings": [
+            {
+                "finding_id": "f1",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "提高 N330 炭黑用量显著提高撕裂强度",
+                "conditions": "23°C",
+                "assessment": "supported",
+                "assessment_rationale": "实测数据支撑",
+                "evidence_basis": "experimental",
+                "measurement_ids": ["m1", "m2"],
+                "locator_ids": ["L1"],
+            }
+        ],
+        "locators": [
+            {
+                "locator_id": "L1",
+                "page": 2,
+                "section": "Table 1",
+                "quote": "Tear strength 48.5 N/mm vs 34 kN/m",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="elastomer-compound",
+            material_type="paper",
+            origin_kind="upload",
+            title=structured_draft["title"],
+            source_uri="",
+            file_name="epdm-xy.md",
+            file_sha256="sha-epdm-xy-1",
+            file_bytes=b"# epdm",
+            parsed_markdown="# epdm",
+            created_by="researcher",
+            status="confirmed",
+        )
+        conn.execute(
+            """
+            UPDATE materials
+               SET three_layer_draft = %s, confirmed_by = 'researcher',
+                   confirmed_at = clock_timestamp(), revision = revision + 1
+             WHERE material_id = %s
+            """,
+            (json.dumps(structured_draft), mat["material_id"]),
+        )
+        conn.commit()
+
+        # 1. X+Y Wide Table Export checks
+        headers, rows = mb_export.build_library_wide_table(conn, domain_code="elastomer-compound")
+        # Cross-unit S1 is merged into 1 row -> total 2 sample rows (S1, S2), NOT 3!
+        mat_rows = [r for r in rows if r[headers.index("素材ID")] == mat["material_id"]]
+        assert len(mat_rows) == 2
+
+        # Structured X columns present alongside Y columns
+        assert "工艺参数" in headers
+        assert "配方·基体生胶" in headers
+        assert "配方·补强填料" in headers
+        assert "配方·硫化剂" in headers
+        assert "工艺·硫化·温度" in headers
+        assert "工艺·硫化·时间" in headers
+
+        # Metric unit parens stripped & tear strength merged into ONE single column (no dual columns!)
+        tear_cols = [h for h in headers if "撕裂强度" in h]
+        assert tear_cols == ["撕裂强度"]
+        assert "最大转矩 MH" in headers
+        assert "正硫化时间 t90" in headers
+
+        s1_row = next(r for r in mat_rows if r[headers.index("样品名称")] == "EPDM-CB50")
+        s2_row = next(r for r in mat_rows if r[headers.index("样品名称")] == "EPDM-CB30")
+        assert "Keltan 6950C" in s1_row[headers.index("配方·基体生胶")]
+        assert "50 phr" in s1_row[headers.index("配方·补强填料")]
+        assert "180 → 150 °C" in s1_row[headers.index("工艺·硫化·温度")]
+        assert "1.25 t90 min" in s1_row[headers.index("工艺·硫化·时间")]
+        # Equivalent unit unification: kN/m -> N/mm, N·m -> dN·m (2.45 * 10 = 24.5), kgf/cm² -> MPa (150 * 0.0980665 ≈ 14.71)
+        assert "48.5 N/mm" in s1_row[headers.index("撕裂强度")]
+        assert "34 N/mm" in s2_row[headers.index("撕裂强度")]
+        assert "[图表估读]" in s2_row[headers.index("撕裂强度")]
+        assert "24.5 dN·m" in s1_row[headers.index("最大转矩 MH")]
+        assert "14.71 MPa" in s1_row[headers.index("拉伸强度")]
+        # model_predicted explicitly tagged
+        assert "[模型预测]" in s1_row[headers.index("正硫化时间 t90")]
+
+        # Library projection haystack includes ingredients & process_params
+        proj_ing = db.project_library_views(
+            conn, domain_code="elastomer-compound", query="Keltan 6950C", view="measurements"
+        )
+        assert proj_ing["filtered_measurements"] == 5
+        proj_pp = db.project_library_views(
+            conn, domain_code="elastomer-compound", query="180 → 150", view="measurements"
+        )
+        assert proj_pp["filtered_measurements"] == 4
+
+    # 2. Library HTML renders formula/process capsules + data_origin badges
+    lib_html = client.get("/library?view=measurements&domain=elastomer-compound").get_data(
+        as_text=True
+    )
+    assert "formula-chips" in lib_html
+    assert "炭黑 N330" in lib_html
+    assert "180 → 150" in lib_html
+    assert "模型预测" in lib_html
+    assert "图表估读" in lib_html
+
+    # 3. Detail page reading view renders ingredients & process_params subtables
+    mid = mat["material_id"]
+    read_html = client.get(f"/sources/{mid}").get_data(as_text=True)
+    assert "sub-table-readonly" in read_html
+    assert "Keltan 6950C" in read_html
+    assert "1.25 t90" in read_html
+    assert "模型预测" in read_html
+
+    # 4. Detail page direct edit updates samples (name/role/sample_type/route/family/composition/ingredients/process_params) & data_origin
+    edit_html = client.get(f"/sources/{mid}?mode=edit").get_data(as_text=True)
+    assert 'name="unit_0_sample_0_name"' in edit_html
+    assert 'name="unit_0_sample_0_ing_0_name"' in edit_html
+    assert 'name="unit_0_sample_0_pp_0_param"' in edit_html
+
+    res_edit = client.post(
+        f"/sources/{mid}/confirm",
+        data={
+            "_csrf": csrf_tok,
+            "edit_mode": "structured",
+            "title": "EPDM 配方 X+Y 建模验证论文（直编更新）",
+            "abstract_zh": structured_draft["abstract_zh"],
+            "unit_0_sample_0_name": "EPDM-CB55-Updated",
+            "unit_0_sample_0_role": "核心实验组",
+            "unit_0_sample_0_sample_type": "formulation",
+            "unit_0_sample_0_process_route": "过氧化物硫化",
+            "unit_0_sample_0_material_family": "EPDM/炭黑",
+            "unit_0_sample_0_composition": "Keltan 6950C 100 phr; N330 55 phr; DCP 2.5 phr",
+            "unit_0_sample_0_has_ing_editor": "1",
+            "unit_0_sample_0_ing_0_role": "基体生胶",
+            "unit_0_sample_0_ing_0_name": "EPDM",
+            "unit_0_sample_0_ing_0_grade": "Keltan 6950C",
+            "unit_0_sample_0_ing_0_amount_text": "100",
+            "unit_0_sample_0_ing_0_unit": "phr",
+            "unit_0_sample_0_ing_1_role": "补强填料",
+            "unit_0_sample_0_ing_1_name": "炭黑 N330",
+            "unit_0_sample_0_ing_1_grade": "N330",
+            "unit_0_sample_0_ing_1_amount_text": "55",
+            "unit_0_sample_0_ing_1_unit": "phr",
+            "unit_0_sample_0_ing_1_is_variable": "1",
+            "unit_0_sample_0_has_pp_editor": "1",
+            "unit_0_sample_0_pp_0_stage": "后硫化",
+            "unit_0_sample_0_pp_0_param": "温度",
+            "unit_0_sample_0_pp_0_value_text": "150",
+            "unit_0_sample_0_pp_0_unit": "°C",
+            "meas_4_data_origin": "derived",
+        },
+        follow_redirects=False,
+    )
+    assert res_edit.status_code == 303
+
+    with db.connect() as conn:
+        updated = db.get_material(conn, mid)
+        s0_new = updated["three_layer_draft"]["study_units"][0]["samples"][0]
+        assert s0_new["name"] == "EPDM-CB55-Updated"
+        assert s0_new["process_route"] == "过氧化物硫化"
+        assert len(s0_new["ingredients"]) == 2
+        assert s0_new["ingredients"][1]["amount_text"] == "55"
+        assert s0_new["ingredients"][1]["is_variable"] is True
+        assert s0_new["process_params"] == [
+            {"stage": "后硫化", "param": "温度", "value_text": "150", "unit": "°C"}
+        ]
+        assert updated["three_layer_draft"]["measurements"][4]["data_origin"] == "derived"
+
+    # Invalid sample edit is rejected by validate_three_layer (400)
+    res_bad = client.post(
+        f"/sources/{mid}/edit",
+        data={
+            "_csrf": csrf_tok,
+            "edit_mode": "structured",
+            "unit_0_sample_0_has_ing_editor": "1",
+            "unit_0_sample_0_ing_0_role": "硫化剂",
+            "unit_0_sample_0_ing_0_name": "",
+            "unit_0_sample_0_ing_0_amount_text": "2",
+            "unit_0_sample_0_ing_0_unit": "phr",
+        },
+    )
+    assert res_bad.status_code == 400
+    assert "校验未通过" in res_bad.get_data(as_text=True)
+
+    # 5. Cross-domain column explosion guard: >=20 structured samples with many rare roles stay bounded
+    with db.connect() as conn:
+        many_samples = []
+        for idx in range(22):
+            many_samples.append(
+                {
+                    "sample_id": f"X-{idx}",
+                    "name": f"Sample-{idx}",
+                    "role": "实验组",
+                    "composition": f"EPDM 100 + rare_{idx}",
+                    "ingredients": [
+                        {
+                            "name": "EPDM",
+                            "role": "基体生胶",
+                            "grade": "",
+                            "amount_text": "100",
+                            "unit": "phr",
+                            "is_variable": False,
+                        },
+                        {
+                            "name": f"RareAdd-{idx}",
+                            "role": f"稀有槽位_{idx}",
+                            "grade": "",
+                            "amount_text": "1",
+                            "unit": "phr",
+                            "is_variable": True,
+                        },
+                    ],
+                }
+            )
+        bulk_draft = {
+            "title": "批量配方列爆炸防护验证",
+            "abstract_zh": "验证跨域全量导出时稀有 X 槽位受阈值与上限控制。",
+            "study_units": [
+                {
+                    "unit_id": "u1",
+                    "ordinal": 1,
+                    "question": "列上限防护",
+                    "design": "22 组样品",
+                    "summary": "防列爆炸",
+                    "limit_text": "",
+                    "samples": many_samples,
+                }
+            ],
+            "measurements": [],
+            "findings": [],
+            "locators": [
+                {
+                    "locator_id": "L1",
+                    "page": 1,
+                    "section": "S1",
+                    "quote": "22 formulations",
+                    "evidence_role": "supports",
+                }
+            ],
+        }
+        mat_bulk = db.create_material(
+            conn,
+            domain_code="elastomer-compound",
+            material_type="paper",
+            origin_kind="upload",
+            title=bulk_draft["title"],
+            source_uri="",
+            file_name="bulk-x.md",
+            file_sha256="sha-bulk-x-guard",
+            file_bytes=b"# bulk",
+            parsed_markdown="# bulk",
+            created_by="researcher",
+            status="confirmed",
+        )
+        conn.execute(
+            """
+            UPDATE materials
+               SET three_layer_draft = %s, confirmed_by = 'researcher',
+                   confirmed_at = clock_timestamp(), revision = revision + 1
+             WHERE material_id = %s
+            """,
+            (json.dumps(bulk_draft), mat_bulk["material_id"]),
+        )
+        conn.commit()
+        all_headers, _ = mb_export.build_library_wide_table(conn, domain_code="")
+        ing_headers = [h for h in all_headers if h.startswith("配方·")]
+        assert "配方·基体生胶" in ing_headers
+        assert len(ing_headers) <= mb_export.MAX_INGREDIENT_X_COLS
+        # Single-occurrence rare roles must be pruned in cross-domain >=20 structured export
+        assert not any(h.startswith("配方·稀有槽位_") for h in ing_headers)

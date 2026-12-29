@@ -53,7 +53,7 @@
     </select>
     {% endif %}
     {% endif %}
-    <input type="text" name="q" value="{{ q }}" placeholder="检索指标、样品、数值、条件或结论…" style="width:260px;margin-top:0;">
+    <input type="text" name="q" value="{{ q }}" placeholder="检索指标、样品、配方组分、工艺参数、数值或条件…" style="width:280px;margin-top:0;">
     <button class="btn btn-sm">筛选</button>
     <a href="/library?view={{ view }}" class="meta">重置</a>
     {% if view == 'measurements' %}
@@ -96,14 +96,31 @@
         <td><strong>{{ row.metric }}</strong></td>
         <td>
           <span class="val-num">{{ row.value_text }} {{ row.unit }}</span>
+          {% if row.data_origin %}<span class="badge badge-origin-{{ row.data_origin }}">{{ data_origin_labels.get(row.data_origin, row.data_origin) }}</span>{% endif %}
           {% if row.baseline_delta %}<br><span class="delta-tag">{{ row.baseline_delta }}</span>{% endif %}
         </td>
         <td>
           <strong>{{ row.sample_name }}</strong>
           {% if row.sample_role %}<span class="badge">{{ row.sample_role }}</span>{% endif %}
+          {% if row.sample_type and row.sample_type != 'formulation' %}<span class="badge">{{ sample_type_labels.get(row.sample_type, row.sample_type) }}</span>{% endif %}
           {% if row.sample_process_route %}<span class="badge">{{ row.sample_process_route }}</span>{% endif %}
           {% if row.sample_material_family %}<span class="badge">{{ row.sample_material_family }}</span>{% endif %}
-          {% if row.sample_composition and row.sample_composition != row.sample_name and row.sample_composition not in row.sample_name %}<br><span class="meta">{{ row.sample_composition }}</span>{% endif %}
+          {% if row.sample_ingredients or row.sample_process_params %}
+          <div class="formula-chips">
+            {% for ing in row.sample_ingredients[:6] %}
+            <span class="formula-chip{% if ing.is_variable %} is-var{% endif %}" title="{{ ing.role }}{% if ing.grade %} · {{ ing.grade }}{% endif %}">{{ ing.name }}{% if ing.amount_text %} <span class="mono">{{ ing.amount_text }}{% if ing.unit and ing.unit not in ing.amount_text %} {{ ing.unit }}{% endif %}</span>{% endif %}</span>
+            {% endfor %}
+            {% if row.sample_ingredients|length > 6 %}
+            <span class="formula-chip meta">+{{ row.sample_ingredients|length - 6 }} 组分</span>
+            {% endif %}
+            {% for pp in row.sample_process_params[:4] %}
+            <span class="formula-chip is-proc" title="{{ pp.stage }}">{% if pp.stage %}{{ pp.stage }}·{% endif %}{{ pp.param }}: <span class="mono">{{ pp.value_text }}{% if pp.unit and pp.unit not in pp.value_text %} {{ pp.unit }}{% endif %}</span></span>
+            {% endfor %}
+            {% if row.sample_process_params|length > 4 %}
+            <span class="formula-chip is-proc meta">+{{ row.sample_process_params|length - 4 }} 工艺</span>
+            {% endif %}
+          </div>
+          {% elif row.sample_composition and row.sample_composition != row.sample_name and row.sample_composition not in row.sample_name %}<br><span class="meta">{{ row.sample_composition }}</span>{% endif %}
         </td>
         <td>{{ row.conditions or '-' }}</td>
         <td>

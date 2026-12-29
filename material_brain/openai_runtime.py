@@ -1104,6 +1104,7 @@ def invoke_openai_sandbox_endpoint(
         "usage": usage_acc,
         "total_cost_usd": None,
         "_page_image_count": page_image_count,
+        "_images_loaded": images_loaded,
         "_protocol": wire_protocol,
     }
     return envelope, output, final_prompt, execution_id, started_at, duration_ms

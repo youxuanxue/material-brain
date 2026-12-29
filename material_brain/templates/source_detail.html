@@ -36,40 +36,131 @@
     </div>
 
     {% for unit in mat.three_layer_draft.study_units %}
+    {% set u_idx = loop.index0 %}
     <div class="panel" style="background:var(--surface-sub);margin-bottom:12px;padding:14px 16px;">
       <h3 style="margin-top:0;">研究问题与实验设计 {{ unit.ordinal }}</h3>
       <div class="field-grid-2">
         <label>研究问题
-          <textarea data-autosize class="plan-prose-input" name="unit_{{ loop.index0 }}_question" rows="2" required>{{ unit.question }}</textarea>
+          <textarea data-autosize class="plan-prose-input" name="unit_{{ u_idx }}_question" rows="2" required>{{ unit.question }}</textarea>
         </label>
         <label>实验设计
-          <textarea data-autosize class="plan-prose-input" name="unit_{{ loop.index0 }}_design" rows="2" required>{{ unit.design }}</textarea>
+          <textarea data-autosize class="plan-prose-input" name="unit_{{ u_idx }}_design" rows="2" required>{{ unit.design }}</textarea>
         </label>
         <label>结论归纳
-          <textarea data-autosize class="plan-prose-input" name="unit_{{ loop.index0 }}_summary" rows="2" required>{{ unit.summary }}</textarea>
+          <textarea data-autosize class="plan-prose-input" name="unit_{{ u_idx }}_summary" rows="2" required>{{ unit.summary }}</textarea>
         </label>
         <label>适用边界
-          <textarea data-autosize class="plan-prose-input" name="unit_{{ loop.index0 }}_limit_text" rows="2">{{ unit.limit_text or '' }}</textarea>
+          <textarea data-autosize class="plan-prose-input" name="unit_{{ u_idx }}_limit_text" rows="2">{{ unit.limit_text or '' }}</textarea>
         </label>
       </div>
       {% if unit.samples %}
-      <div class="table-wrap" style="margin-top:10px;">
-        <table>
-          <thead><tr><th>样品名称</th><th>角色</th><th>配方 / 工艺</th></tr></thead>
-          <tbody>
-            {% for s in unit.samples %}
-            <tr>
-              <td>
-                <strong>{{ s.name }}</strong>
-                {% if s.process_route %}<br><span class="badge">{{ s.process_route }}</span>{% endif %}
-                {% if s.material_family %}<span class="badge">{{ s.material_family }}</span>{% endif %}
-              </td>
-              <td>{{ s.role }}</td>
-              <td>{{ s.composition }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
+      <datalist id="mb-ing-role-list">
+        {% for role_opt in ingredient_role_suggestions %}
+        <option value="{{ role_opt }}"></option>
+        {% endfor %}
+      </datalist>
+      <div style="margin-top:12px;">
+        <h4 style="margin:0 0 8px;font-size:13.5px;color:var(--muted);">样品与配方 / 工艺编辑（{{ unit.samples|length }} 个）</h4>
+        {% for s in unit.samples %}
+        {% set s_idx = loop.index0 %}
+        {% set sp = 'unit_' ~ u_idx ~ '_sample_' ~ s_idx ~ '_' %}
+        {% set s_type = s.get('sample_type') or 'formulation' %}
+        <div class="sample-edit-card">
+          <div class="sample-edit-head">
+            <span class="badge mono">{{ s.sample_id }}</span>
+            <label>样品名称
+              <input type="text" class="inline-table-input" name="{{ sp }}name" value="{{ s.name }}" required>
+            </label>
+            <label>角色
+              <input type="text" class="inline-table-input" name="{{ sp }}role" value="{{ s.role or '' }}" placeholder="对照组 / 实验组">
+            </label>
+            <label>样品类型
+              <select class="inline-table-input" name="{{ sp }}sample_type">
+                {% for stk, stlabel in sample_type_labels.items() %}
+                <option value="{{ stk }}" {% if s_type == stk %}selected{% endif %}>{{ stlabel }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>工艺路线
+              <input type="text" class="inline-table-input" name="{{ sp }}process_route" value="{{ s.process_route or '' }}" placeholder="选填">
+            </label>
+            <label>材料体系
+              <input type="text" class="inline-table-input" name="{{ sp }}material_family" value="{{ s.material_family or '' }}" placeholder="选填">
+            </label>
+          </div>
+          <label style="margin:8px 0 6px;">配方与体系总览（composition）
+            <textarea data-autosize class="cell-textarea" rows="1" name="{{ sp }}composition">{{ s.composition or '' }}</textarea>
+          </label>
+          <input type="hidden" name="{{ sp }}has_ing_editor" value="1">
+          <div class="subedit-block">
+            <div class="subedit-head">
+              <span class="meta"><strong>结构化配方组分（ingredients）</strong></span>
+              <button type="button" class="btn btn-secondary btn-sm" data-add-ing="{{ sp }}">＋ 添加组分</button>
+            </div>
+            <div class="table-wrap">
+              <table class="sub-table plan-edit-table" data-ing-table="{{ sp }}" data-next-idx="{{ (s.ingredients or [])|length }}">
+                <thead>
+                  <tr>
+                    <th style="width:16%;">角色</th>
+                    <th style="width:24%;">组分名称</th>
+                    <th style="width:18%;">牌号 / 规格</th>
+                    <th style="width:14%;">用量</th>
+                    <th style="width:12%;">单位</th>
+                    <th style="width:8%;">变量</th>
+                    <th style="width:8%;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for ing in s.ingredients or [] %}
+                  {% set k = loop.index0 %}
+                  <tr>
+                    <td><input type="text" class="inline-table-input" list="mb-ing-role-list" name="{{ sp }}ing_{{ k }}_role" value="{{ ing.role or '' }}" placeholder="补强填料"></td>
+                    <td><input type="text" class="inline-table-input" name="{{ sp }}ing_{{ k }}_name" value="{{ ing.name or '' }}" placeholder="炭黑 N330"></td>
+                    <td><input type="text" class="inline-table-input" name="{{ sp }}ing_{{ k }}_grade" value="{{ ing.grade or '' }}" placeholder="选填"></td>
+                    <td><input type="text" class="inline-table-input" name="{{ sp }}ing_{{ k }}_amount_text" value="{{ ing.amount_text or '' }}" placeholder="50"></td>
+                    <td><input type="text" class="inline-table-input" name="{{ sp }}ing_{{ k }}_unit" value="{{ ing.unit or '' }}" placeholder="phr"></td>
+                    <td style="text-align:center;"><input type="checkbox" name="{{ sp }}ing_{{ k }}_is_variable" value="1" {% if ing.is_variable %}checked{% endif %} aria-label="是否受控变量"></td>
+                    <td><button type="button" class="btn btn-secondary btn-sm" onclick="this.closest('tr').remove()">删</button></td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <input type="hidden" name="{{ sp }}has_pp_editor" value="1">
+          <div class="subedit-block">
+            <div class="subedit-head">
+              <span class="meta"><strong>结构化工艺参数（process_params）</strong></span>
+              <button type="button" class="btn btn-secondary btn-sm" data-add-pp="{{ sp }}">＋ 添加工艺</button>
+            </div>
+            <div class="table-wrap">
+              <table class="sub-table plan-edit-table" data-pp-table="{{ sp }}" data-next-idx="{{ (s.process_params or [])|length }}">
+                <thead>
+                  <tr>
+                    <th style="width:22%;">工序阶段</th>
+                    <th style="width:28%;">参数名</th>
+                    <th style="width:26%;">设定值</th>
+                    <th style="width:14%;">单位</th>
+                    <th style="width:10%;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for pp in s.process_params or [] %}
+                  {% set k = loop.index0 %}
+                  <tr>
+                    <td><input type="text" class="inline-table-input" name="{{ sp }}pp_{{ k }}_stage" value="{{ pp.stage or '' }}" placeholder="硫化"></td>
+                    <td><input type="text" class="inline-table-input" name="{{ sp }}pp_{{ k }}_param" value="{{ pp.param or '' }}" placeholder="温度"></td>
+                    <td><input type="text" class="inline-table-input" name="{{ sp }}pp_{{ k }}_value_text" value="{{ pp.value_text or '' }}" placeholder="160"></td>
+                    <td><input type="text" class="inline-table-input" name="{{ sp }}pp_{{ k }}_unit" value="{{ pp.unit or '' }}" placeholder="°C"></td>
+                    <td><button type="button" class="btn btn-secondary btn-sm" onclick="this.closest('tr').remove()">删</button></td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        {% endfor %}
       </div>
       {% endif %}
     </div>
@@ -81,22 +172,31 @@
       <table class="plan-edit-table">
         <thead>
           <tr>
-            <th style="width:7%;">序号</th>
-            <th style="width:19%;">指标</th>
-            <th style="width:12%;">实测值</th>
-            <th style="width:10%;">单位</th>
-            <th style="width:18%;">对照差值</th>
-            <th style="width:16%;">样品</th>
-            <th style="width:18%;">测试条件</th>
+            <th style="width:6%;">序号</th>
+            <th style="width:17%;">指标</th>
+            <th style="width:11%;">实测值</th>
+            <th style="width:9%;">单位</th>
+            <th style="width:13%;">数据来源</th>
+            <th style="width:14%;">对照差值</th>
+            <th style="width:14%;">样品</th>
+            <th style="width:16%;">测试条件</th>
           </tr>
         </thead>
         <tbody>
           {% for m in mat.three_layer_draft.measurements %}
+          {% set m_origin = infer_data_origin(m) %}
           <tr>
             <td class="mono meta">#{{ loop.index }}</td>
             <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_metric" required>{{ m.metric }}</textarea></td>
             <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_value_text" required>{{ m.value_text }}</textarea></td>
             <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_unit">{{ m.unit }}</textarea></td>
+            <td>
+              <select class="inline-table-input" name="meas_{{ loop.index0 }}_data_origin">
+                {% for dok, dolabel in data_origin_labels.items() %}
+                <option value="{{ dok }}" {% if m_origin == dok %}selected{% endif %}>{{ dolabel }}</option>
+                {% endfor %}
+              </select>
+            </td>
             <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_baseline_delta">{{ m.baseline_delta or '' }}</textarea></td>
             <td class="meta">{{ sample_names.get(m.sample_id, m.sample_id) }}</td>
             <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_conditions">{{ m.conditions or '' }}</textarea></td>
@@ -456,11 +556,45 @@
                 <tr>
                   <td>
                     <strong>{{ s.name }}</strong>
+                    {% if s.sample_type and s.sample_type != 'formulation' %}<br><span class="badge">{{ sample_type_labels.get(s.sample_type, s.sample_type) }}</span>{% endif %}
                     {% if s.process_route %}<br><span class="badge">{{ s.process_route }}</span>{% endif %}
                     {% if s.material_family %}<span class="badge">{{ s.material_family }}</span>{% endif %}
                   </td>
                   <td>{{ s.role }}</td>
-                  <td>{{ s.composition }}</td>
+                  <td>
+                    {% if s.ingredients %}
+                    <table class="sub-table sub-table-readonly">
+                      <thead><tr><th>角色</th><th>组分</th><th>牌号</th><th>用量</th></tr></thead>
+                      <tbody>
+                        {% for ing in s.ingredients %}
+                        <tr>
+                          <td>{{ ing.role or '-' }}</td>
+                          <td><strong>{{ ing.name }}</strong>{% if ing.is_variable %} <span class="badge badge-var">变量</span>{% endif %}</td>
+                          <td class="meta">{{ ing.grade or '-' }}</td>
+                          <td class="mono">{{ ing.amount_text }}{% if ing.unit and ing.unit not in (ing.amount_text or '') %} {{ ing.unit }}{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                      </tbody>
+                    </table>
+                    {% endif %}
+                    {% if s.process_params %}
+                    <table class="sub-table sub-table-readonly" style="margin-top:6px;">
+                      <thead><tr><th>工序</th><th>工艺参数</th><th>设定值</th></tr></thead>
+                      <tbody>
+                        {% for pp in s.process_params %}
+                        <tr>
+                          <td>{{ pp.stage or '-' }}</td>
+                          <td>{{ pp.param }}</td>
+                          <td class="mono">{{ pp.value_text }}{% if pp.unit and pp.unit not in (pp.value_text or '') %} {{ pp.unit }}{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                      </tbody>
+                    </table>
+                    {% endif %}
+                    {% if s.composition %}
+                    <div class="{% if s.ingredients or s.process_params %}meta{% endif %}" style="{% if s.ingredients or s.process_params %}margin-top:6px;font-size:12px;{% endif %}">{{ s.composition }}</div>
+                    {% endif %}
+                  </td>
                 </tr>
                 {% endfor %}
               </tbody>
@@ -495,10 +629,12 @@
             <tbody id="meas-table-body">
               {% for m in meas_list %}
               {% set s_label = sample_names.get(m.sample_id, m.sample_id) %}
-              <tr data-metric="{{ m.metric }}" data-sample="{{ s_label }}" data-search="{{ (m.metric ~ ' ' ~ m.value_text ~ ' ' ~ m.unit ~ ' ' ~ (m.baseline_delta or '') ~ ' ' ~ s_label ~ ' ' ~ (m.conditions or ''))|lower }}">
+              {% set m_origin = infer_data_origin(m) %}
+              <tr data-metric="{{ m.metric }}" data-sample="{{ s_label }}" data-search="{{ (m.metric ~ ' ' ~ m.value_text ~ ' ' ~ m.unit ~ ' ' ~ (m.baseline_delta or '') ~ ' ' ~ s_label ~ ' ' ~ (m.conditions or '') ~ ' ' ~ data_origin_labels.get(m_origin, ''))|lower }}">
                 <td><strong>{{ m.metric }}</strong></td>
                 <td>
                   <span class="val-num">{{ m.value_text }} {{ m.unit }}</span>
+                  <span class="badge badge-origin-{{ m_origin }}">{{ data_origin_labels.get(m_origin, m_origin) }}</span>
                   {% if m.baseline_delta %}<br><span class="delta-tag">{{ m.baseline_delta }}</span>{% endif %}
                 </td>
                 <td>{{ s_label }}</td>
@@ -794,6 +930,46 @@
         if (matchBtn) activateDetailTab(matchBtn.getAttribute("data-detail-tab"), false);
       }
     }
+
+    document.querySelectorAll("[data-add-ing]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const prefix = btn.getAttribute("data-add-ing");
+        const table = document.querySelector('table[data-ing-table="' + prefix + '"]');
+        if (!table) return;
+        const tbody = table.querySelector("tbody");
+        const idx = parseInt(table.getAttribute("data-next-idx") || "0", 10);
+        table.setAttribute("data-next-idx", String(idx + 1));
+        const tr = document.createElement("tr");
+        tr.innerHTML =
+          '<td><input type="text" class="inline-table-input" list="mb-ing-role-list" name="' + prefix + 'ing_' + idx + '_role" placeholder="补强填料"></td>' +
+          '<td><input type="text" class="inline-table-input" name="' + prefix + 'ing_' + idx + '_name" placeholder="组分名称"></td>' +
+          '<td><input type="text" class="inline-table-input" name="' + prefix + 'ing_' + idx + '_grade" placeholder="选填"></td>' +
+          '<td><input type="text" class="inline-table-input" name="' + prefix + 'ing_' + idx + '_amount_text" placeholder="用量"></td>' +
+          '<td><input type="text" class="inline-table-input" name="' + prefix + 'ing_' + idx + '_unit" placeholder="phr"></td>' +
+          '<td style="text-align:center;"><input type="checkbox" name="' + prefix + 'ing_' + idx + '_is_variable" value="1" aria-label="是否受控变量"></td>' +
+          '<td><button type="button" class="btn btn-secondary btn-sm" onclick="this.closest(\'tr\').remove()">删</button></td>';
+        tbody.appendChild(tr);
+      });
+    });
+
+    document.querySelectorAll("[data-add-pp]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const prefix = btn.getAttribute("data-add-pp");
+        const table = document.querySelector('table[data-pp-table="' + prefix + '"]');
+        if (!table) return;
+        const tbody = table.querySelector("tbody");
+        const idx = parseInt(table.getAttribute("data-next-idx") || "0", 10);
+        table.setAttribute("data-next-idx", String(idx + 1));
+        const tr = document.createElement("tr");
+        tr.innerHTML =
+          '<td><input type="text" class="inline-table-input" name="' + prefix + 'pp_' + idx + '_stage" placeholder="硫化"></td>' +
+          '<td><input type="text" class="inline-table-input" name="' + prefix + 'pp_' + idx + '_param" placeholder="温度"></td>' +
+          '<td><input type="text" class="inline-table-input" name="' + prefix + 'pp_' + idx + '_value_text" placeholder="160"></td>' +
+          '<td><input type="text" class="inline-table-input" name="' + prefix + 'pp_' + idx + '_unit" placeholder="°C"></td>' +
+          '<td><button type="button" class="btn btn-secondary btn-sm" onclick="this.closest(\'tr\').remove()">删</button></td>';
+        tbody.appendChild(tr);
+      });
+    });
 
     const mMetric = document.getElementById("meas-filter-metric");
     const mSample = document.getElementById("meas-filter-sample");
