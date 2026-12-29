@@ -5,13 +5,32 @@
     <input type="hidden" name="_csrf" value="{{ csrf }}">
     <h2>新建研发任务</h2>
     <p class="meta">选择材料领域并填写研究问题或产品指标目标，系统将自动参考同领域资料生成任务标题与对照实验方案，生成后可自由修改。</p>
-    <label>材料领域
-      <select name="domain_code" required>
+    <label>材料领域（主领域）
+      <select name="domain_code" id="task-primary-domain" required>
         {% for d in domains %}
         <option value="{{ d.domain_code }}" {% if preset_domain == d.domain_code %}selected{% endif %}>{{ d.name }}</option>
         {% endfor %}
       </select>
     </label>
+    {% if domains|length > 1 %}
+    <fieldset class="ref-domains-box">
+      <legend>跨领域参考知识库（可选，可多选）</legend>
+      <p class="meta" style="margin:0 0 8px;">勾选后方案设计专家可额外检索所选领域的已确认知识用于配方/机理借鉴，验收标准仍严格对齐主领域。</p>
+      <div class="ref-domains-list">
+        {% for d in domains %}
+        <label class="ref-domain-option" data-domain-option="{{ d.domain_code }}">
+          <input
+            type="checkbox"
+            name="reference_domains"
+            value="{{ d.domain_code }}"
+            {% if d.domain_code in (preset_ref_domains or []) %}checked{% endif %}
+          >
+          <span>{{ d.name }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    {% endif %}
     <label>研究问题或产品目标（必填）
       <textarea name="goal_input" placeholder="描述期望达成的性能指标、工艺约束或需要验证的机理假设…" required>{{ preset_goal }}</textarea>
     </label>
@@ -35,6 +54,9 @@
         <div class="row-actions">
           <span class="badge badge-id">{{ t.task_id }}</span>
           <span class="badge">{{ t.domain_name }}</span>
+          {% for rname in t.reference_domain_names or [] %}
+          <span class="badge badge-linked-domain">参考：{{ rname }}</span>
+          {% endfor %}
         </div>
         <span class="badge badge-{{ t.plan_status }}">{{ status_labels.get(t.plan_status, t.plan_status) }}</span>
       </div>
@@ -49,4 +71,24 @@
     {% endfor %}
   </div>
 </div>
+<script>
+  (function () {
+    const primarySel = document.getElementById("task-primary-domain");
+    if (!primarySel) return;
+    const syncRefOptions = () => {
+      const current = primarySel.value;
+      document.querySelectorAll("[data-domain-option]").forEach((labelEl) => {
+        const code = labelEl.getAttribute("data-domain-option");
+        const cb = labelEl.querySelector('input[type="checkbox"]');
+        if (!cb) return;
+        const isPrimary = code === current;
+        cb.disabled = isPrimary;
+        if (isPrimary) cb.checked = false;
+        labelEl.classList.toggle("is-disabled", isPrimary);
+      });
+    };
+    primarySel.addEventListener("change", syncRefOptions);
+    syncRefOptions();
+  })();
+</script>
 {% endblock %}

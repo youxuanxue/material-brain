@@ -141,6 +141,7 @@ def init_schema(conn) -> None:
         CREATE TABLE IF NOT EXISTS rd_tasks (
             task_id text PRIMARY KEY,
             domain_code text NOT NULL REFERENCES domains(domain_code),
+            reference_domains jsonb NOT NULL DEFAULT '[]'::jsonb,
             title text NOT NULL,
             title_customized boolean NOT NULL DEFAULT false,
             goal_input text NOT NULL,
@@ -206,6 +207,7 @@ def init_schema(conn) -> None:
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS formulation_slots text NOT NULL DEFAULT '';
         ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
         ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS run_options jsonb NOT NULL DEFAULT '{}'::jsonb;
+        ALTER TABLE rd_tasks ADD COLUMN IF NOT EXISTS reference_domains jsonb NOT NULL DEFAULT '[]'::jsonb;
 
         INSERT INTO material_domains (material_id, domain_code, is_primary, added_by, added_at)
         SELECT m.material_id, m.domain_code, true,
@@ -1631,6 +1633,47 @@ def list_confirmed_domain_materials(conn, domain_code: str) -> list[dict]:
     return rows
 
 
+def list_confirmed_materials_for_domains(
+    conn,
+    primary_domain_code: str,
+    reference_domains: list[str] | tuple[str, ...] | None = None,
+) -> list[dict]:
+    """Return confirmed materials across primary + reference domains, strictly deduplicated by material_id."""
+    primary = primary_domain_code.strip()
+    refs = [
+        str(c).strip()
+        for c in (reference_domains or [])
+        if str(c).strip() and str(c).strip() != primary
+    ]
+    target_domains = list(dict.fromkeys([primary, *refs]))
+    rows = conn.execute(
+        """
+        SELECT m.material_id, m.domain_code, d.name AS domain_name,
+               m.material_type, m.title, m.three_layer_draft,
+               EXISTS (
+                   SELECT 1 FROM material_domains mdp
+                    WHERE mdp.material_id = m.material_id
+                      AND mdp.domain_code = %s
+               ) AS is_primary_domain
+          FROM materials m
+          JOIN domains d ON d.domain_code = m.domain_code
+         WHERE m.status = 'confirmed'
+           AND m.three_layer_draft IS NOT NULL
+           AND EXISTS (
+               SELECT 1 FROM material_domains md
+                WHERE md.material_id = m.material_id
+                  AND md.domain_code = ANY(%s)
+           )
+         ORDER BY is_primary_domain DESC, m.confirmed_at DESC NULLS LAST, m.updated_at DESC
+        """,
+        (primary, target_domains),
+    ).fetchall()
+    _hydrate_material_domains(conn, rows)
+    for r in rows:
+        r["is_primary_domain"] = bool(r.get("is_primary_domain"))
+    return rows
+
+
 def _confirmed_materials(
     conn, *, domain_code: str = "", material_type: str = "", view: str = "all"
 ) -> list[dict]:
@@ -1977,17 +2020,75 @@ def _placeholder_title(goal_input: str) -> str:
     return first_line[:32] + ("…" if len(first_line) > 32 else "")
 
 
-def create_rd_task(conn, *, domain_code: str, goal_input: str, created_by: str) -> dict:
-    """Create a new R&D task with unique MB-RD-XXXX ID and Agent-generated title pending."""
+def _normalize_reference_domains(
+    conn,
+    primary_domain_code: str,
+    reference_domains: list[str] | tuple[str, ...] | None,
+) -> list[str]:
+    if not reference_domains:
+        return []
+    primary = primary_domain_code.strip()
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in reference_domains:
+        code = str(raw or "").strip()
+        if not code or code == primary or code in seen:
+            continue
+        get_domain(conn, code)
+        seen.add(code)
+        cleaned.append(code)
+    return cleaned
+
+
+def _hydrate_rd_task_reference_domains(conn, rows: list[dict]) -> None:
+    if not rows:
+        return
+    all_codes: set[str] = set()
+    for row in rows:
+        raw_refs = row.get("reference_domains")
+        if isinstance(raw_refs, list):
+            codes = [str(c).strip() for c in raw_refs if str(c).strip()]
+        else:
+            codes = []
+        row["reference_domains"] = codes
+        all_codes.update(codes)
+    name_map: dict[str, str] = {}
+    if all_codes:
+        dom_rows = conn.execute(
+            "SELECT domain_code, name FROM domains WHERE domain_code = ANY(%s)",
+            (list(all_codes),),
+        ).fetchall()
+        name_map = {d["domain_code"]: d["name"] for d in dom_rows}
+    for row in rows:
+        row["reference_domain_names"] = [
+            name_map.get(code, code) for code in row["reference_domains"]
+        ]
+
+
+def create_rd_task(
+    conn,
+    *,
+    domain_code: str,
+    goal_input: str,
+    created_by: str,
+    reference_domains: list[str] | tuple[str, ...] | None = None,
+) -> dict:
+    """Create a new R&D task with unique MB-RD-XXXX ID and optional cross-domain references."""
+    primary = domain_code.strip()
+    get_domain(conn, primary)
+    ref_codes = _normalize_reference_domains(conn, primary, reference_domains)
     seq = conn.execute("SELECT nextval('rd_task_seq') AS n").fetchone()["n"]
     tid = f"MB-RD-{seq:04d}"
     placeholder = _placeholder_title(goal_input)
     conn.execute(
         """
-        INSERT INTO rd_tasks (task_id, domain_code, title, title_customized, goal_input, plan_status, created_by)
-        VALUES (%s, %s, %s, false, %s, 'running', %s)
+        INSERT INTO rd_tasks (
+            task_id, domain_code, reference_domains, title, title_customized,
+            goal_input, plan_status, created_by
+        )
+        VALUES (%s, %s, %s, %s, false, %s, 'running', %s)
         """,
-        (tid, domain_code, placeholder, goal_input.strip(), created_by),
+        (tid, primary, Jsonb(ref_codes), placeholder, goal_input.strip(), created_by),
     )
     return get_rd_task(conn, tid)
 
@@ -2035,12 +2136,13 @@ def get_rd_task(conn, task_id: str) -> dict:
     ).fetchone()
     if not row:
         raise LookupError(f"未找到研发任务: {task_id}")
+    _hydrate_rd_task_reference_domains(conn, [row])
     return row
 
 
 def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
     if domain_code:
-        return conn.execute(
+        rows = conn.execute(
             """
             SELECT t.*, d.name AS domain_name, m.title AS produced_material_title, m.status AS produced_material_status
               FROM rd_tasks t
@@ -2051,15 +2153,18 @@ def list_rd_tasks(conn, *, domain_code: str = "") -> list[dict]:
             """,
             (domain_code,),
         ).fetchall()
-    return conn.execute(
-        """
-        SELECT t.*, d.name AS domain_name, m.title AS produced_material_title, m.status AS produced_material_status
-          FROM rd_tasks t
-          JOIN domains d ON d.domain_code = t.domain_code
-          LEFT JOIN materials m ON m.material_id = t.produced_material_id
-         ORDER BY t.updated_at DESC, t.created_at DESC
-        """
-    ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT t.*, d.name AS domain_name, m.title AS produced_material_title, m.status AS produced_material_status
+              FROM rd_tasks t
+              JOIN domains d ON d.domain_code = t.domain_code
+              LEFT JOIN materials m ON m.material_id = t.produced_material_id
+             ORDER BY t.updated_at DESC, t.created_at DESC
+            """
+        ).fetchall()
+    _hydrate_rd_task_reference_domains(conn, rows)
+    return rows
 
 
 def recover_stale_runs(

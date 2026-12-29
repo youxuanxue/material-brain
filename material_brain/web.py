@@ -1035,16 +1035,26 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             goal_input = request.form.get("goal_input", "").strip()
             if not goal_input:
                 raise ValueError("研究问题或产品目标必填")
+            ref_domains = [
+                code.strip() for code in request.form.getlist("reference_domains") if code.strip()
+            ]
             task = db.create_rd_task(
                 c,
                 domain_code=domain_code,
                 goal_input=goal_input,
                 created_by=current_actor(),
+                reference_domains=ref_domains,
             )
             db.enqueue_run(c, "rd_plan", task["task_id"], task["revision"], current_actor())
             return redirect(f"/tasks/{task['task_id']}", code=303)
 
         domain_filter = request.args.get("domain", "").strip()
+        preset_ref_domains: list[str] = []
+        for raw_rc in request.args.getlist("preset_ref_domains"):
+            for part in raw_rc.split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in preset_ref_domains:
+                    preset_ref_domains.append(cleaned)
         return render_page(
             "tasks.html",
             area="tasks",
@@ -1053,6 +1063,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             tasks=db.list_rd_tasks(c, domain_code=domain_filter),
             domain_filter=domain_filter,
             preset_domain=request.args.get("preset_domain", "").strip(),
+            preset_ref_domains=preset_ref_domains,
             preset_goal=request.args.get("preset_goal", "").strip(),
         )
 

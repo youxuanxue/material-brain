@@ -74,7 +74,11 @@ def _execute_claimed_run(
             elif kind == "rd_plan":
                 task = db.get_rd_task(conn, target_id)
                 domain_info = db.get_domain(conn, task["domain_code"])
-                domain_materials = db.list_confirmed_domain_materials(conn, task["domain_code"])
+                ref_codes = list(task.get("reference_domains") or [])
+                ref_domains = [db.get_domain(conn, rc) for rc in ref_codes]
+                domain_materials = db.list_confirmed_materials_for_domains(
+                    conn, task["domain_code"], ref_codes
+                )
             elif kind == "rd_feedback":
                 task = db.get_rd_task(conn, target_id)
                 domain_info = db.get_domain(conn, task["domain_code"])
@@ -135,6 +139,7 @@ def _execute_claimed_run(
                 domain_info,
                 domain_materials,
                 settings,
+                reference_domains=ref_domains,
                 instruction=run["instruction"] or None,
                 runner=runner,
                 progress_cb=_update_stage,

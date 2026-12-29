@@ -162,6 +162,35 @@ h3 { font-size: 15px; }
   line-height: 1;
 }
 .domain-chip-remove:hover { color: var(--err); }
+.ref-domains-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  background: var(--surface-sub);
+}
+.ref-domains-box legend {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0 4px;
+}
+.ref-domains-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.ref-domain-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ref-domain-option.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 .seg-tabs {
   display: inline-flex;

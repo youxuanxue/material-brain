@@ -170,18 +170,18 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_effort": "",
         "default_system_prompt": "",
         "default_prompt_template": (
-            "你是 MaterialBrain（MB）材料研发方案设计专家。目标领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
-            "领域推荐标准指标与单位：{standard_metrics}\n"
-            "领域样品配方与体系要素：{formulation_slots}\n"
-            "请按 L0 / L1 / L2 三级轻量检索方式查阅同领域已确认知识（严禁猜测或编造未检索到的数据）：\n"
-            "1. **L0 全局目录**：先用 `Read` 读取 `source/fulltext.md`（研发目标）与 `source/00_catalog.md`（同领域素材目录与高频指标）；\n"
-            "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（实测数据表）与 `source/findings.tsv`（科学结论表，含 `evidence_basis` 证据性质列；引用 `mechanistic_prior` 机理先验时须注明待本轮实验验证，勿与实测基线混淆）按目标指标、聚合物或填料关键词检索匹配记录；\n"
-            "3. **L2 配方精读**：仅挑选最相关的 3–5 份素材，用 `Read` 读取 `source/materials/<material_id>.json` 核查完整样品配方比例、工艺条件与反面/限定边界。\n"
+            "你是 MaterialBrain（MB）材料研发方案设计专家。目标主领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
+            "主领域推荐标准指标与单位：{standard_metrics}\n"
+            "主领域样品配方与体系要素：{formulation_slots}\n"
+            "请按 L0 / L1 / L2 三级轻量检索方式查阅已确认知识（严禁猜测或编造未检索到的数据）：\n"
+            "1. **L0 全局目录**：先用 `Read` 读取 `source/fulltext.md`（研发目标）与 `source/00_catalog.md`（分区列出「主领域素材」与「跨领域参考素材」及高频指标）；\n"
+            "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（含 `domain_code` 列的实测数据表）与 `source/findings.tsv`（含 `domain_code` 与 `evidence_basis` 列的科学结论表；引用 `mechanistic_prior` 机理先验时须注明待本轮实验验证，勿与实测基线混淆）按目标指标、聚合物或填料关键词检索匹配记录；\n"
+            "3. **L2 配方精读**：仅挑选最相关的 3–5 份素材，用 `Read` 读取 `source/materials/<material_id>.json` 核查完整样品配方比例、所属领域、工艺条件与反面/限定边界。\n"
             "完成以下输出：\n"
             "1. 根据研发目标自动提炼简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
-            "2. 提出明确科学/工程假设 `hypothesis`，并在 `evidence_citations` 中准确引用 `material_id` 与 `item_id`（measurement_id 或 finding_id），严禁把文献特定条件下的数值直接外推为不同工况的预测值；\n"
-            "3. 在 `experimental_matrix` 给出对照与候选样品配方/工艺矩阵（尽量对齐 `{formulation_slots}` 中的各关键要素）；\n"
-            "4. 明确 `test_protocol`、`success_criteria`（对齐 `{standard_metrics}` 给出指标、目标值、单位、测试方法）与 `risk_boundaries`。"
+            "2. 提出明确科学/工程假设 `hypothesis`（可跨领域借鉴参考领域的配方思路与机理，并在 `evidence_citations` 中准确引用 `material_id` 与 `item_id`），严禁把文献特定条件下的数值直接外推为不同工况的预测值；\n"
+            "3. 在 `experimental_matrix` 给出对照与候选样品配方/工艺矩阵（尽量对齐 `{formulation_slots}` 中的各关键要素，允许引入跨领域发散借鉴的对照或改性思路）；\n"
+            "4. 明确 `test_protocol`、`success_criteria`（**验收标准必须严格对齐主领域 `{domain_name}` 与 `{standard_metrics}`，严禁将参考领域工况误当作主领域验收标准**）与 `risk_boundaries`（若借鉴了跨领域参考素材，必须将跨体系迁移风险显式写入 `risk_boundaries`）。"
         ),
     },
     "rd_feedback": {
@@ -1430,6 +1430,7 @@ def run_rd_plan_pipeline(
     domain_materials: list[dict],
     settings: dict,
     *,
+    reference_domains: list[dict] | None = None,
     instruction: str | None = None,
     runner: Callable[..., tuple[dict, dict]] = invoke_claude_sandbox,
     progress_cb: Callable[[str], None] | None = None,
@@ -1437,22 +1438,63 @@ def run_rd_plan_pipeline(
 ) -> tuple[dict, list[dict]]:
     """Design or revise an experimental R&D plan and auto-generate generated_title from goal_input."""
     provenances = provenance_sink if provenance_sink is not None else []
+    ref_domains = [
+        d
+        for d in (reference_domains or [])
+        if isinstance(d, dict) and d.get("domain_code") != domain_info.get("domain_code")
+    ]
     if progress_cb:
         progress_cb(
-            "正在参考同领域资料拟定任务标题与实验方案"
+            (
+                "正在参考主领域及跨领域资料拟定任务标题与实验方案"
+                if ref_domains
+                else "正在参考同领域资料拟定任务标题与实验方案"
+            )
             if not instruction
             else "正在按修改意见重新生成实验方案"
         )
 
-    knowledge_pack = [
-        {
-            "material_id": m["material_id"],
+    primary_code = str(domain_info.get("domain_code") or task.get("domain_code") or "").strip()
+    primary_name = str(domain_info.get("name") or primary_code)
+    ref_name_map = {
+        str(d.get("domain_code") or ""): str(d.get("name") or d.get("domain_code") or "")
+        for d in ref_domains
+    }
+
+    # Strictly deduplicate materials by material_id (preferring is_primary_domain=True if duplicated).
+    dedup_by_mid: dict[str, dict] = {}
+    for m in domain_materials:
+        mid = str(m.get("material_id") or "").strip()
+        if not mid:
+            continue
+        m_code = str(m.get("domain_code") or primary_code).strip()
+        m_name = str(
+            m.get("domain_name")
+            or (primary_name if m_code == primary_code else ref_name_map.get(m_code, m_code))
+        )
+        m_codes = list(m.get("domain_codes") or [m_code])
+        m_names = list(m.get("domain_names") or [m_name])
+        is_primary = (
+            bool(m["is_primary_domain"])
+            if "is_primary_domain" in m
+            else (primary_code in m_codes or m_code == primary_code)
+        )
+        item = {
+            "material_id": mid,
             "title": m["title"],
             "material_type": m["material_type"],
+            "domain_code": m_code,
+            "domain_name": m_name,
+            "domain_codes": m_codes,
+            "domain_names": m_names,
+            "is_primary_domain": is_primary,
             "three_layer": m.get("three_layer_draft"),
         }
-        for m in domain_materials
-    ]
+        prev = dedup_by_mid.get(mid)
+        if prev is None or (item["is_primary_domain"] and not prev["is_primary_domain"]):
+            dedup_by_mid[mid] = item
+
+    knowledge_pack = list(dedup_by_mid.values())
 
     def _tsv_cell(value: object) -> str:
         return " ".join(str(value or "").replace("\t", " ").splitlines()).strip()
@@ -1533,6 +1575,11 @@ def run_rd_plan_pipeline(
             "material_id": item["material_id"],
             "title": item["title"],
             "material_type": item["material_type"],
+            "domain_code": item["domain_code"],
+            "domain_name": item["domain_name"],
+            "domain_codes": item["domain_codes"],
+            "domain_names": item["domain_names"],
+            "is_primary_domain": item["is_primary_domain"],
             "abstract_zh": tl.get("abstract_zh", ""),
             "study_units": compact_units,
             "measurements": compact_meas,
@@ -1549,23 +1596,43 @@ def run_rd_plan_pipeline(
                 if m_name:
                     metric_counts[m_name] += 1
 
+        primary_items = [it for it in knowledge_pack if it["is_primary_domain"]]
+        cross_items = [it for it in knowledge_pack if not it["is_primary_domain"]]
+
         catalog_lines = [
-            f"# 领域「{domain_info['name']}」L0 素材目录（共 {len(knowledge_pack)} 份已确认素材）",
-            "",
-            "## 高频定量指标分布",
-            ", ".join(f"{name} ({cnt})" for name, cnt in metric_counts.most_common(15)) or "暂无",
-            "",
-            "## 素材清单（用 Grep 检索 `measurements.tsv` / `findings.tsv`，按需 Read `materials/<id>.json`）",
+            f"# 主领域「{domain_info['name']}」（{primary_code}）L0 素材目录（共 {len(knowledge_pack)} 份已确认素材：主领域 {len(primary_items)} 份 / 跨领域参考 {len(cross_items)} 份）",
             "",
         ]
+        if ref_domains:
+            catalog_lines.append("## 跨领域参考知识库范围")
+            for rd in ref_domains:
+                desc = (rd.get("description") or "").strip()
+                catalog_lines.append(
+                    f"- `{rd['domain_code']}` {rd['name']}" + (f"：{desc}" if desc else "")
+                )
+            catalog_lines.append("")
+
+        catalog_lines.extend(
+            [
+                "## 高频定量指标分布",
+                ", ".join(f"{name} ({cnt})" for name, cnt in metric_counts.most_common(15))
+                or "暂无",
+                "",
+                "（请用 Grep 检索 `measurements.tsv` / `findings.tsv`（均含 `domain_code` 列；`findings.tsv` 另含 `evidence_basis` 证据性质列），按需 Read `materials/<id>.json`）",
+                "",
+            ]
+        )
         meas_rows = [
-            "material_id\tmeasurement_id\tmetric\tvalue_unit\tbaseline_delta\tsample\tprocess_route\tmaterial_family\tconditions"
+            "material_id\tdomain_code\tmeasurement_id\tmetric\tvalue_unit\tbaseline_delta\tsample\tprocess_route\tmaterial_family\tconditions"
         ]
         find_rows = [
-            "material_id\tfinding_id\trelation\tassessment\tevidence_basis\tstatement\tconditions"
+            "material_id\tdomain_code\tfinding_id\trelation\tassessment\tevidence_basis\tstatement\tconditions"
         ]
 
         extra: dict[str, object] = {}
+        primary_catalog_entries: list[str] = []
+        cross_catalog_entries: list[str] = []
+
         for item in knowledge_pack:
             mid = item["material_id"]
             card = _compact_material_card(item)
@@ -1585,9 +1652,15 @@ def run_rd_plan_pipeline(
                 dict.fromkeys(m["metric"] for m in card["measurements"] if m["metric"])
             )
             summary_one = _tsv_cell(card["abstract_zh"])[:120]
-            catalog_lines.append(
-                f"- [{mid}] 《{item['title']}》（{item['material_type']}）：{summary_one} | 指标：{', '.join(metrics_in_doc[:8]) or '无'} | {len(card['measurements'])} 条实测 / {len(card['findings'])} 条结论"
+            domains_label = "、".join(item["domain_names"])
+            line = (
+                f"- [{mid}] [{item['domain_code']}:{domains_label}] 《{item['title']}》（{item['material_type']}）：{summary_one} | "
+                f"指标：{', '.join(metrics_in_doc[:8]) or '无'} | {len(card['measurements'])} 条实测 / {len(card['findings'])} 条结论"
             )
+            if item["is_primary_domain"]:
+                primary_catalog_entries.append(line)
+            else:
+                cross_catalog_entries.append(line)
 
             for m in card["measurements"]:
                 val_unit = f"{m['value_text']} {m['unit']}".strip()
@@ -1596,6 +1669,7 @@ def run_rd_plan_pipeline(
                     "\t".join(
                         [
                             _tsv_cell(mid),
+                            _tsv_cell(item["domain_code"]),
                             _tsv_cell(m["measurement_id"]),
                             _tsv_cell(m["metric"]),
                             _tsv_cell(val_unit),
@@ -1612,6 +1686,7 @@ def run_rd_plan_pipeline(
                     "\t".join(
                         [
                             _tsv_cell(mid),
+                            _tsv_cell(item["domain_code"]),
                             _tsv_cell(f["finding_id"]),
                             _tsv_cell(f["relation_to_l1"]),
                             _tsv_cell(f["assessment"]),
@@ -1622,6 +1697,18 @@ def run_rd_plan_pipeline(
                     )
                 )
 
+        catalog_lines.append(
+            f"## 主领域素材（{domain_info['name']} [{primary_code}]，共 {len(primary_catalog_entries)} 份）"
+        )
+        catalog_lines.extend(primary_catalog_entries or ["- 暂无主领域已确认素材"])
+        catalog_lines.append("")
+        if ref_domains or cross_catalog_entries:
+            catalog_lines.append(
+                f"## 跨领域参考素材（共 {len(cross_catalog_entries)} 份，仅供配方/机理借鉴，验收标准须严格对齐主领域）"
+            )
+            catalog_lines.extend(cross_catalog_entries or ["- 所选参考领域暂无已确认素材"])
+            catalog_lines.append("")
+
         extra["00_catalog.md"] = "\n".join(catalog_lines)
         extra["measurements.tsv"] = "\n".join(meas_rows)
         extra["findings.tsv"] = "\n".join(find_rows)
@@ -1629,7 +1716,11 @@ def run_rd_plan_pipeline(
             extra["current_plan.json"] = task["plan_draft"]
         build_readonly_sandbox(
             work_dir,
-            metadata={"task_id": task["task_id"], "domain_code": task["domain_code"]},
+            metadata={
+                "task_id": task["task_id"],
+                "domain_code": task["domain_code"],
+                "reference_domains": [rd["domain_code"] for rd in ref_domains],
+            },
             fulltext=f"# 研发目标\n\n{task['goal_input']}\n",
             extra_files=extra,
         )
@@ -1661,6 +1752,23 @@ def run_rd_plan_pipeline(
             "\n\n【领域标准指标与配方要素约束】\n"
             f"- 推荐标准指标与单位：{std_metrics}\n"
             f"- 样品配方必填要素：{form_slots}"
+        )
+    if "evidence_basis" not in plan_tpl:
+        prompt += (
+            "\n\n【证据性质区分约束（evidence_basis）】\n"
+            "- `source/findings.tsv` 含 `evidence_basis` 证据性质列（`experimental` 实测支撑 / `mechanistic_prior` 机理经验先验 / `literature_review` 文献综述归纳）。\n"
+            "- 引用 `mechanistic_prior` 机理先验作为方案假设依据时，须注明待本轮实验验证，严禁与实测基线数据混淆。"
+        )
+    if ref_domains or any(not it["is_primary_domain"] for it in knowledge_pack):
+        ref_summary = "、".join(f"{rd['name']}（{rd['domain_code']}）" for rd in ref_domains)
+        prompt += (
+            "\n\n【跨领域参考知识库与迁移边界约束】\n"
+            f"- 本次任务除主领域「{domain_info['name']}（{primary_code}）」外，额外开放了跨领域参考知识库"
+            + (f"：{ref_summary}" if ref_summary else "")
+            + "（见 `source/00_catalog.md` 的「跨领域参考素材」分区及 TSV 中的 `domain_code` 列；`findings.tsv` 另含 `evidence_basis` 证据性质列，引用 `mechanistic_prior` 机理先验须注明待实验验证）。\n"
+            f"- 验收标准（`success_criteria`）与测试规程（`test_protocol`）必须严格对齐主领域「{domain_info['name']}」的标准指标与服役工况，严禁将参考领域指标或工况照搬为主领域验收门槛。\n"
+            "- 允许在假设（`hypothesis`）与实验矩阵（`experimental_matrix`）中跨领域发散借鉴配方助剂、工艺路线或界面改性机理，并在 `evidence_citations` 中注明引用来源。\n"
+            "- 凡引入跨领域配方/工艺思路，必须在 `risk_boundaries` 中显式写出跨材料体系迁移风险（如相容性、热/化学窗口、工艺适配性及需本轮实验验证的假设边界）。"
         )
     if instruction:
         prompt += (

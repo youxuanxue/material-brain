@@ -3211,3 +3211,236 @@ def test_global_sha_dedup_multidomain_cache_watermark_and_restore_guard(temp_pg,
         restored = db.restore_material(conn, mid, actor="researcher")
         conn.commit()
         assert restored["status"] == "confirmed"
+
+
+def test_rd_task_cross_domain_reference_retrieval_and_ui_passthrough(temp_pg):
+    with db.connect() as conn:
+        db.create_domain(
+            conn,
+            domain_code="solid-electrolyte",
+            name="固态电解质",
+            domain_group="电化学储能",
+            authority_ref="CPC H01M 10/0562",
+            description="无机氧化物与硫化物固态电解质",
+            focus_hints="关注室温离子电导率、界面阻抗、临界电流密度",
+            standard_metrics="室温离子电导率 (mS/cm)、界面阻抗 (Ω·cm²)、临界电流密度 (mA/cm²)",
+            formulation_slots="固态电解质化学式、掺杂元素、烧结工艺",
+        )
+        # P1: confirmed in primary domain only
+        p1 = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="主域陶瓷涂覆隔膜文献",
+            source_uri="",
+            file_name="p1.md",
+            file_sha256="cross-p1-sha",
+            file_bytes=b"p1",
+            parsed_markdown="## Page 1\n\np1",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("主域陶瓷涂覆隔膜文献"),
+            confirmed_by="researcher",
+        )
+        # S1: confirmed in primary domain AND linked to reference domain (must deduplicate!)
+        s1 = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="跨双域共挂界面文献",
+            source_uri="",
+            file_name="s1.md",
+            file_sha256="cross-s1-sha",
+            file_bytes=b"s1",
+            parsed_markdown="## Page 1\n\ns1",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("跨双域共挂界面文献"),
+            confirmed_by="researcher",
+        )
+        db.attach_material_domain(conn, s1["material_id"], "solid-electrolyte", "researcher")
+        # R1: confirmed in reference domain only
+        r1 = db.create_material(
+            conn,
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            origin_kind="upload",
+            title="参考域LLZO固态电解质界面文献",
+            source_uri="",
+            file_name="r1.md",
+            file_sha256="cross-r1-sha",
+            file_bytes=b"r1",
+            parsed_markdown="## Page 1\n\nr1",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("参考域LLZO固态电解质界面文献"),
+            confirmed_by="researcher",
+        )
+        # R2: unconfirmed in reference domain (must NOT be included)
+        r2 = db.create_material(
+            conn,
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            origin_kind="upload",
+            title="未确认固态电解质草稿",
+            source_uri="",
+            file_name="r2.md",
+            file_sha256="cross-r2-sha",
+            file_bytes=b"r2",
+            parsed_markdown="## Page 1\n\nr2",
+            created_by="researcher",
+            status="waiting_human",
+            three_layer_draft=sample_three_layer("未确认固态电解质草稿"),
+        )
+        conn.commit()
+
+        # Negative: unknown reference domain rejected
+        with pytest.raises(LookupError):
+            db.create_rd_task(
+                conn,
+                domain_code="separator-coating",
+                goal_input="测试非法参考域",
+                created_by="researcher",
+                reference_domains=["non-existent-domain"],
+            )
+
+        # DB-level strict dedup & is_primary_domain annotation
+        combined = db.list_confirmed_materials_for_domains(
+            conn, "separator-coating", ["solid-electrolyte"]
+        )
+        combined_ids = [m["material_id"] for m in combined]
+        assert len(combined_ids) == len(set(combined_ids)), "material_id must be strictly unique"
+        assert p1["material_id"] in combined_ids
+        assert s1["material_id"] in combined_ids
+        assert r1["material_id"] in combined_ids
+        assert r2["material_id"] not in combined_ids
+
+        by_id = {m["material_id"]: m for m in combined}
+        assert by_id[p1["material_id"]]["is_primary_domain"] is True
+        assert by_id[s1["material_id"]]["is_primary_domain"] is True
+        assert by_id[s1["material_id"]]["domain_codes"] == [
+            "separator-coating",
+            "solid-electrolyte",
+        ]
+        assert by_id[r1["material_id"]]["is_primary_domain"] is False
+        assert by_id[r1["material_id"]]["domain_code"] == "solid-electrolyte"
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+    tasks_html = client.get("/tasks").get_data(as_text=True)
+    assert "跨领域参考知识库" in tasks_html
+    csrf_tok = _csrf(tasks_html)
+
+    # POST /tasks with duplicated & primary-included reference_domains
+    res_new = client.post(
+        "/tasks",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "separator-coating",
+            "reference_domains": ["solid-electrolyte", "separator-coating", "solid-electrolyte"],
+            "goal_input": "借鉴 LLZO 界面修饰思路降低 PE 隔膜 150°C 热收缩率至 <= 3%",
+        },
+        follow_redirects=False,
+    )
+    assert res_new.status_code == 303
+    tid = res_new.headers["Location"].rstrip("/").split("/")[-1]
+
+    with db.connect() as conn:
+        t_row = db.get_rd_task(conn, tid)
+        assert t_row["reference_domains"] == ["solid-electrolyte"]
+        assert t_row["reference_domain_names"] == ["固态电解质"]
+        listed = [x for x in db.list_rd_tasks(conn) if x["task_id"] == tid]
+        assert len(listed) == 1
+        assert listed[0]["reference_domain_names"] == ["固态电解质"]
+
+    # Execute worker rd_plan and inspect sandbox & prompt
+    observed_files: dict[str, str] = {}
+    observed_prompt: list[str] = []
+
+    def _inspect_cross_runner(prompt, schema, sandbox_setup, settings, *, stage="agent"):
+        observed_prompt.append(prompt)
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            sandbox_setup(work_dir)
+            src_dir = work_dir / "source"
+            for p in src_dir.rglob("*"):
+                if p.is_file():
+                    observed_files[p.relative_to(src_dir).as_posix()] = p.read_text(
+                        encoding="utf-8"
+                    )
+        return _fake_runner(prompt, schema, sandbox_setup, settings, stage=stage)
+
+    assert worker.process_next_run(db.connect, runner=_inspect_cross_runner) is True
+
+    catalog_md = observed_files["00_catalog.md"]
+    assert "## 主领域素材" in catalog_md
+    assert "## 跨领域参考素材" in catalog_md
+    primary_sec, cross_sec = catalog_md.split("## 跨领域参考素材", 1)
+    assert p1["material_id"] in primary_sec
+    assert s1["material_id"] in primary_sec
+    assert s1["material_id"] not in cross_sec
+    assert r1["material_id"] in cross_sec
+    assert "solid-electrolyte" in cross_sec
+
+    meas_lines = observed_files["measurements.tsv"].splitlines()
+    assert meas_lines[0].startswith("material_id\tdomain_code\tmeasurement_id\t")
+    meas_s1_lines = [ln for ln in meas_lines[1:] if ln.startswith(f"{s1['material_id']}\t")]
+    meas_r1_lines = [ln for ln in meas_lines[1:] if ln.startswith(f"{r1['material_id']}\t")]
+    assert len(meas_s1_lines) == 1
+    assert meas_s1_lines[0].split("\t")[1] == "separator-coating"
+    assert len(meas_r1_lines) == 1
+    assert meas_r1_lines[0].split("\t")[1] == "solid-electrolyte"
+
+    find_lines = observed_files["findings.tsv"].splitlines()
+    assert find_lines[0].startswith("material_id\tdomain_code\tfinding_id\t")
+    find_r1_lines = [ln for ln in find_lines[1:] if ln.startswith(f"{r1['material_id']}\t")]
+    assert len(find_r1_lines) == 1
+    assert find_r1_lines[0].split("\t")[1] == "solid-electrolyte"
+
+    r1_card = json.loads(observed_files[f"materials/{r1['material_id']}.json"])
+    assert r1_card["domain_code"] == "solid-electrolyte"
+    assert r1_card["domain_name"] == "固态电解质"
+    assert r1_card["is_primary_domain"] is False
+
+    s1_card = json.loads(observed_files[f"materials/{s1['material_id']}.json"])
+    assert s1_card["domain_code"] == "separator-coating"
+    assert s1_card["domain_codes"] == ["separator-coating", "solid-electrolyte"]
+    assert s1_card["is_primary_domain"] is True
+
+    meta_json = json.loads(observed_files["metadata.json"])
+    assert meta_json["reference_domains"] == ["solid-electrolyte"]
+
+    assert "success_criteria" in observed_prompt[0]
+    assert "risk_boundaries" in observed_prompt[0]
+    assert "固态电解质" in observed_prompt[0]
+
+    # Detail page renders reference domain badge; lock -> feedback -> next-round link preserves reference_domains
+    detail_html = client.get(f"/tasks/{tid}").get_data(as_text=True)
+    assert "参考：固态电解质" in detail_html
+
+    res_lock = client.post(f"/tasks/{tid}/lock", data={"_csrf": csrf_tok}, follow_redirects=False)
+    assert res_lock.status_code == 303
+
+    res_fb = client.post(
+        f"/tasks/{tid}/feedback",
+        data={"_csrf": csrf_tok, "notes": "150°C 实测热收缩率 2.8%，电导率 0.91 mS/cm。"},
+        follow_redirects=False,
+    )
+    assert res_fb.status_code == 303
+    assert worker.process_next_run(db.connect, runner=_fake_runner) is True
+
+    detail_after_fb = client.get(f"/tasks/{tid}").get_data(as_text=True)
+    assert "preset_domain=separator-coating&preset_ref_domains=solid-electrolyte" in detail_after_fb
+
+    # Opening next-round URL pre-checks solid-electrolyte checkbox
+    preset_html = client.get(
+        "/tasks?preset_domain=separator-coating&preset_ref_domains=solid-electrolyte&preset_goal=下一轮验证"
+    ).get_data(as_text=True)
+    assert re.search(r'name="reference_domains"\s+value="solid-electrolyte"\s+checked', preset_html)
