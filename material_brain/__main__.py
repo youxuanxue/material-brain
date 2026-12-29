@@ -51,8 +51,8 @@ def main() -> None:
     elif args.command == "batch-import":
         stats = _run_batch_import(args)
         print(
-            f"batch-import: queued={stats['queued']}, skipped_dup={stats['skipped_dup']}, "
-            f"failed={stats['failed']}"
+            f"batch-import: queued={stats['queued']}, linked_existing={stats['linked_existing']}, "
+            f"skipped_dup={stats['skipped_dup']}, failed={stats['failed']}"
         )
     elif args.command == "serve":
         from waitress import serve as run_waitress
@@ -75,18 +75,10 @@ def _run_batch_import(args) -> dict[str, int]:
     pairs = list(corpus.values())
     if args.limit and args.limit > 0:
         pairs = pairs[: args.limit]
-    stats = {"queued": 0, "skipped_dup": 0, "failed": 0}
+    stats = {"queued": 0, "linked_existing": 0, "skipped_dup": 0, "failed": 0}
     with db.connect() as conn:
         db.init_schema(conn)
         db.get_domain(conn, args.domain_code)
-        existing_shas = {
-            r["file_sha256"]
-            for r in conn.execute(
-                "SELECT file_sha256 FROM materials "
-                "WHERE domain_code = %s AND status != 'deleted' AND file_sha256 != ''",
-                (args.domain_code,),
-            ).fetchall()
-        }
         for pair in pairs:
             pdf_path = pair["main"]
             si_path = pair.get("si")
@@ -95,8 +87,17 @@ def _run_batch_import(args) -> dict[str, int]:
             try:
                 raw = pdf_path.read_bytes()
                 sha = parser.sha256_bytes(raw)
-                if sha in existing_shas:
-                    stats["skipped_dup"] += 1
+                existing = db.find_active_material_by_sha(conn, sha)
+                if existing is not None:
+                    existing_domains = existing.get("domain_codes") or [existing["domain_code"]]
+                    if args.domain_code in existing_domains:
+                        stats["skipped_dup"] += 1
+                    else:
+                        db.attach_material_domain(
+                            conn, existing["material_id"], args.domain_code, args.actor
+                        )
+                        conn.commit()
+                        stats["linked_existing"] += 1
                     continue
                 main_pages, parsed_md = parser.parse_source_bytes(pdf_path.name, raw)
                 ref_payload: dict | None = None
@@ -133,7 +134,6 @@ def _run_batch_import(args) -> dict[str, int]:
                     args.actor,
                     run_options={"refine_mode": args.mode},
                 )
-                existing_shas.add(sha)
                 conn.commit()
                 stats["queued"] += 1
             except Exception as exc:

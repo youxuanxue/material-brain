@@ -146,6 +146,22 @@ h3 { font-size: 15px; }
 .badge-waiting_human { background: var(--warn-soft); color: var(--warn); }
 .badge-running { background: var(--accent-soft); color: var(--accent); }
 .badge-failed { background: var(--err-soft); color: var(--err); }
+.badge-linked-domain {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid #bfdbfe;
+}
+.domain-chip-remove {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font: inherit;
+  font-weight: 700;
+  line-height: 1;
+}
+.domain-chip-remove:hover { color: var(--err); }
 
 .seg-tabs {
   display: inline-flex;

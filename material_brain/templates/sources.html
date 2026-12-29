@@ -12,11 +12,15 @@
 </div>
 {% elif msg == 'dup' %}
 <div class="alert alert-err">
-  <span>该文件已存在于当前领域中，已自动跳过重复导入以避免重复消耗模型费用。{% if dup_id %}<a href="/sources/{{ dup_id }}">查看已有素材 →</a>{% endif %}</span>
+  <span>该文件已存在于目标领域中，已自动跳过重复导入以避免重复消耗模型费用。{% if dup_id %}<a href="/sources/{{ dup_id }}">查看已有素材 →</a>{% endif %}</span>
+</div>
+{% elif msg == 'linked_existing' %}
+<div class="alert alert-ok">
+  <span>该文件已存在于其他领域，已零模型费用自动关联至{% if target_domain_name %}「{{ target_domain_name }}」{% else %}目标领域{% endif %}。{% if linked_id %}<a href="/sources/{{ linked_id }}">查看已有素材 →</a>{% endif %}</span>
 </div>
 {% elif msg == 'batch_uploaded' %}
 <div class="alert alert-ok">
-  <span>批量上传完成：已入队解析 <strong class="mono">{{ queued_count }}</strong> 份{% if skipped_count %}，自动跳过重复 <strong class="mono">{{ skipped_count }}</strong> 份{% endif %}。</span>
+  <span>批量上传完成：已入队解析 <strong class="mono">{{ queued_count }}</strong> 份{% if linked_count %}，零费用跨领域关联 <strong class="mono">{{ linked_count }}</strong> 份{% endif %}{% if skipped_count %}，自动跳过重复 <strong class="mono">{{ skipped_count }}</strong> 份{% endif %}。</span>
 </div>
 {% endif %}
 
@@ -126,7 +130,14 @@
   {% for m in materials %}
   <article class="card {% if m.status == 'deleted' %}card-deleted{% endif %}">
     <div class="row-actions" style="justify-content:space-between;">
-      <span class="badge">{{ m.domain_name }} · {{ material_types.get(m.material_type, m.material_type) }}</span>
+      <div class="row-actions" style="gap:4px;">
+        <span class="badge">{{ m.domain_name }} · {{ material_types.get(m.material_type, m.material_type) }}</span>
+        {% for dn in m.domain_names or [] %}
+          {% if dn != m.domain_name %}
+          <span class="badge badge-linked-domain">+ {{ dn }}</span>
+          {% endif %}
+        {% endfor %}
+      </div>
       <span class="badge badge-{{ m.status }}">{{ status_labels.get(m.status, m.status) }}</span>
     </div>
     <h3><a href="/sources/{{ m.material_id }}">{{ m.title }}</a></h3>

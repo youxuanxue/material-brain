@@ -314,15 +314,6 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             )
             uploads = [f for f in request.files.getlist("file") if f and f.filename]
 
-            existing_shas = {
-                r["file_sha256"]: r["material_id"]
-                for r in c.execute(
-                    "SELECT file_sha256, material_id FROM materials "
-                    "WHERE domain_code = %s AND status != 'deleted' AND file_sha256 != ''",
-                    (domain_code,),
-                ).fetchall()
-            }
-
             if uploads:
                 raw_items: list[tuple[str, bytes]] = []
                 for up in uploads:
@@ -333,16 +324,28 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                     raw_items.append((fname, fbytes))
                 paired_items = parser.pair_uploaded_files(raw_items)
                 created_ids: list[str] = []
+                linked_ids: list[str] = []
                 skipped = 0
                 first_dup_id = ""
+                first_linked_id = ""
                 for item in paired_items:
                     main_name = item["file_name"]
                     main_bytes = item["file_bytes"]
                     sha = parser.sha256_bytes(main_bytes)
-                    if sha in existing_shas:
-                        skipped += 1
-                        if not first_dup_id:
-                            first_dup_id = existing_shas[sha]
+                    existing = db.find_active_material_by_sha(c, sha)
+                    if existing is not None:
+                        existing_domains = existing.get("domain_codes") or [existing["domain_code"]]
+                        if domain_code in existing_domains:
+                            skipped += 1
+                            if not first_dup_id:
+                                first_dup_id = existing["material_id"]
+                        else:
+                            db.attach_material_domain(
+                                c, existing["material_id"], domain_code, current_actor()
+                            )
+                            linked_ids.append(existing["material_id"])
+                            if not first_linked_id:
+                                first_linked_id = existing["material_id"]
                         continue
                     main_pages, parsed_md = parser.parse_source_bytes(main_name, main_bytes)
                     ref_payload: dict | None = None
@@ -386,15 +389,19 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                         current_actor(),
                         run_options={"refine_mode": refine_mode},
                     )
-                    existing_shas[sha] = mat["material_id"]
                     created_ids.append(mat["material_id"])
 
                 if len(paired_items) == 1 and len(created_ids) == 1:
                     return redirect(f"/sources/{created_ids[0]}", code=303)
+                if len(paired_items) == 1 and len(linked_ids) == 1:
+                    return redirect(
+                        f"/sources?msg=linked_existing&linked_id={first_linked_id}&target_domain={domain_code}",
+                        code=303,
+                    )
                 if len(paired_items) == 1 and skipped == 1:
                     return redirect(f"/sources?msg=dup&dup_id={first_dup_id}", code=303)
                 return redirect(
-                    f"/sources?msg=batch_uploaded&queued={len(created_ids)}&skipped={skipped}",
+                    f"/sources?msg=batch_uploaded&queued={len(created_ids)}&linked={len(linked_ids)}&skipped={skipped}",
                     code=303,
                 )
 
@@ -415,8 +422,16 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             else:
                 raise ValueError("请上传文件、填写公开链接，或粘贴素材正文")
 
-            if file_sha in existing_shas:
-                return redirect(f"/sources?msg=dup&dup_id={existing_shas[file_sha]}", code=303)
+            existing = db.find_active_material_by_sha(c, file_sha)
+            if existing is not None:
+                existing_domains = existing.get("domain_codes") or [existing["domain_code"]]
+                if domain_code in existing_domains:
+                    return redirect(f"/sources?msg=dup&dup_id={existing['material_id']}", code=303)
+                db.attach_material_domain(c, existing["material_id"], domain_code, current_actor())
+                return redirect(
+                    f"/sources?msg=linked_existing&linked_id={existing['material_id']}&target_domain={domain_code}",
+                    code=303,
+                )
 
             mat = db.create_material(
                 c,
@@ -478,11 +493,18 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             per_page_choices=(24, 50, 100),
         )
 
+        all_domains = db.list_domains(c)
+        target_domain_code = request.args.get("target_domain", "").strip()
+        target_domain_name = next(
+            (d["name"] for d in all_domains if d["domain_code"] == target_domain_code),
+            target_domain_code,
+        )
+
         return render_page(
             "sources.html",
             area="sources",
             title="素材库",
-            domains=db.list_domains(c),
+            domains=all_domains,
             materials=page_data["items"],
             pagination=pagination,
             domain_filter=domain_filter,
@@ -493,7 +515,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             msg=request.args.get("msg", "").strip(),
             deleted_id=request.args.get("deleted_id", "").strip(),
             dup_id=request.args.get("dup_id", "").strip(),
+            linked_id=request.args.get("linked_id", "").strip(),
+            target_domain_name=target_domain_name,
             queued_count=_nonneg_int(request.args.get("queued", "0").strip()),
+            linked_count=_nonneg_int(request.args.get("linked", "0").strip()),
             skipped_count=_nonneg_int(request.args.get("skipped", "0").strip()),
         )
 
@@ -545,6 +570,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             and bool(draft)
             and request.args.get("mode", "").strip() == "edit"
         )
+        all_domains = db.list_domains(c)
+        attached_codes = set(mat.get("domain_codes") or [mat["domain_code"]])
+        available_domains = [d for d in all_domains if d["domain_code"] not in attached_codes]
         return render_page(
             "source_detail.html",
             area="sources",
@@ -558,8 +586,25 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             measurement_samples=measurement_samples,
             audit_has_issues=audit_has_issues,
             edit_mode_page=edit_mode_page,
+            available_domains=available_domains,
             msg=request.args.get("msg", "").strip(),
         )
+
+    @app.post("/sources/<material_id>/domains")
+    def source_domains(material_id: str):
+        c = conn()
+        action = request.form.get("action", "attach").strip().lower()
+        domain_code = request.form.get("domain_code", "").strip()
+        if not domain_code:
+            raise ValueError("请选择材料领域")
+        if action == "detach":
+            db.detach_material_domain(c, material_id, domain_code)
+            return redirect(f"/sources/{material_id}?msg=domain_detached", code=303)
+        if action == "attach":
+            added = db.attach_material_domain(c, material_id, domain_code, current_actor())
+            msg = "domain_attached" if added else "domain_already_attached"
+            return redirect(f"/sources/{material_id}?msg={msg}", code=303)
+        raise ValueError(f"不支持的领域关联操作: {action}")
 
     @app.get("/sources/<material_id>/file")
     def source_file(material_id: str):

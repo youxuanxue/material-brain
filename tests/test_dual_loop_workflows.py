@@ -1743,7 +1743,7 @@ def test_library_wide_table_export_and_fast_mode(temp_pg, monkeypatch, tmp_path)
             actor="researcher",
         )
     )
-    assert batch_stats == {"queued": 1, "skipped_dup": 1, "failed": 1}
+    assert batch_stats == {"queued": 1, "linked_existing": 0, "skipped_dup": 1, "failed": 1}
     with db.connect() as conn:
         run_row = conn.execute(
             "SELECT r.run_options FROM agent_runs r JOIN materials m ON m.material_id = r.target_id WHERE m.file_name = 'a_good.pdf'"
@@ -2887,3 +2887,327 @@ def test_expert_note_and_evidence_basis_library_filter_and_inline_edit(temp_pg):
         },
     )
     assert res_bad.status_code == 400
+
+
+def test_global_sha_dedup_multidomain_cache_watermark_and_restore_guard(temp_pg, tmp_path):
+    import argparse
+    import io as _io
+
+    import pypdfium2 as pdfium
+
+    from material_brain import __main__ as cli_main
+    from material_brain import export as mb_export
+
+    with db.connect() as conn:
+        db.create_domain(
+            conn,
+            domain_code="solid-electrolyte",
+            name="固态电解质",
+            domain_group="电化学储能",
+            authority_ref="CPC H01M 10/0562",
+            description="无机氧化物/硫化物/聚合物固态电解质体系",
+            focus_hints="关注室温离子电导率、电化学窗口、临界电流密度",
+            standard_metrics="室温离子电导率 (mS/cm)、活化能 (eV)、临界电流密度 (mA/cm²)、电化学窗口 (V)",
+            formulation_slots="电解质化学式、掺杂元素、烧结温度与时间",
+        )
+        conn.commit()
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+    sources_html = client.get("/sources").get_data(as_text=True)
+    csrf_tok = _csrf(sources_html)
+
+    # 1. Upload a text material in separator-coating
+    raw_content = "跨领域共享素材正文：陶瓷纳米颗粒修饰聚烯烃与固态电解质界面稳定性研究。"
+    res_create = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "separator-coating",
+            "material_type": "paper",
+            "title": "界面改性共享论文",
+            "raw_text": raw_content,
+        },
+        follow_redirects=False,
+    )
+    assert res_create.status_code == 303
+    mid = res_create.headers["Location"].rstrip("/").split("/")[-1]
+
+    with db.connect() as conn:
+        mat = db.get_material(conn, mid)
+        assert mat["domain_code"] == "separator-coating"
+        assert mat["domain_codes"] == ["separator-coating"]
+        assert mat["domain_names"] == ["电池隔膜"]
+        runs_before = conn.execute(
+            "SELECT COUNT(*) AS n FROM agent_runs WHERE target_id = %s", (mid,)
+        ).fetchone()["n"]
+        assert runs_before == 1
+
+    # 2. Re-uploading same SHA into SAME domain skips as dup (no new material, no new run)
+    res_same_dup = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "separator-coating",
+            "material_type": "paper",
+            "raw_text": raw_content,
+        },
+        follow_redirects=False,
+    )
+    assert res_same_dup.status_code == 303
+    assert f"msg=dup&dup_id={mid}" in res_same_dup.headers["Location"]
+
+    # 3. Re-uploading same SHA into DIFFERENT domain links zero-cost without creating new run
+    res_cross_link = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "solid-electrolyte",
+            "material_type": "paper",
+            "raw_text": raw_content,
+        },
+        follow_redirects=False,
+    )
+    assert res_cross_link.status_code == 303
+    assert f"msg=linked_existing&linked_id={mid}" in res_cross_link.headers["Location"]
+    linked_page = client.get(res_cross_link.headers["Location"]).get_data(as_text=True)
+    assert "已零模型费用自动关联至" in linked_page
+
+    with db.connect() as conn:
+        mat2 = db.get_material(conn, mid)
+        assert mat2["domain_code"] == "separator-coating"
+        assert mat2["domain_codes"] == ["separator-coating", "solid-electrolyte"]
+        assert mat2["domain_names"] == ["电池隔膜", "固态电解质"]
+        runs_after = conn.execute(
+            "SELECT COUNT(*) AS n FROM agent_runs WHERE target_id = %s", (mid,)
+        ).fetchone()["n"]
+        assert runs_after == 1
+
+        # list_materials_page must not duplicate rows when no domain filter is active
+        all_page = db.list_materials_page(conn, query="界面改性共享论文")
+        assert all_page["total"] == 1
+        assert len(all_page["items"]) == 1
+        assert all_page["items"][0]["domain_codes"] == ["separator-coating", "solid-electrolyte"]
+
+        # Filtering by EITHER domain returns the material
+        se_page = db.list_materials_page(
+            conn, domain_code="solid-electrolyte", query="界面改性共享论文"
+        )
+        assert se_page["total"] == 1
+        assert se_page["items"][0]["material_id"] == mid
+
+    # 4. Detail page domain management: detach non-primary allowed, detach primary rejected (400)
+    res_detach_primary = client.post(
+        f"/sources/{mid}/domains",
+        data={
+            "_csrf": csrf_tok,
+            "action": "detach",
+            "domain_code": "separator-coating",
+        },
+    )
+    assert res_detach_primary.status_code == 400
+    assert "不能移除素材的主领域" in res_detach_primary.get_data(as_text=True)
+
+    res_detach_sec = client.post(
+        f"/sources/{mid}/domains",
+        data={
+            "_csrf": csrf_tok,
+            "action": "detach",
+            "domain_code": "solid-electrolyte",
+        },
+        follow_redirects=False,
+    )
+    assert res_detach_sec.status_code == 303
+    assert "msg=domain_detached" in res_detach_sec.headers["Location"]
+
+    # 5. Library cache watermark invalidation on attach/detach + export full domain names
+    draft = sample_three_layer("界面改性共享论文")
+    with db.connect() as conn:
+        conn.execute(
+            """
+            UPDATE materials
+               SET three_layer_draft = %s, status = 'confirmed',
+                   confirmed_by = 'researcher', confirmed_at = clock_timestamp(),
+                   revision = revision + 1, updated_at = clock_timestamp()
+             WHERE material_id = %s
+            """,
+            (json.dumps(draft), mid),
+        )
+        conn.commit()
+
+        # Populate library cache for solid-electrolyte (currently 0 measurements)
+        proj_before = db.project_library_views(conn, domain_code="solid-electrolyte")
+        assert proj_before["total_measurements"] == 0
+        wm_before = db._library_cache_watermark(conn)
+
+        # Attach solid-electrolyte via Web POST /sources/<id>/domains
+    res_attach_web = client.post(
+        f"/sources/{mid}/domains",
+        data={
+            "_csrf": csrf_tok,
+            "action": "attach",
+            "domain_code": "solid-electrolyte",
+        },
+        follow_redirects=False,
+    )
+    assert res_attach_web.status_code == 303
+    assert "msg=domain_attached" in res_attach_web.headers["Location"]
+
+    with db.connect() as conn:
+        wm_after = db._library_cache_watermark(conn)
+        assert wm_after != wm_before
+        proj_after = db.project_library_views(conn, domain_code="solid-electrolyte")
+        assert proj_after["total_measurements"] >= 1
+        assert proj_after["measurements"][0]["domain_names"] == ["电池隔膜", "固态电解质"]
+
+        # Export wide table shows all linked domain names
+        headers, rows = mb_export.build_library_wide_table(conn, domain_code="solid-electrolyte")
+        domain_col_idx = headers.index("领域")
+        assert any(r[domain_col_idx] == "电池隔膜、固态电解质" for r in rows)
+
+    # Library HTML renders multi-domain badges on both views
+    lib_meas_html = client.get("/library?view=measurements&domain=solid-electrolyte").get_data(
+        as_text=True
+    )
+    assert "+ 固态电解质" in lib_meas_html
+    lib_find_html = client.get("/library?view=findings&domain=solid-electrolyte").get_data(
+        as_text=True
+    )
+    assert "+ 固态电解质" in lib_find_html
+
+    # Multi-file Web batch upload mixing new + cross-domain linked + same-domain dup
+    res_batch = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "solid-electrolyte",
+            "material_type": "paper",
+            "file": [
+                (_io.BytesIO(raw_content.encode("utf-8")), "already_in_se.md"),
+                (_io.BytesIO(b"brand-new-se-only-content"), "new_se.md"),
+            ],
+        },
+        content_type="multipart/form-data",
+        follow_redirects=False,
+    )
+    assert res_batch.status_code == 303
+    assert "msg=batch_uploaded&queued=1&linked=0&skipped=1" in res_batch.headers["Location"]
+
+    with db.connect() as conn:
+        # Detach immediately invalidates cache again
+        db.detach_material_domain(conn, mid, "solid-electrolyte")
+        conn.commit()
+        proj_detached = db.project_library_views(conn, domain_code="solid-electrolyte")
+        assert proj_detached["total_measurements"] == 0
+
+    # Batch upload with cross-domain link (after detaching solid-electrolyte from mid)
+    res_batch2 = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "solid-electrolyte",
+            "material_type": "paper",
+            "file": [
+                (_io.BytesIO(raw_content.encode("utf-8")), "cross_link_me.md"),
+                (_io.BytesIO(b"brand-new-se-only-content"), "dup_in_se.md"),
+                (_io.BytesIO(b"another-brand-new-doc"), "new_se_2.md"),
+            ],
+        },
+        content_type="multipart/form-data",
+        follow_redirects=False,
+    )
+    assert res_batch2.status_code == 303
+    assert "msg=batch_uploaded&queued=1&linked=1&skipped=1" in res_batch2.headers["Location"]
+    batch2_html = client.get(res_batch2.headers["Location"]).get_data(as_text=True)
+    assert "零费用跨领域关联" in batch2_html
+
+    # 6. CLI batch-import cross-domain zero-cost link + same-domain dup
+    pdf_doc = pdfium.PdfDocument.new()
+    pdf_doc.new_page(200, 200)
+    pdf_buf = _io.BytesIO()
+    pdf_doc.save(pdf_buf)
+    pdf_bytes = pdf_buf.getvalue()
+
+    cli_dir = tmp_path / "cli_cross_domain"
+    cli_dir.mkdir()
+    (cli_dir / "shared.pdf").write_bytes(pdf_bytes)
+
+    stats1 = cli_main._run_batch_import(
+        argparse.Namespace(
+            source_dir=str(cli_dir),
+            domain_code="separator-coating",
+            material_type="paper",
+            mode="fast",
+            limit=0,
+            actor="researcher",
+        )
+    )
+    assert stats1 == {"queued": 1, "linked_existing": 0, "skipped_dup": 0, "failed": 0}
+
+    stats2 = cli_main._run_batch_import(
+        argparse.Namespace(
+            source_dir=str(cli_dir),
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            mode="fast",
+            limit=0,
+            actor="researcher",
+        )
+    )
+    assert stats2 == {"queued": 0, "linked_existing": 1, "skipped_dup": 0, "failed": 0}
+
+    stats3 = cli_main._run_batch_import(
+        argparse.Namespace(
+            source_dir=str(cli_dir),
+            domain_code="solid-electrolyte",
+            material_type="paper",
+            mode="fast",
+            limit=0,
+            actor="researcher",
+        )
+    )
+    assert stats3 == {"queued": 0, "linked_existing": 0, "skipped_dup": 1, "failed": 0}
+
+    # 7. Soft-delete & restore SHA conflict guard (returns 400 ValueError instead of 500 UniqueViolation)
+    with db.connect() as conn:
+        db.soft_delete_material(conn, mid, actor="researcher")
+        conn.commit()
+
+    # Upload identical content again after soft-delete -> succeeds as new active material
+    res_reupload = client.post(
+        "/sources",
+        data={
+            "_csrf": csrf_tok,
+            "domain_code": "separator-coating",
+            "material_type": "paper",
+            "title": "重新上传的同内容素材",
+            "raw_text": raw_content,
+        },
+        follow_redirects=False,
+    )
+    assert res_reupload.status_code == 303
+    new_mid = res_reupload.headers["Location"].rstrip("/").split("/")[-1]
+    assert new_mid != mid
+
+    # Restoring old soft-deleted material now conflicts -> friendly HTTP 400
+    res_restore_conflict = client.post(
+        f"/sources/{mid}/restore",
+        data={"_csrf": csrf_tok},
+    )
+    assert res_restore_conflict.status_code == 400
+    assert "无法恢复" in res_restore_conflict.get_data(as_text=True)
+
+    # Soft-deleting conflicting material lets old material restore cleanly
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE materials SET status = 'waiting_human' WHERE material_id = %s", (new_mid,)
+        )
+        db.soft_delete_material(conn, new_mid, actor="researcher")
+        restored = db.restore_material(conn, mid, actor="researcher")
+        conn.commit()
+        assert restored["status"] == "confirmed"

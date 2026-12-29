@@ -108,6 +108,11 @@
         <td>{{ row.conditions or '-' }}</td>
         <td>
           <span class="badge">{{ row.domain_name }} · {{ material_types.get(row.material_type, row.material_type) }}</span>
+          {% for dn in row.domain_names or [] %}
+            {% if dn != row.domain_name %}
+            <span class="badge badge-linked-domain">+ {{ dn }}</span>
+            {% endif %}
+          {% endfor %}
           {% if row.pages %}<span class="badge mono">第 {{ row.pages|join('、') }} 页</span>{% endif %}<br>
           <a href="/sources/{{ row.material_id }}">{{ row.material_title }}</a>
           {% if row.unit_question %}<br><span class="meta">{{ row.unit_question }}</span>{% endif %}
@@ -143,6 +148,11 @@
         </td>
         <td>
           <span class="badge">{{ row.domain_name }} · 关联 {{ row.measurement_count }} 条实测</span>
+          {% for dn in row.domain_names or [] %}
+            {% if dn != row.domain_name %}
+            <span class="badge badge-linked-domain">+ {{ dn }}</span>
+            {% endif %}
+          {% endfor %}
           {% if row.pages %}<span class="badge mono">第 {{ row.pages|join('、') }} 页</span>{% endif %}<br>
           <a href="/sources/{{ row.material_id }}">{{ row.material_title }}</a>
           {% if row.unit_question %}<br><span class="meta">{{ row.unit_question }}</span>{% endif %}

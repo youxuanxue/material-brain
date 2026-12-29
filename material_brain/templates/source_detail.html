@@ -207,7 +207,22 @@
 <div class="panel">
   <div class="row-actions" style="justify-content:space-between;">
     <div class="row-actions">
-      <span class="badge">{{ mat.domain_name }} · {{ material_types.get(mat.material_type, mat.material_type) }}</span>
+      <span class="badge">主域：{{ mat.domain_name }} · {{ material_types.get(mat.material_type, mat.material_type) }}</span>
+      {% for md in mat.material_domains or [] %}
+        {% if not md.is_primary %}
+        <span class="badge badge-linked-domain">
+          + {{ md.domain_name }}
+          {% if mat.status != 'deleted' %}
+          <form method="post" action="/sources/{{ mat.material_id }}/domains" style="display:inline;margin:0;">
+            <input type="hidden" name="_csrf" value="{{ csrf }}">
+            <input type="hidden" name="action" value="detach">
+            <input type="hidden" name="domain_code" value="{{ md.domain_code }}">
+            <button type="submit" class="domain-chip-remove" title="移除关联领域「{{ md.domain_name }}」" aria-label="移除关联领域 {{ md.domain_name }}">×</button>
+          </form>
+          {% endif %}
+        </span>
+        {% endif %}
+      {% endfor %}
       <span class="badge badge-{{ mat.status }}">{{ status_labels.get(mat.status, mat.status) }}</span>
       <span class="meta">第 {{ mat.revision }} 版</span>
     </div>
@@ -257,10 +272,29 @@
   {% elif mat.confirmed_by and mat.status == 'waiting_human' %}
   <p class="meta">人工修订后待重新确认入库（上次确认人：<strong>{{ mat.confirmed_by }}</strong>）。</p>
   {% endif %}
+  {% if mat.status != 'deleted' and available_domains %}
+  <form method="post" action="/sources/{{ mat.material_id }}/domains" class="row-actions" style="margin-top:8px;">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="attach">
+    <span class="meta">多域关联：</span>
+    <select name="domain_code" aria-label="选择要关联的其他领域" style="width:auto;margin-top:0;padding:4px 8px;font-size:13px;">
+      {% for d in available_domains %}
+      <option value="{{ d.domain_code }}">{{ d.name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-secondary btn-sm">+ 关联到该领域</button>
+  </form>
+  {% endif %}
 </div>
 
 {% if msg == 'confirmed' %}
 <div class="alert alert-ok">素材修改已保存并确认入库（已同步至科学库）。</div>
+{% elif msg == 'domain_attached' %}
+<div class="alert alert-ok">已将该素材关联至新领域（同步参与对应领域的科学库与研发检索）。</div>
+{% elif msg == 'domain_detached' %}
+<div class="alert alert-ok">已移除该关联领域。</div>
+{% elif msg == 'domain_already_attached' %}
+<div class="alert alert-warn">该素材已关联到所选领域，无需重复添加。</div>
 {% endif %}
 
 {% if mat.status == 'running' %}

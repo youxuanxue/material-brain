@@ -124,6 +124,17 @@ def init_schema(conn) -> None:
         CREATE INDEX IF NOT EXISTS idx_materials_domain_status ON materials(domain_code, status);
         CREATE INDEX IF NOT EXISTS idx_materials_status_updated ON materials(status, updated_at DESC, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_materials_confirmed_at ON materials(confirmed_at DESC NULLS LAST, updated_at DESC) WHERE status = 'confirmed';
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_materials_active_sha256 ON materials(file_sha256) WHERE status <> 'deleted' AND file_sha256 <> '';
+
+        CREATE TABLE IF NOT EXISTS material_domains (
+            material_id text NOT NULL REFERENCES materials(material_id) ON DELETE CASCADE,
+            domain_code text NOT NULL REFERENCES domains(domain_code),
+            is_primary boolean NOT NULL DEFAULT false,
+            added_by text NOT NULL DEFAULT 'system',
+            added_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (material_id, domain_code)
+        );
+        CREATE INDEX IF NOT EXISTS idx_material_domains_domain ON material_domains(domain_code, material_id);
 
         CREATE SEQUENCE IF NOT EXISTS rd_task_seq START 1;
 
@@ -195,6 +206,44 @@ def init_schema(conn) -> None:
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS formulation_slots text NOT NULL DEFAULT '';
         ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
         ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS run_options jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+        INSERT INTO material_domains (material_id, domain_code, is_primary, added_by, added_at)
+        SELECT m.material_id, m.domain_code, true,
+               COALESCE(NULLIF(m.created_by, ''), 'system'),
+               COALESCE(m.created_at, clock_timestamp())
+          FROM materials m
+        ON CONFLICT (material_id, domain_code) DO UPDATE
+           SET is_primary = true
+         WHERE material_domains.is_primary = false;
+
+        CREATE OR REPLACE FUNCTION sync_material_primary_domain() RETURNS trigger AS $$
+        BEGIN
+            INSERT INTO material_domains (material_id, domain_code, is_primary, added_by, added_at)
+            VALUES (
+                NEW.material_id,
+                NEW.domain_code,
+                true,
+                COALESCE(NULLIF(NEW.created_by, ''), 'system'),
+                COALESCE(NEW.created_at, clock_timestamp())
+            )
+            ON CONFLICT (material_id, domain_code) DO UPDATE SET is_primary = true;
+            RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_trigger
+                WHERE tgname = 'trg_materials_sync_primary_domain'
+                  AND tgrelid = 'materials'::regclass
+            ) THEN
+                CREATE TRIGGER trg_materials_sync_primary_domain
+                    AFTER INSERT ON materials
+                    FOR EACH ROW
+                    EXECUTE FUNCTION sync_material_primary_domain();
+            END IF;
+        END $$;
         """
     )
     trgm_row = conn.execute(
@@ -1216,7 +1265,149 @@ def create_material(
             created_by,
         ),
     )
+    conn.execute(
+        """
+        INSERT INTO material_domains (material_id, domain_code, is_primary, added_by)
+        VALUES (%s, %s, true, %s)
+        ON CONFLICT (material_id, domain_code) DO UPDATE SET is_primary = true
+        """,
+        (mid, domain_code, created_by),
+    )
     return get_material(conn, mid)
+
+
+def _hydrate_material_domains(conn, rows: list[dict]) -> None:
+    """Batch-attach ordered domain_codes, domain_names, and material_domains without JOIN row inflation."""
+    if not rows:
+        return
+    mids = list(dict.fromkeys(r["material_id"] for r in rows if r.get("material_id")))
+    if not mids:
+        return
+    md_rows = conn.execute(
+        """
+        SELECT md.material_id, md.domain_code, d.name AS domain_name,
+               md.is_primary, md.added_by, md.added_at
+          FROM material_domains md
+          JOIN domains d ON d.domain_code = md.domain_code
+         WHERE md.material_id = ANY(%s)
+         ORDER BY md.is_primary DESC, md.added_at ASC, md.domain_code ASC
+        """,
+        (mids,),
+    ).fetchall()
+    by_mid: dict[str, list[dict]] = {}
+    for mr in md_rows:
+        by_mid.setdefault(mr["material_id"], []).append(mr)
+    for row in rows:
+        mid = row.get("material_id", "")
+        entries = by_mid.get(mid)
+        if entries:
+            row["domain_codes"] = [e["domain_code"] for e in entries]
+            row["domain_names"] = [e["domain_name"] for e in entries]
+            row["material_domains"] = entries
+        else:
+            code = row.get("domain_code", "")
+            name = row.get("domain_name", "")
+            row["domain_codes"] = [code] if code else []
+            row["domain_names"] = [name] if name else []
+            row["material_domains"] = []
+
+
+def find_active_material_by_sha(conn, file_sha256: str) -> dict | None:
+    """Look up a non-deleted material globally by its file SHA-256."""
+    sha = (file_sha256 or "").strip()
+    if not sha:
+        return None
+    row = conn.execute(
+        """
+        SELECT m.material_id, m.domain_code, d.name AS domain_name,
+               m.title, m.file_name, m.file_sha256, m.status, m.revision
+          FROM materials m
+          JOIN domains d ON d.domain_code = m.domain_code
+         WHERE m.file_sha256 = %s AND m.status <> 'deleted'
+         LIMIT 1
+        """,
+        (sha,),
+    ).fetchone()
+    if not row:
+        return None
+    _hydrate_material_domains(conn, [row])
+    return row
+
+
+def list_material_domains(conn, material_id: str) -> list[dict]:
+    """Return ordered domain associations for a material (primary domain first)."""
+    exists = conn.execute(
+        "SELECT 1 FROM materials WHERE material_id = %s",
+        (material_id,),
+    ).fetchone()
+    if not exists:
+        raise LookupError(f"未找到素材: {material_id}")
+    return conn.execute(
+        """
+        SELECT md.material_id, md.domain_code, d.name AS domain_name,
+               md.is_primary, md.added_by, md.added_at
+          FROM material_domains md
+          JOIN domains d ON d.domain_code = md.domain_code
+         WHERE md.material_id = %s
+         ORDER BY md.is_primary DESC, md.added_at ASC, md.domain_code ASC
+        """,
+        (material_id,),
+    ).fetchall()
+
+
+def attach_material_domain(conn, material_id: str, domain_code: str, actor: str = "system") -> bool:
+    """Attach an existing material to an additional domain. Returns True if newly linked."""
+    mat = conn.execute(
+        "SELECT material_id, domain_code, status FROM materials WHERE material_id = %s",
+        (material_id,),
+    ).fetchone()
+    if not mat:
+        raise LookupError(f"未找到素材: {material_id}")
+    if mat["status"] == "deleted":
+        raise ValueError("已删除素材请先恢复后再变更关联领域")
+    code = domain_code.strip()
+    get_domain(conn, code)
+    cur = conn.execute(
+        """
+        INSERT INTO material_domains (material_id, domain_code, is_primary, added_by)
+        VALUES (%s, %s, false, %s)
+        ON CONFLICT (material_id, domain_code) DO NOTHING
+        """,
+        (material_id, code, (actor or "system").strip() or "system"),
+    )
+    return cur.rowcount > 0
+
+
+def detach_material_domain(conn, material_id: str, domain_code: str) -> bool:
+    """Detach a non-primary domain from a material. Rejects removing the primary domain."""
+    mat = conn.execute(
+        "SELECT material_id, domain_code FROM materials WHERE material_id = %s",
+        (material_id,),
+    ).fetchone()
+    if not mat:
+        raise LookupError(f"未找到素材: {material_id}")
+    code = domain_code.strip()
+    if not code:
+        raise ValueError("请指定要移除的材料领域")
+    existing = conn.execute(
+        """
+        SELECT is_primary FROM material_domains
+         WHERE material_id = %s AND domain_code = %s
+        """,
+        (material_id, code),
+    ).fetchone()
+    if code == mat["domain_code"] or (existing and existing["is_primary"]):
+        raise ValueError("不能移除素材的主领域")
+    if not existing:
+        return False
+    cur = conn.execute(
+        """
+        DELETE FROM material_domains
+         WHERE material_id = %s AND domain_code = %s AND is_primary = false
+        """,
+        (material_id, code),
+    )
+    return cur.rowcount > 0
 
 
 def get_material(conn, material_id: str, *, include_bytes: bool = False) -> dict:
@@ -1242,6 +1433,7 @@ def get_material(conn, material_id: str, *, include_bytes: bool = False) -> dict
     ).fetchone()
     if not row:
         raise LookupError(f"未找到素材: {material_id}")
+    _hydrate_material_domains(conn, [row])
     return row
 
 
@@ -1266,7 +1458,10 @@ def _material_filter_clauses(
     clauses = ["1=1"]
     params: list[object] = []
     if domain_code:
-        clauses.append("m.domain_code = %s")
+        clauses.append(
+            "EXISTS (SELECT 1 FROM material_domains md "
+            "WHERE md.material_id = m.material_id AND md.domain_code = %s)"
+        )
         params.append(domain_code)
     if material_type:
         clauses.append("m.material_type = %s")
@@ -1335,6 +1530,7 @@ def list_materials_page(
          LIMIT %s OFFSET %s
     """
     items = conn.execute(sql, [*params, safe_per_page, offset]).fetchall()
+    _hydrate_material_domains(conn, items)
     return {
         "items": items,
         "total": total,
@@ -1372,6 +1568,14 @@ def restore_material(conn, material_id: str, *, actor: str) -> dict:
     mat = get_material(conn, material_id)
     if mat["status"] != "deleted":
         raise ValueError("仅已删除状态的素材可执行恢复")
+    sha = str(mat.get("file_sha256") or "").strip()
+    if sha:
+        conflict = find_active_material_by_sha(conn, sha)
+        if conflict and conflict["material_id"] != material_id:
+            raise ValueError(
+                f"无法恢复：相同内容的活跃素材已存在（「{conflict['title']}」/ {conflict['material_id']}），"
+                "请直接为现有素材添加关联领域，或先删除冲突素材后再恢复。"
+            )
     prev = mat.get("pre_delete_status") or ""
     has_draft = isinstance(mat.get("three_layer_draft"), dict)
     if prev in ("confirmed", "waiting_human", "failed", "draft"):
@@ -1407,15 +1611,24 @@ def latest_run(conn, target_kind: str, target_id: str) -> dict | None:
 
 
 def list_confirmed_domain_materials(conn, domain_code: str) -> list[dict]:
-    return conn.execute(
+    rows = conn.execute(
         """
-        SELECT material_id, domain_code, material_type, title, three_layer_draft
-          FROM materials
-         WHERE domain_code = %s AND status = 'confirmed' AND three_layer_draft IS NOT NULL
-         ORDER BY confirmed_at DESC NULLS LAST, updated_at DESC
+        SELECT m.material_id, m.domain_code, d.name AS domain_name,
+               m.material_type, m.title, m.three_layer_draft
+          FROM materials m
+          JOIN domains d ON d.domain_code = m.domain_code
+         WHERE m.status = 'confirmed'
+           AND m.three_layer_draft IS NOT NULL
+           AND EXISTS (
+               SELECT 1 FROM material_domains md
+                WHERE md.material_id = m.material_id AND md.domain_code = %s
+           )
+         ORDER BY m.confirmed_at DESC NULLS LAST, m.updated_at DESC
         """,
         (domain_code,),
     ).fetchall()
+    _hydrate_material_domains(conn, rows)
+    return rows
 
 
 def _confirmed_materials(
@@ -1424,7 +1637,10 @@ def _confirmed_materials(
     clauses = ["m.status = 'confirmed'", "m.three_layer_draft IS NOT NULL"]
     params: list[object] = []
     if domain_code:
-        clauses.append("m.domain_code = %s")
+        clauses.append(
+            "EXISTS (SELECT 1 FROM material_domains md "
+            "WHERE md.material_id = m.material_id AND md.domain_code = %s)"
+        )
         params.append(domain_code)
     if material_type:
         clauses.append("m.material_type = %s")
@@ -1451,7 +1667,7 @@ def _confirmed_materials(
         extra_cols = """
                m.three_layer_draft
         """
-    return conn.execute(
+    rows = conn.execute(
         f"""
         SELECT m.material_id, m.domain_code, d.name AS domain_name, m.material_type,
                m.title, m.confirmed_by, m.confirmed_at,
@@ -1463,6 +1679,8 @@ def _confirmed_materials(
         """,
         params,
     ).fetchall()
+    _hydrate_material_domains(conn, rows)
+    return rows
 
 
 _LIBRARY_PROJ_CACHE: OrderedDict[tuple, dict] = OrderedDict()
@@ -1477,10 +1695,21 @@ def _library_cache_watermark(conn) -> tuple:
             (SELECT COUNT(*) FROM materials WHERE status = 'confirmed' AND three_layer_draft IS NOT NULL) AS cnt,
             (SELECT COALESCE(MAX(updated_at), to_timestamp(0)) FROM materials WHERE status = 'confirmed' AND three_layer_draft IS NOT NULL) AS max_u,
             (SELECT COALESCE(SUM(revision), 0) FROM materials WHERE status = 'confirmed' AND three_layer_draft IS NOT NULL) AS sum_rev,
-            (SELECT COALESCE(string_agg(domain_code || ':' || name, ',' ORDER BY domain_code), '') FROM domains) AS doms
+            (SELECT COALESCE(string_agg(domain_code || ':' || name, ',' ORDER BY domain_code), '') FROM domains) AS doms,
+            (SELECT COUNT(*) FROM material_domains) AS md_cnt,
+            (SELECT COALESCE(MAX(added_at), to_timestamp(0)) FROM material_domains) AS md_max_at,
+            (SELECT md5(COALESCE(string_agg(material_id || ':' || domain_code, ',' ORDER BY material_id, domain_code), '')) FROM material_domains) AS md_sig
         """
     ).fetchone()
-    return (int(row["cnt"]), row["max_u"], int(row["sum_rev"]), str(row["doms"]))
+    return (
+        int(row["cnt"]),
+        row["max_u"],
+        int(row["sum_rev"]),
+        str(row["doms"]),
+        int(row["md_cnt"]),
+        row["md_max_at"],
+        str(row["md_sig"]),
+    )
 
 
 def _build_library_base_projection(
@@ -1559,6 +1788,8 @@ def _build_library_base_projection(
                         "material_type": row["material_type"],
                         "domain_code": row["domain_code"],
                         "domain_name": row["domain_name"],
+                        "domain_codes": list(row.get("domain_codes") or [row["domain_code"]]),
+                        "domain_names": list(row.get("domain_names") or [row["domain_name"]]),
                         "unit_question": unit.get("question", ""),
                         "sample_name": sample.get("name", m.get("sample_id", "")),
                         "sample_role": role_text,
@@ -1604,6 +1835,8 @@ def _build_library_base_projection(
                         "material_type": row["material_type"],
                         "domain_code": row["domain_code"],
                         "domain_name": row["domain_name"],
+                        "domain_codes": list(row.get("domain_codes") or [row["domain_code"]]),
+                        "domain_names": list(row.get("domain_names") or [row["domain_name"]]),
                         "unit_question": unit.get("question", ""),
                         "finding_id": f.get("finding_id", ""),
                         "relation_to_l1": f.get("relation_to_l1", "supports"),

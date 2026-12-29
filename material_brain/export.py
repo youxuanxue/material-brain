@@ -212,10 +212,13 @@ def build_library_wide_table(
                         if lid in locators:
                             pages.add(int(locators[lid]["page"]))
 
+                domain_names = row.get("domain_names") or (
+                    [row["domain_name"]] if row.get("domain_name") else []
+                )
                 sample_records.append(
                     {
                         "material_id": row["material_id"],
-                        "domain_name": row["domain_name"],
+                        "domain_name": "、".join(domain_names),
                         "material_type": schemas.MATERIAL_TYPES.get(
                             row["material_type"], row["material_type"]
                         ),
