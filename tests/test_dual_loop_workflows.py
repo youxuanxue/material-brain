@@ -1990,6 +1990,7 @@ def test_failed_failover_cost_recorded_in_provenance(temp_pg, monkeypatch, tmp_p
             provider_base_url="https://api.example.com",
             api_key="sk-test-primary-1234",
             model="gpt-6.3-astra",
+            protocol="anthropic_cli",
             actor="researcher",
         )
         mat = db.create_material(
@@ -2054,6 +2055,7 @@ def test_failover_fail_then_succeed_aggregates_total_cost(temp_pg, monkeypatch, 
             provider_base_url="https://api.example.com",
             api_key="sk-test-primary-1234",
             model="gpt-6.3-astra",
+            protocol="anthropic_cli",
             actor="researcher",
         )
         settings = db.load_model_settings(conn, include_secret=True)

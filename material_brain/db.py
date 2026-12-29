@@ -34,6 +34,7 @@ from .agent import (
     MIN_WORKER_CONCURRENCY,
     validate_agent_tools,
 )
+from .openai_runtime import DEFAULT_PROTOCOL, normalize_protocol
 from .schemas import humanize_conditions, humanize_metric, humanize_role
 
 
@@ -77,6 +78,7 @@ def init_schema(conn) -> None:
             provider_base_url text NOT NULL,
             api_key_ciphertext bytea,
             model text NOT NULL,
+            protocol text NOT NULL DEFAULT 'auto',
             proxy_url text NOT NULL DEFAULT '',
             enabled boolean NOT NULL DEFAULT true,
             updated_by text NOT NULL DEFAULT 'system',
@@ -182,6 +184,7 @@ def init_schema(conn) -> None:
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS worker_concurrency integer NOT NULL DEFAULT 3;
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 3;
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS auto_refine_rounds integer NOT NULL DEFAULT 2;
+        ALTER TABLE model_endpoints ADD COLUMN IF NOT EXISTS protocol text NOT NULL DEFAULT 'auto';
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS pre_delete_status text;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_by text;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
@@ -423,6 +426,7 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
         key_src = "db" if eff_key else "unset"
         eff_url = (ep.get("provider_base_url") or "").strip() or DEFAULT_BASE_URL
         eff_model = (ep.get("model") or "").strip() or DEFAULT_MODEL
+        eff_protocol = normalize_protocol(ep.get("protocol"))
         eff_proxy = (ep.get("proxy_url") or "").strip()
         item = {
             "endpoint_id": ep["endpoint_id"],
@@ -430,6 +434,7 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
             "name": ep["name"],
             "provider_base_url": eff_url,
             "model": eff_model,
+            "protocol": eff_protocol,
             "proxy_url": eff_proxy,
             "enabled": bool(ep["enabled"]),
             "api_key_configured": bool(eff_key),
@@ -477,6 +482,7 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
         "api_key_source": key_source,
         "model": effective_model,
         "model_source": model_source,
+        "protocol": primary_ep["protocol"] if primary_ep else DEFAULT_PROTOCOL,
         "proxy_url": effective_proxy,
         "proxy_url_source": proxy_source,
         "timeout_seconds": int(row.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS),
@@ -715,6 +721,7 @@ def upsert_model_endpoint(
     provider_base_url: str,
     api_key: str = "",
     model: str,
+    protocol: str = DEFAULT_PROTOCOL,
     proxy_url: str = "",
     enabled: bool = True,
     actor: str,
@@ -725,6 +732,7 @@ def upsert_model_endpoint(
     url, model_name, proxy = _validate_endpoint_fields(
         provider_base_url=provider_base_url, model=model, proxy_url=proxy_url
     )
+    clean_protocol = normalize_protocol(protocol)
     cipher = _fernet(conn).encrypt(api_key.strip().encode("utf-8")) if api_key.strip() else None
     eid = endpoint_id.strip()
     if eid:
@@ -745,21 +753,22 @@ def upsert_model_endpoint(
                 """
                 UPDATE model_endpoints
                    SET name = %s, provider_base_url = %s, api_key_ciphertext = %s,
-                       model = %s, proxy_url = %s, enabled = %s, updated_by = %s,
-                       updated_at = clock_timestamp()
+                       model = %s, protocol = %s, proxy_url = %s, enabled = %s,
+                       updated_by = %s, updated_at = clock_timestamp()
                  WHERE endpoint_id = %s
                 """,
-                (clean_name, url, cipher, model_name, proxy, enabled, actor, eid),
+                (clean_name, url, cipher, model_name, clean_protocol, proxy, enabled, actor, eid),
             )
         else:
             conn.execute(
                 """
                 UPDATE model_endpoints
-                   SET name = %s, provider_base_url = %s, model = %s, proxy_url = %s,
-                       enabled = %s, updated_by = %s, updated_at = clock_timestamp()
+                   SET name = %s, provider_base_url = %s, model = %s, protocol = %s,
+                       proxy_url = %s, enabled = %s, updated_by = %s,
+                       updated_at = clock_timestamp()
                  WHERE endpoint_id = %s
                 """,
-                (clean_name, url, model_name, proxy, enabled, actor, eid),
+                (clean_name, url, model_name, clean_protocol, proxy, enabled, actor, eid),
             )
     else:
         if cipher is None:
@@ -772,11 +781,22 @@ def upsert_model_endpoint(
             """
             INSERT INTO model_endpoints (
                 endpoint_id, ordinal, name, provider_base_url, api_key_ciphertext,
-                model, proxy_url, enabled, updated_by
+                model, protocol, proxy_url, enabled, updated_by
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (eid, int(max_ord) + 1, clean_name, url, cipher, model_name, proxy, enabled, actor),
+            (
+                eid,
+                int(max_ord) + 1,
+                clean_name,
+                url,
+                cipher,
+                model_name,
+                clean_protocol,
+                proxy,
+                enabled,
+                actor,
+            ),
         )
     return load_model_settings(conn, include_secret=False)
 

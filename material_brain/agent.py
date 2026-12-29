@@ -17,6 +17,18 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .openai_runtime import (
+    ALLOWED_PROTOCOLS as ALLOWED_PROTOCOLS,
+)
+from .openai_runtime import (
+    DEFAULT_PROTOCOL,
+    invoke_openai_sandbox_endpoint,
+    normalize_protocol,
+    resolve_endpoint_protocol,
+)
+from .openai_runtime import (
+    PROTOCOL_LABELS as PROTOCOL_LABELS,
+)
 from .parser import build_readonly_sandbox, parse_source_bytes, render_pdf_page_images
 from .schemas import (
     AUDIT_REPORT_SCHEMA,
@@ -458,14 +470,19 @@ def _profile_for(settings: dict, stage: str) -> dict:
 
 
 def _is_hard_failover_error(err: AgentExecutionError) -> bool:
-    if err.code == "AGENT_CONFIG":
+    if err.code in ("AGENT_CONFIG", "AGENT_CLI_MISSING"):
         return True
     msg = str(err).lower()
     hard_tokens = (
+        "http 400",
+        "http 401",
+        "http 403",
+        "http 404",
         "401",
         "403",
         "unauthorized",
         "invalid_api_key",
+        "invalid_request_error",
         "authentication",
         "insufficient_quota",
         "quota",
@@ -516,6 +533,7 @@ def _candidate_endpoints(settings: dict) -> list[dict]:
                     "provider_base_url": url,
                     "api_key": key,
                     "model": model,
+                    "protocol": normalize_protocol(ep.get("protocol")),
                     "proxy_url": str(ep.get("proxy_url") or "").strip(),
                 }
             )
@@ -531,6 +549,7 @@ def _candidate_endpoints(settings: dict) -> list[dict]:
                     "provider_base_url": url,
                     "api_key": key,
                     "model": model,
+                    "protocol": normalize_protocol(settings.get("protocol")),
                     "proxy_url": str(settings.get("proxy_url") or "").strip(),
                 }
             )
@@ -552,7 +571,29 @@ def _invoke_single_endpoint(
     tools: list[str],
     effort: str,
     system_prompt: str,
+    protocol: str = DEFAULT_PROTOCOL,
 ) -> tuple[dict, dict, str, str, str, int]:
+    effective_protocol = resolve_endpoint_protocol(protocol, model)
+    if effective_protocol in ("openai_responses", "openai_chat"):
+        return invoke_openai_sandbox_endpoint(
+            final_prompt_builder,
+            schema,
+            sandbox_setup,
+            protocol=effective_protocol,
+            model=model,
+            endpoint=endpoint,
+            api_key=api_key,
+            proxy_url=proxy_url,
+            timeout=timeout,
+            budget=budget,
+            tools=tools,
+            effort=effort,
+            system_prompt=system_prompt,
+        )
+
+    if not executable:
+        raise AgentExecutionError("AGENT_CLI_MISSING", "未找到 claude CLI 可执行文件")
+
     command = build_claude_command(
         executable,
         model,
@@ -669,6 +710,7 @@ def _invoke_single_endpoint(
 
     duration_ms = round((time.monotonic() - started) * 1000)
     envelope["_page_image_count"] = page_image_count
+    envelope["_protocol"] = "anthropic_cli"
     return envelope, output, final_prompt, execution_id, started_at, duration_ms
 
 
@@ -682,10 +724,8 @@ def invoke_claude_sandbox(
     progress_cb: Callable[[str], None] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[dict, dict]:
-    """Run claude -p inside an isolated 0700 read-only sandbox with ordered endpoint failover."""
-    executable = shutil.which(os.environ.get("MB_AGENT_EXECUTABLE", "claude"))
-    if not executable:
-        raise AgentExecutionError("AGENT_CLI_MISSING", "未找到 claude CLI 可执行文件")
+    """Run sandboxed multi-protocol Agent (OpenAI Responses/Chat or claude -p) with ordered failover."""
+    executable = shutil.which(os.environ.get("MB_AGENT_EXECUTABLE", "claude")) or ""
 
     candidates = _candidate_endpoints(settings)
     if not candidates:
@@ -728,6 +768,7 @@ def invoke_claude_sandbox(
     last_err: AgentExecutionError | None = None
     last_ep: dict | None = None
     last_model = ""
+    last_protocol = DEFAULT_PROTOCOL
     total_failed_duration_ms = 0
     aggregated_failed_usage: dict[str, int] = {}
     aggregated_failed_cost = 0.0
@@ -756,6 +797,8 @@ def invoke_claude_sandbox(
         use_override = bool(model_override) and (ep["endpoint_id"] not in fallback_model_eps)
         chosen_model = model_override if use_override else ep["model"]
         is_model_fallback = bool(model_override and not use_override)
+        ep_protocol = normalize_protocol(ep.get("protocol"))
+        resolved_protocol = resolve_endpoint_protocol(ep_protocol, chosen_model)
         if attempt_no > 1 and progress_cb:
             progress_cb(
                 f"切换至「{ep['name']}」({chosen_model}) 进行第 {attempt_no}/{max_attempts} 次尝试"
@@ -763,29 +806,36 @@ def invoke_claude_sandbox(
 
         t0 = time.monotonic()
         try:
+            invoke_kwargs = {
+                "model": chosen_model,
+                "endpoint": ep["provider_base_url"],
+                "api_key": ep["api_key"],
+                "proxy_url": ep["proxy_url"],
+                "timeout": timeout,
+                "budget": budget,
+                "tools": tools,
+                "effort": effort,
+                "system_prompt": system_prompt,
+            }
+            if ep_protocol != DEFAULT_PROTOCOL:
+                invoke_kwargs["protocol"] = ep_protocol
             envelope, output, final_prompt, execution_id, started_at, duration_ms = (
                 _invoke_single_endpoint(
                     executable,
                     _prompt_builder,
                     schema,
                     sandbox_setup,
-                    model=chosen_model,
-                    endpoint=ep["provider_base_url"],
-                    api_key=ep["api_key"],
-                    proxy_url=ep["proxy_url"],
-                    timeout=timeout,
-                    budget=budget,
-                    tools=tools,
-                    effort=effort,
-                    system_prompt=system_prompt,
+                    **invoke_kwargs,
                 )
             )
+            actual_protocol = str(envelope.get("_protocol") or resolved_protocol)
             attempt_trace.append(
                 {
                     "attempt": attempt_no,
                     "endpoint_id": ep["endpoint_id"],
                     "endpoint_name": ep["name"],
                     "model": chosen_model,
+                    "protocol": actual_protocol,
                     "model_override_fallback": is_model_fallback,
                     "status": "succeeded",
                     "duration_ms": duration_ms,
@@ -803,7 +853,8 @@ def invoke_claude_sandbox(
                 total_cost = None
             provenance = {
                 "stage": stage,
-                "agent": "claude",
+                "agent": "claude" if actual_protocol == "anthropic_cli" else actual_protocol,
+                "protocol": actual_protocol,
                 "model": chosen_model,
                 "endpoint_id": ep["endpoint_id"],
                 "endpoint_name": ep["name"],
@@ -833,6 +884,7 @@ def invoke_claude_sandbox(
             last_err = exc
             last_ep = ep
             last_model = chosen_model
+            last_protocol = resolved_protocol
             dur_ms = round((time.monotonic() - t0) * 1000)
             total_failed_duration_ms += dur_ms
             trace_entry: dict = {
@@ -840,6 +892,7 @@ def invoke_claude_sandbox(
                 "endpoint_id": ep["endpoint_id"],
                 "endpoint_name": ep["name"],
                 "model": chosen_model,
+                "protocol": resolved_protocol,
                 "model_override_fallback": is_model_fallback,
                 "status": "failed",
                 "error_code": exc.code,
@@ -871,7 +924,8 @@ def invoke_claude_sandbox(
             failed_summary = {
                 "stage": stage,
                 "status": "failed",
-                "agent": "claude",
+                "agent": "claude" if last_protocol == "anthropic_cli" else last_protocol,
+                "protocol": last_protocol,
                 "model": last_model,
                 "endpoint_id": last_ep["endpoint_id"],
                 "endpoint_name": last_ep["name"],
