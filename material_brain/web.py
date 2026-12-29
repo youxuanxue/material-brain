@@ -208,6 +208,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             material_types=schemas.MATERIAL_TYPES,
             relation_labels=schemas.RELATION_LABELS,
             assessment_labels=schemas.ASSESSMENT_LABELS,
+            evidence_basis_labels=schemas.EVIDENCE_BASIS_LABELS,
+            infer_evidence_basis=schemas.infer_evidence_basis,
             **ctx,
         )
 
@@ -751,6 +753,13 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 finding["assessment_rationale"] = form.get(
                     f"find_{i}_assessment_rationale", finding.get("assessment_rationale", "")
                 ).strip()
+                raw_eb = form.get(f"find_{i}_evidence_basis")
+                if raw_eb is not None:
+                    eb_val = raw_eb.strip()
+                    if eb_val:
+                        finding["evidence_basis"] = eb_val
+                    else:
+                        finding.pop("evidence_basis", None)
             for i, loc in enumerate(edited.get("locators", [])):
                 raw_page = form.get(f"loc_{i}_page", str(loc.get("page", 1))).strip()
                 try:
@@ -884,6 +893,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         metric_filter = request.args.get("metric", "").strip()
         route_filter = request.args.get("route", "").strip()
         assessment_filter = request.args.get("assessment", "").strip()
+        evidence_basis_filter = request.args.get("evidence_basis", "").strip()
         q = request.args.get("q", "").strip()
         page, per_page = _parse_page_args(50)
         proj = db.project_library_views(
@@ -893,6 +903,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             metric=metric_filter,
             process_route=route_filter,
             assessment=assessment_filter,
+            evidence_basis=evidence_basis_filter,
             query=q,
             view=view,
             page=page,
@@ -913,6 +924,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 "metric": metric_filter if view == "measurements" else "",
                 "route": route_filter if view == "measurements" else "",
                 "assessment": assessment_filter if view == "findings" else "",
+                "evidence_basis": evidence_basis_filter if view == "findings" else "",
                 "q": q,
             },
             per_page_choices=(50, 100),
@@ -930,6 +942,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             metric_filter=metric_filter,
             route_filter=route_filter,
             assessment_filter=assessment_filter,
+            evidence_basis_filter=evidence_basis_filter,
             q=q,
         )
 

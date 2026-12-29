@@ -35,7 +35,7 @@ from .agent import (
     validate_agent_tools,
 )
 from .openai_runtime import DEFAULT_PROTOCOL, normalize_protocol
-from .schemas import humanize_conditions, humanize_metric, humanize_role
+from .schemas import humanize_conditions, humanize_metric, humanize_role, infer_evidence_basis
 
 
 def connect():
@@ -1611,6 +1611,9 @@ def _build_library_base_projection(
                         "conditions": f.get("conditions", ""),
                         "assessment": f.get("assessment", "unassessed"),
                         "assessment_rationale": f.get("assessment_rationale", ""),
+                        "evidence_basis": infer_evidence_basis(
+                            f, material_type=str(row.get("material_type") or "")
+                        ),
                         "measurement_count": len(f.get("measurement_ids", [])),
                         "pages": pages,
                     }
@@ -1638,6 +1641,7 @@ def project_library_views(
     metric: str = "",
     process_route: str = "",
     assessment: str = "",
+    evidence_basis: str = "",
     query: str = "",
     view: str = "all",
     page: int | None = None,
@@ -1686,13 +1690,16 @@ def project_library_views(
             and (not q or q in hay)
         ]
 
-    if not assessment and not q:
+    eb_filter = evidence_basis.strip()
+    if not assessment and not eb_filter and not q:
         finding_rows = base["findings"]
     else:
         finding_rows = [
             row
             for row, hay in zip(base["findings"], base["f_haystacks"], strict=True)
-            if (not assessment or row["assessment"] == assessment) and (not q or q in hay)
+            if (not assessment or row["assessment"] == assessment)
+            and (not eb_filter or row["evidence_basis"] == eb_filter)
+            and (not q or q in hay)
         ]
 
     filtered_measurements = len(measurement_rows)

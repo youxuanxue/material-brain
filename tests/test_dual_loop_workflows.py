@@ -2695,3 +2695,195 @@ def test_source_pdf_single_page_png_cache_and_bounds(temp_pg):
 
     res_oob = client.get(f"/sources/{mid}/page/3.png")
     assert res_oob.status_code == 404
+
+
+def test_expert_note_and_evidence_basis_library_filter_and_inline_edit(temp_pg):
+    expert_draft = {
+        "title": "EPDM 助剂相互作用专家笔记",
+        "abstract_zh": "归纳炭黑、白炭黑与硫化体系的定性相互作用机理。",
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "炭黑与促进剂的竞争吸附规律是什么？",
+                "design": "专家机理总结",
+                "summary": "高比表面积炭黑吸附极性促进剂并延长焦烧时间。",
+                "limit_text": "非必然单调，视表面化学而定。",
+                "samples": [],
+            }
+        ],
+        "measurements": [],
+        "findings": [
+            {
+                "finding_id": "f-mech",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "炭黑表面官能团吸附极性促进剂会降低有效促进剂浓度。",
+                "conditions": "硫磺硫化 EPDM",
+                "assessment": "supported_limited",
+                "assessment_rationale": "专家机理先验",
+                "evidence_basis": "mechanistic_prior",
+                "measurement_ids": [],
+                "locator_ids": ["l1"],
+            }
+        ],
+        "locators": [
+            {
+                "locator_id": "l1",
+                "page": 1,
+                "section": "3.1 炭黑与促进剂",
+                "quote": "炭黑吸附极性促进剂",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    # Legacy paper draft without explicit evidence_basis:
+    # f1 has measurement_ids -> inferred "experimental"
+    # f2 has empty measurement_ids -> inferred "literature_review"
+    legacy_paper = sample_three_layer("存量实测与综述论文")
+    legacy_paper["findings"].append(
+        {
+            "finding_id": "f2",
+            "unit_id": "u1",
+            "relation_to_l1": "qualifies",
+            "statement": "文献普遍认为过厚陶瓷涂层会降低孔隙连通性。",
+            "conditions": "综述归纳",
+            "assessment": "supported_limited",
+            "assessment_rationale": "文献综述归纳",
+            "measurement_ids": [],
+            "locator_ids": ["l1"],
+        }
+    )
+
+    with db.connect() as conn:
+        m_exp = db.create_material(
+            conn,
+            domain_code="elastomer-compound",
+            material_type="expert_note",
+            origin_kind="upload",
+            title=expert_draft["title"],
+            source_uri="",
+            file_name="dr_wu.docx",
+            file_sha256="sha-expert-note-1",
+            file_bytes=b"docx",
+            parsed_markdown="## Page 1\n\n### 三、填料\n\n炭黑吸附极性促进剂",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=expert_draft,
+        )
+        m_leg = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=legacy_paper["title"],
+            source_uri="",
+            file_name="legacy.pdf",
+            file_sha256="sha-legacy-paper-1",
+            file_bytes=b"%PDF-1.4",
+            parsed_markdown="## Page 1\n\nLegacy paper",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=legacy_paper,
+        )
+        conn.commit()
+        exp_id = m_exp["material_id"]
+        leg_id = m_leg["material_id"]
+
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login", data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"}
+    )
+
+    # 1. Science library findings view displays inferred & explicit evidence_basis and filters accurately
+    all_f_html = client.get("/library?view=findings").get_data(as_text=True)
+    assert "机理/经验先验" in all_f_html
+    assert "实测支撑" in all_f_html
+    assert "文献综述归纳" in all_f_html
+
+    mech_html = client.get("/library?view=findings&evidence_basis=mechanistic_prior").get_data(
+        as_text=True
+    )
+    assert "炭黑表面官能团吸附极性促进剂" in mech_html
+    assert "Al2O3 涂层显著抑制 PE 隔膜高温热收缩" not in mech_html
+    assert "文献普遍认为过厚陶瓷涂层" not in mech_html
+
+    exp_html = client.get("/library?view=findings&evidence_basis=experimental").get_data(
+        as_text=True
+    )
+    assert "Al2O3 涂层显著抑制 PE 隔膜高温热收缩" in exp_html
+    assert "炭黑表面官能团吸附极性促进剂" not in exp_html
+
+    rev_html = client.get("/library?view=findings&evidence_basis=literature_review").get_data(
+        as_text=True
+    )
+    assert "文献普遍认为过厚陶瓷涂层" in rev_html
+    assert "炭黑表面官能团吸附极性促进剂" not in rev_html
+
+    # 2. Source detail read view & edit view expose evidence_basis and persist edits
+    detail_html = client.get(f"/sources/{exp_id}").get_data(as_text=True)
+    assert "专家笔记/机理经验" in detail_html
+    assert "机理/经验先验" in detail_html
+
+    edit_html = client.get(f"/sources/{leg_id}?mode=edit").get_data(as_text=True)
+    assert 'name="find_0_evidence_basis"' in edit_html
+    assert 'name="find_1_evidence_basis"' in edit_html
+
+    csrf_tok = _csrf(edit_html)
+    res_edit = client.post(
+        f"/sources/{leg_id}/confirm",
+        data={
+            "_csrf": csrf_tok,
+            "edit_mode": "structured",
+            "title": legacy_paper["title"],
+            "abstract_zh": legacy_paper["abstract_zh"],
+            "unit_0_question": legacy_paper["study_units"][0]["question"],
+            "unit_0_design": legacy_paper["study_units"][0]["design"],
+            "unit_0_summary": legacy_paper["study_units"][0]["summary"],
+            "unit_0_limit_text": legacy_paper["study_units"][0]["limit_text"],
+            "meas_0_metric": legacy_paper["measurements"][0]["metric"],
+            "meas_0_value_text": legacy_paper["measurements"][0]["value_text"],
+            "meas_0_unit": legacy_paper["measurements"][0]["unit"],
+            "meas_0_baseline_delta": legacy_paper["measurements"][0]["baseline_delta"],
+            "meas_0_conditions": legacy_paper["measurements"][0]["conditions"],
+            "find_0_relation_to_l1": "supports",
+            "find_0_statement": legacy_paper["findings"][0]["statement"],
+            "find_0_conditions": legacy_paper["findings"][0]["conditions"],
+            "find_0_evidence_basis": "experimental",
+            "find_0_assessment": "supported",
+            "find_0_assessment_rationale": legacy_paper["findings"][0]["assessment_rationale"],
+            "find_1_relation_to_l1": "qualifies",
+            "find_1_statement": legacy_paper["findings"][1]["statement"],
+            "find_1_conditions": legacy_paper["findings"][1]["conditions"],
+            "find_1_evidence_basis": "mechanistic_prior",
+            "find_1_assessment": "supported_limited",
+            "find_1_assessment_rationale": legacy_paper["findings"][1]["assessment_rationale"],
+            "loc_0_page": "2",
+            "loc_0_section": "3.1",
+            "loc_0_quote": legacy_paper["locators"][0]["quote"],
+        },
+        follow_redirects=False,
+    )
+    assert res_edit.status_code == 303
+
+    # Updated finding now appears under mechanistic_prior filter
+    mech_after = client.get("/library?view=findings&evidence_basis=mechanistic_prior").get_data(
+        as_text=True
+    )
+    assert "文献普遍认为过厚陶瓷涂层" in mech_after
+
+    # Negative: invalid evidence_basis via direct edit rejected (400)
+    res_bad = client.post(
+        f"/sources/{leg_id}/edit",
+        data={
+            "_csrf": csrf_tok,
+            "edit_mode": "structured",
+            "title": legacy_paper["title"],
+            "abstract_zh": legacy_paper["abstract_zh"],
+            "find_0_evidence_basis": "invalid_basis",
+        },
+    )
+    assert res_bad.status_code == 400

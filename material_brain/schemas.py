@@ -26,9 +26,37 @@ MATERIAL_TYPES = {
     "paper": "论文",
     "patent": "专利",
     "experiment_record": "实验记录",
+    "expert_note": "专家笔记/机理经验",
     "book": "书籍/专著",
     "link": "在线资料/链接",
 }
+
+EVIDENCE_BASIS_VALUES = (
+    "experimental",
+    "mechanistic_prior",
+    "literature_review",
+)
+
+EVIDENCE_BASIS_LABELS = {
+    "experimental": "实测支撑",
+    "mechanistic_prior": "机理/经验先验",
+    "literature_review": "文献综述归纳",
+}
+
+
+def infer_evidence_basis(finding: dict, *, material_type: str = "") -> str:
+    """Return explicit evidence_basis or infer a sensible default for legacy findings."""
+    raw = str(finding.get("evidence_basis") or "").strip()
+    if raw in EVIDENCE_BASIS_VALUES:
+        return raw
+    if finding.get("measurement_ids"):
+        return "experimental"
+    if material_type == "expert_note":
+        return "mechanistic_prior"
+    if material_type == "experiment_record":
+        return "experimental"
+    return "literature_review"
+
 
 RELATION_LABELS = {
     "supports": "支撑",
@@ -162,6 +190,7 @@ THREE_LAYER_SCHEMA: dict = {
                     "conditions": {"type": "string"},
                     "assessment": {"type": "string", "enum": list(ASSESSMENT_VALUES)},
                     "assessment_rationale": {"type": "string"},
+                    "evidence_basis": {"type": "string", "enum": list(EVIDENCE_BASIS_VALUES)},
                     "measurement_ids": {"type": "array", "items": {"type": "string"}},
                     "locator_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                 },
@@ -451,6 +480,10 @@ def validate_three_layer(doc: object) -> list[str]:
             errors.append(f"findings[{idx}] relation_to_l1 无效")
         if fnd.get("assessment") not in ASSESSMENT_VALUES:
             errors.append(f"findings[{idx}] assessment {fnd.get('assessment')!r} 不在允许词表中")
+        if "evidence_basis" in fnd and fnd.get("evidence_basis") is not None:
+            eb = fnd.get("evidence_basis")
+            if not isinstance(eb, str) or eb not in EVIDENCE_BASIS_VALUES:
+                errors.append(f"findings[{idx}] evidence_basis {eb!r} 不在允许词表中")
         if not isinstance(fnd.get("statement"), str) or not fnd["statement"].strip():
             errors.append(f"findings[{idx}] 缺少 statement")
         mids = fnd.get("measurement_ids")

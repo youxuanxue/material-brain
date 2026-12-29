@@ -38,6 +38,7 @@ from .schemas import (
     humanize_conditions,
     humanize_metric,
     humanize_role,
+    infer_evidence_basis,
     validate_audit_report,
     validate_rd_feedback_eval,
     validate_rd_plan,
@@ -145,7 +146,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "   - metric 优先对齐 `{standard_metrics}` 中的标准中文名称与常用单位（测试工况、循环圈数等写入 `conditions` 而非写进 `metric`），conditions 使用自然中文表述，严禁输出英文 snake_case 或 `key=value` 串；\n"
             "   - **配方与性能解耦**：`measurements` 仅保留可横向对比的物化/服役实测性能与关键几何尺寸（对齐 `{standard_metrics}`）；**严禁将纯配方配比、助剂/溶剂比例或测试装置条件描述塞入 `measurements`**，这些信息应归入 `samples[].composition` 或 `conditions`；\n"
             "   - **按需精准读图（严禁逐页全读 PNG）**：若 `source/metadata.json` 的 `page_images` 存在图像，先通过 `source/fulltext.md` 定位含有关键性能对比曲线（如循环寿命终点、高倍率相对容量、多温度点热收缩）且正文与表格未给出全部样品逐点数值的具体页码，**仅对那 1–3 个关键图表页调用 `Read` 查看对应的 `source/page_images/page-001.png`（完整清单见 `source/metadata.json`）**，严禁把封面、纯文字页或参考文献页的 PNG 全部打开；从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
-            "5. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、measurement_ids 和至少 1 个 locator_id。\n"
+            "5. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、可选 `evidence_basis`（`experimental` 实测支撑 / `mechanistic_prior` 机理经验先验 / `literature_review` 文献综述归纳）、measurement_ids 和至少 1 个 locator_id。\n"
             "6. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值或图表所在页。\n"
             "严禁产生孤立 L2 记录或悬空 locator_id，严禁推断原文未说明的测试条件（如未说明室温则不得擅自添加）。"
         ),
@@ -174,7 +175,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "领域样品配方与体系要素：{formulation_slots}\n"
             "请按 L0 / L1 / L2 三级轻量检索方式查阅同领域已确认知识（严禁猜测或编造未检索到的数据）：\n"
             "1. **L0 全局目录**：先用 `Read` 读取 `source/fulltext.md`（研发目标）与 `source/00_catalog.md`（同领域素材目录与高频指标）；\n"
-            "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（实测数据表）与 `source/findings.tsv`（科学结论表）按目标指标、聚合物或填料关键词检索匹配记录；\n"
+            "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（实测数据表）与 `source/findings.tsv`（科学结论表，含 `evidence_basis` 证据性质列；引用 `mechanistic_prior` 机理先验时须注明待本轮实验验证，勿与实测基线混淆）按目标指标、聚合物或填料关键词检索匹配记录；\n"
             "3. **L2 配方精读**：仅挑选最相关的 3–5 份素材，用 `Read` 读取 `source/materials/<material_id>.json` 核查完整样品配方比例、工艺条件与反面/限定边界。\n"
             "完成以下输出：\n"
             "1. 根据研发目标自动提炼简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
@@ -1043,8 +1044,26 @@ def _material_sandbox_setup(
     return _setup
 
 
+_EXPERT_NOTE_NO_DATA_HINTS = (
+    "无实测",
+    "缺少实测",
+    "缺失实测",
+    "无定量",
+    "缺少定量",
+    "图表读数",
+    "无样品",
+    "缺少样品",
+    "samples为空",
+    "measurements为空",
+)
+
+
 def _needs_auto_refine(
-    audit_raw: dict, *, round_no: int = 1, prev_audit: dict | None = None
+    audit_raw: dict,
+    *,
+    round_no: int = 1,
+    prev_audit: dict | None = None,
+    material_type: str = "",
 ) -> bool:
     raw_flagged = audit_raw.get("flagged_items") or []
     effective_flagged = [
@@ -1056,8 +1075,39 @@ def _needs_auto_refine(
             and "file_name" in str(item.get("issue") or "")
         )
     ]
+    raw_missed = audit_raw.get("missed_candidates") or []
+    if material_type == "expert_note":
+        effective_flagged = [
+            item
+            for item in effective_flagged
+            if not (
+                isinstance(item, dict)
+                and any(
+                    kw in str(item.get("issue") or "").replace(" ", "")
+                    for kw in _EXPERT_NOTE_NO_DATA_HINTS
+                )
+            )
+        ]
+        effective_missed = [
+            item
+            for item in raw_missed
+            if not (
+                isinstance(item, dict)
+                and any(
+                    kw in str(item.get("description") or "").replace(" ", "")
+                    for kw in _EXPERT_NOTE_NO_DATA_HINTS
+                )
+            )
+        ]
+    else:
+        effective_missed = list(raw_missed)
+
     prec = float(audit_raw.get("precision_rate") or 0)
     rec = float(audit_raw.get("recall_rate") or 0)
+
+    if material_type == "expert_note" and not effective_flagged and not effective_missed:
+        if prec >= 0.92 and rec >= 0.85:
+            return False
 
     if prec < 0.95 or rec < 0.90:
         if round_no == 1:
@@ -1082,7 +1132,7 @@ def _needs_auto_refine(
     )
     if has_hard_fact_issue:
         return True
-    if rec < 0.92 and len(audit_raw.get("missed_candidates") or []) >= 3:
+    if rec < 0.92 and len(effective_missed) >= 3:
         return True
     return False
 
@@ -1197,6 +1247,15 @@ def run_material_pipeline(
             "2. **原文唯一真值原则**：原始 PDF 正文、附带 SI 补充材料页（`source/pages/page-*.md`）及页面图像（三位零填充路径如 `source/page_images/page-001.png`，完整列表见 `source/metadata.json` 的 `page_images` 字段）是唯一事实真值。若 `curated_reference.json` 中存在 `cleaning_warnings` 提示的 Excel 下拉递增错误、时间序列小数误解析、单位缺失/量级异常，或与 PDF 原文不一致之处，**必须以 PDF 原文为准进行修正**；\n"
             "3. 必须补全离线表格缺失的完整 L2 `findings` 科学结论与机理解释，并为每条实测与结论绑定真实的原文页码 `locators`。"
         )
+    is_expert_note = material.get("material_type") == "expert_note"
+    if is_expert_note:
+        base_prompt += (
+            "\n\n【专家笔记/机理经验专属约束（expert_note）】\n"
+            "1. 当前素材为专家笔记/定性机理经验文档，可能不包含真实实验样品或定量实测数据。\n"
+            "2. **零伪造硬约束**：当原文无真实实验样品与定量实测数值时，**允许且要求** `study_units[].samples = []`、`measurements = []`；**严禁**将机理概念、抽象作用体制或讨论场景伪造成样品（如虚构“延迟型促进体系”“过量增塑剂体系”等伪样品），严禁虚构任何定量数值。\n"
+            '3. **章节化机理抽取**：按原文标题层级（`###` / `####` 等）组织 `study_units`，将每条因果机理链、添加剂交互规则、表格诊断逻辑与非单调/边界警示准确抽取为 `findings[]`，并统一标记 `evidence_basis = "mechanistic_prior"`、`measurement_ids = []`。\n'
+            "4. **章节溯源**：在 `locators[]` 中优先填写清晰的原文完整章节标题到 `section` 字段，保留忠实原文的 `quote` 引句。"
+        )
     extract_prompt = base_prompt
     if instruction:
         extract_prompt += (
@@ -1265,6 +1324,12 @@ def run_material_pipeline(
             "是否存在参考表中提及但当前草稿遗漏的样品或实测指标（若参考表自身存在清洗告警或与 PDF 冲突，仍以 PDF 原文为准）。"
             "注意：`source_meta` 仅包含 `original_title`、`doi`、`year`、`venue` 四个固定字段（Schema 禁止写入 `file_name`，严禁将缺少 `file_name` 列为问题）。"
         )
+    if is_expert_note:
+        audit_prompt += (
+            "\n\n【专家笔记/机理经验专属核对约束（expert_note）】\n"
+            "1. 当前素材为定性专家笔记/机理经验文档，原文无真实实验样品或定量实测属正常现象；**严禁因 `samples=[]`、`measurements=[]`、无定量实验数据或无图表读数而扣减 `recall_rate`、列出 `missed_candidates` 或触发无效返工**。\n"
+            "2. 重点核查：① 草稿是否在无实测原文中伪造了概念样品或虚构数值（若有则必须写入 `flagged_items` 要求清空）；② 原文各章节的机理因果链、表格规则与边界/非单调警示是否完整覆盖；③ `findings[].evidence_basis` 是否正确标注为 `mechanistic_prior`；④ `locators` 章节与引句是否忠实原文。"
+        )
     audit_raw, prov2 = runner(
         audit_prompt,
         AUDIT_REPORT_SCHEMA,
@@ -1292,7 +1357,12 @@ def run_material_pipeline(
     auto_refined_rounds = 0
     prev_audit: dict | None = None
     for round_no in range(1, max_refine_rounds + 1):
-        if not _needs_auto_refine(audit_raw, round_no=round_no, prev_audit=prev_audit):
+        if not _needs_auto_refine(
+            audit_raw,
+            round_no=round_no,
+            prev_audit=prev_audit,
+            material_type=str(material.get("material_type") or ""),
+        ):
             break
         if progress_cb:
             progress_cb(f"正在根据核对报告自主修复与补抽（第 {round_no}/{max_refine_rounds} 轮）")
@@ -1442,6 +1512,9 @@ def run_rd_plan_pipeline(
                 "conditions": f.get("conditions", ""),
                 "assessment": f.get("assessment", ""),
                 "assessment_rationale": f.get("assessment_rationale", ""),
+                "evidence_basis": infer_evidence_basis(
+                    f, material_type=str(item.get("material_type") or "")
+                ),
                 "measurement_ids": f.get("measurement_ids", []),
                 "locator_ids": f.get("locator_ids", []),
             }
@@ -1488,7 +1561,9 @@ def run_rd_plan_pipeline(
         meas_rows = [
             "material_id\tmeasurement_id\tmetric\tvalue_unit\tbaseline_delta\tsample\tprocess_route\tmaterial_family\tconditions"
         ]
-        find_rows = ["material_id\tfinding_id\trelation\tassessment\tstatement\tconditions"]
+        find_rows = [
+            "material_id\tfinding_id\trelation\tassessment\tevidence_basis\tstatement\tconditions"
+        ]
 
         extra: dict[str, object] = {}
         for item in knowledge_pack:
@@ -1540,6 +1615,7 @@ def run_rd_plan_pipeline(
                             _tsv_cell(f["finding_id"]),
                             _tsv_cell(f["relation_to_l1"]),
                             _tsv_cell(f["assessment"]),
+                            _tsv_cell(f["evidence_basis"]),
                             _tsv_cell(f["statement"]),
                             _tsv_cell(f["conditions"]),
                         ]

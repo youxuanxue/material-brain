@@ -113,16 +113,18 @@
       <table class="plan-edit-table">
         <thead>
           <tr>
-            <th style="width:7%;">序号</th>
-            <th style="width:11%;">论证关系</th>
-            <th style="width:32%;">结论陈述</th>
-            <th style="width:16%;">适用条件</th>
-            <th style="width:14%;">证据评价</th>
-            <th style="width:20%;">评价依据</th>
+            <th style="width:6%;">序号</th>
+            <th style="width:10%;">论证关系</th>
+            <th style="width:28%;">结论陈述</th>
+            <th style="width:14%;">适用条件</th>
+            <th style="width:12%;">证据性质</th>
+            <th style="width:12%;">证据评价</th>
+            <th style="width:18%;">评价依据</th>
           </tr>
         </thead>
         <tbody>
           {% for f in mat.three_layer_draft.findings %}
+          {% set f_eb = infer_evidence_basis(f, material_type=mat.material_type) %}
           <tr>
             <td class="mono meta">#{{ loop.index }}</td>
             <td>
@@ -134,6 +136,13 @@
             </td>
             <td><textarea data-autosize class="cell-textarea" rows="2" name="find_{{ loop.index0 }}_statement" required>{{ f.statement }}</textarea></td>
             <td><textarea data-autosize class="cell-textarea" rows="2" name="find_{{ loop.index0 }}_conditions">{{ f.conditions or '' }}</textarea></td>
+            <td>
+              <select class="inline-table-input" name="find_{{ loop.index0 }}_evidence_basis">
+                {% for ek, elabel in evidence_basis_labels.items() %}
+                <option value="{{ ek }}" {% if f_eb == ek %}selected{% endif %}>{{ elabel }}</option>
+                {% endfor %}
+              </select>
+            </td>
             <td>
               <select class="inline-table-input" name="find_{{ loop.index0 }}_assessment">
                 {% for ak, alabel in assessment_labels.items() %}
@@ -476,10 +485,15 @@
             <thead><tr><th>论证关系</th><th>结论陈述与条件</th><th>证据评价</th><th>原文依据 (L3)</th></tr></thead>
             <tbody>
               {% for f in find_list %}
+              {% set f_eb = infer_evidence_basis(f, material_type=mat.material_type) %}
               <tr>
                 <td><span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span></td>
                 <td>{{ f.statement }}{% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}</td>
-                <td><span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>{% if f.assessment_rationale %}<br><span class="meta">{{ f.assessment_rationale }}</span>{% endif %}</td>
+                <td>
+                  <span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>
+                  <span class="badge">{{ evidence_basis_labels.get(f_eb, f_eb) }}</span>
+                  {% if f.assessment_rationale %}<br><span class="meta">{{ f.assessment_rationale }}</span>{% endif %}
+                </td>
                 <td>
                   {{ render_page_chips(f.locator_ids, locator_map, is_pdf) }}
                   <span class="meta" style="font-size:12px;">关联 {{ f.measurement_ids|length }} 条实测</span>

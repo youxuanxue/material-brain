@@ -36,6 +36,12 @@
       <option value="{{ k }}" {% if assessment_filter == k %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
+    <select name="evidence_basis" style="width:auto;" aria-label="证据性质筛选">
+      <option value="">全部证据性质</option>
+      {% for k, label in evidence_basis_labels.items() %}
+      <option value="{{ k }}" {% if evidence_basis_filter == k %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
     {% else %}
     <input type="hidden" name="metric" value="{{ metric_filter }}">
     {% if proj.top_routes %}
@@ -132,6 +138,7 @@
         </td>
         <td>
           <span class="badge">{{ assessment_labels.get(row.assessment, row.assessment) }}</span>
+          <span class="badge">{{ evidence_basis_labels.get(row.evidence_basis, row.evidence_basis) }}</span>
           {% if row.assessment_rationale %}<br><span class="meta">{{ row.assessment_rationale }}</span>{% endif %}
         </td>
         <td>
