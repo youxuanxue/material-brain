@@ -2,9 +2,9 @@
 
 ## 1. 正交三层数据模型
 
-- **L1（`study_units[]`）**：研究/技术单元，承载研究问题 `question`、实验设计 `design`、归纳 `summary`、适用边界 `limit_text` 与样品字典 `samples[]`（支持可选正交维度 `process_route` 工艺路线与 `material_family` 材料体系）。
-- **L2-A（`measurements[]`）**：定量实测记录，绑定 `unit_id`、`sample_id`、`metric`、`value_text`、`unit`、`conditions`、`baseline_delta`（同组对照差值，直接吸收传统单独的“样品对比”表）与 `locator_ids[]`。
-- **L2-B（`findings[]`）**：科学结论与判断，绑定 `unit_id`、`relation_to_l1`、`statement`、`conditions`、`assessment`（`supported | supported_limited | mixed_evidence | refuted | insufficient_evidence | unassessed`）、`assessment_rationale`、`measurement_ids[]` 与 `locator_ids[]`。
+- **L1（`study_units[]`）**：研究/技术单元，承载研究问题 `question`、实验设计 `design`、归纳 `summary`、适用边界 `limit_text` 与样品字典 `samples[]`（支持可选正交维度 `process_route` 工艺路线与 `material_family` 材料体系，以及结构化 `sample_type`、`ingredients[]` 配方组分与 `process_params[]` 工艺参数，向后兼容 `composition`）；`expert_note` 专家笔记允许 `samples=[]`、`measurements=[]`。
+- **L2-A（`measurements[]`）**：定量实测记录，绑定 `unit_id`、`sample_id`、`metric`（经 `sanitize_three_layer_metrics` 自动剥离尾部单位括号）、`value_text`、`unit`、`conditions`、`baseline_delta`（同组对照差值，直接吸收传统单独的“样品对比”表）、`data_origin`（`table_measured | plot_estimated | model_predicted | derived`）与 `locator_ids[]`。
+- **L2-B（`findings[]`）**：科学结论与判断，绑定 `unit_id`、`relation_to_l1`、`statement`、`conditions`、`assessment`（`supported | supported_limited | mixed_evidence | refuted | insufficient_evidence | unassessed`）、`evidence_basis`（`experimental | mechanistic_prior | literature_review`）、`assessment_rationale`、`measurement_ids[]` 与 `locator_ids[]`。
 - **L3（`locators[]`）**：原文证据定位，绑定正整数 `page`、`section`、原文 `quote` 与 `evidence_role`。
 
 所有入库及人工编辑操作均强制经过 `material_brain/schemas.py` 中的 `validate_three_layer` 确定性引用闭合校验（零孤立 L2、零悬空 L3）。
@@ -29,7 +29,7 @@
 ## 4. 只读沙箱、Agent 热配置中心与凭证安全边界
 
 - **全产品 Agent 集中热编排（`agent_profiles`）**：素材三层抽取（`material_extract`）、闭合自修复（`material_closure_repair`）、独立回源核验（`material_audit`）、研发方案与标题设计（`rd_plan`）、回流评估与新素材生成（`rd_feedback`）、回流素材核验（`rd_feedback_audit`）共 6 个 Agent 角色，全部在系统配置（`/settings?tab=agents`）统一管理 Prompt 模板、追加系统提示词、只读工具白名单、推理强度（`--effort`）及阶段专属模型/超时/预算覆盖，保存后无需重启立即热生效。
-- **只读沙箱与工具白名单**：所有 `claude -p` 调用均在 `0700` 临时目录下运行，使用 `--bare --safe-mode --restricted --permission-mode dontAsk --permission-prompts none --json-schema ...`；工具白名单严格限定为 `Read`、`Grep`、`Glob`（或无工具内联推理），后端硬性拒绝 `Bash`/`Write`/`Edit` 等越权工具。
+- **只读沙箱与多协议工具白名单**：支持 OpenAI 原生接口（`material_brain/openai_runtime.py`，`/v1/responses` 与 `/v1/chat/completions`）与受限 `claude -p`（`/v1/messages`）按 `model_endpoints.protocol`（`auto` 时非 `claude*` 走 `openai_responses`）路由与异构 Failover。所有执行均在 `0700` 临时目录下运行；工具白名单严格限定为 `Read`（含 PNG 视觉读图）、`Grep`、`Glob`（均强制 `work_dir` 内路径与 symlink 越狱拦截），后端硬性拒绝 `Bash`/`Write`/`Edit` 等越权工具。
 - **凭证安全**：模型 API Key 使用 PostgreSQL 单例 `instance_config.fernet_key` 经 Fernet 加密保存，仅在子进程允许环境变量白名单中解密注入，永不回显至页面或日志。
 
 ## 5. 异步多 Worker 动态并发调度
@@ -37,19 +37,19 @@
 - **异步多 Worker 动态并发调度**：后台任务队列（`agent_runs`）基于 PostgreSQL `FOR UPDATE SKIP LOCKED` 实现无锁竞争抢单，每次执行在独立临时沙箱中进行，回写阶段通过 `revision` 乐观版本栅栏防止并发覆盖。`AgentWorker` 采用“单调度循环 + `ThreadPoolExecutor`”模型，默认并发数为 `3`；运维人员可在【系统配置 → 模型服务】动态调整 `worker_concurrency`（范围 `1–8`），无需重启服务即可在下一轮调度周期生效。
 - **多模型服务 Failover 与核对后自主修复**：
   - `model_endpoints` 支持配置多个有序模型服务节点，Agent 调用按 `max_attempts`（1–8，默认 `3`）依次尝试：认证/额度/模型不支持等硬故障立即切下一启用节点，超时/429/5xx 等软故障切换或退避重试，并在 `provenance.attempt_trace` 记录完整切换轨迹；若某专家单独配置了专属模型（`model_override`）且备用异构节点不支持该模型名，系统自动在该备用节点上降级回退为节点自身默认模型重试（不误杀健康备用节点）。
-  - `run_material_pipeline` 在首轮抽取与独立核对后，若检出 `flagged_items`、`missed_candidates` 或准确率/覆盖率未达阈值，自动将核对意见反馈给解析专家执行最多 `auto_refine_rounds` 轮（0–3 可配，默认 `2` 轮）定向补抽与纠偏。
-  - 针对 PDF 原文，只读沙箱同步渲染每页 PNG（`page_images/`）并强制无表对比曲线图读图估算（标注 `（图表读数估算，约值）`），同时提取轻量文献元数据 `source_meta`（`original_title`、`doi`、`year`、`venue`）；内联预览自动消除 PDF `/PageMode /UseOutlines` 避免大纲栏遮挡正文。
+  - `run_material_pipeline` 在首轮抽取与独立核对后，若 `thorough` 模式检出 `flagged_items`、`missed_candidates` 或准确率/覆盖率未达阈值，自动将核对意见反馈给解析专家执行最多 `auto_refine_rounds` 轮（0–3 可配，默认 `2` 轮）定向补抽与纠偏；`fast` 模式遇有效 `flagged_items` 亦自动触发 1 轮低成本定点轻修（不重跑审计）。
+  - 针对 PDF 原文，只读沙箱默认启用页面 PNG 渲染（`render_images` 与 `fast`/`thorough` 解耦），强制无表对比曲线图按需读图估算（标注 `（图表读数估算，约值）` 与 `data_origin="plot_estimated"`），同时提取轻量文献元数据 `source_meta`（`original_title`、`doi`、`year`、`venue`）；针对 DOCX，保留 `word/styles.xml` 标题/列表层级并在标题边界切页；内联预览自动消除 PDF `/PageMode /UseOutlines` 避免大纲栏遮挡正文。
 - **材料领域标准指标词表与配方要素清单（P1）**：`domains` 表扩展 `domain_group`、`authority_ref`、`standard_metrics` 与 `formulation_slots`（在【系统配置 → 材料领域】可热编辑），遵循**领域划分三原则**（同台竞技原则、`authority_ref` 产业组件锚定原则、`process_route`/`material_family` 正交双维原则），并通过 `check_domain_metric_overlap` 在对称指标重合度 ≥ 70% 时提示拦截重复建域（支持确认不同服役场景后显式放行）；随领域动态注入素材解析、核对与方案设计专家的上下文。
 - **`file_bytes` 按需 TOAST 加载与 `reference_payload`**：`materials` 表支持 `reference_payload` JSONB 字段；`db.get_material(..., include_bytes=False)` 默认不读取 `m.file_bytes` 大对象，仅在 SQL 层计算 `has_file` 与 `is_pdf`（避免 PostgreSQL TOAST 解压开销），仅在后台抽取（`worker.py` `material_extract`）与原文件预览（`web.py` `/sources/<id>/file`）显式传 `include_bytes=True`。
 - **费用清单与调用审计（`/settings?tab=costs`）**：基于 `agent_runs.provenance` 实时聚合各任务的模型调用次数、Input/Output/Cache-Read Token、耗时与 USD 费用（`summarize_cost_totals` / `list_cost_ledger`），支持按业务类型、任务状态、时间窗口与关键词筛选，并提供 `GET /settings/costs/export` 导出 UTF-8 BOM 审计 CSV（`material-brain-cost-ledger.csv`）。
 
 ## 6. 研发空间知识检索与海量科学库长期演进路线
 
-### 6.1 当前已实现：L0 / L1 / L2 轻量分级沙箱（面向单领域百~千篇规模）
-研发空间生成实验方案时**完全不读取原始 PDF 与解析全文**，仅从同领域 `confirmed` 素材投影出三级精简只读上下文：
-- **L0 全局目录（`00_catalog.md`）**：高频定量指标分布 + 每篇素材一行摘要与指标清单，供首轮快速定位全局。
-- **L1 科学库行级表（`measurements.tsv` / `findings.tsv`）**：去除原文长引文 `quote`，供 Agent 使用 `Grep` 按指标、聚合物、填料关键词精准检索匹配行。
-- **L2 单篇配方档案（`materials/<material_id>.json`）**：移除全量合并大文件 `domain_materials.json` 与冗长原文 `quote`，仅保留研究问题、样品配方工艺、实测值、结论边界与页码定位，供 Agent 按需 `Read` 最相关的 3–5 篇素材。
+### 6.1 当前已实现：L0 / L1 / L2 跨领域轻量分级沙箱（面向单领域百~千篇规模）
+研发空间生成实验方案时**完全不读取原始 PDF 与解析全文**，通过 `material_domains` 聚合主领域与可选 `reference_domains`（严格按 `material_id` 去重），投影出三级精简只读上下文：
+- **L0 全局目录（`00_catalog.md`）**：高频定量指标分布 + 分区列出「主领域素材」与「跨领域参考素材」摘要与指标清单，供首轮快速定位全局。
+- **L1 科学库行级表（`measurements.tsv` / `findings.tsv`）**：去除原文长引文 `quote`，显式携带 `domain_code`、`data_origin` 与 `evidence_basis` 列，供 Agent 使用 `Grep` 按指标、聚合物、填料关键词精准检索匹配行。
+- **L2 单篇配方档案（`materials/<material_id>.json`）**：移除全量合并大文件 `domain_materials.json` 与冗长原文 `quote`，保留研究问题、结构化样品配方/工艺（`ingredients`/`process_params`）、实测值、结论边界与页码定位，供 Agent 按需 `Read` 最相关的 3–5 篇素材。
 
 ### 6.2 长期演进规划：海量科学库终极方案（面向万级~百万级素材，当前仅作架构预留）
 当单领域已确认素材突破千篇进入万级以上规模时，沙箱全量落盘与文本 `Grep` 将遇到目录膨胀、同义词漏召回与缺少数值区间过滤的瓶颈。届时在**零迁移复用现有正交三层 JSON 资产**的前提下，可在 PostgreSQL 原生演进为四层混合检索引擎：

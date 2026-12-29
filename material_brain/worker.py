@@ -75,9 +75,10 @@ def _execute_claimed_run(
                 task = db.get_rd_task(conn, target_id)
                 domain_info = db.get_domain(conn, task["domain_code"])
                 ref_codes = list(task.get("reference_domains") or [])
-                ref_domains = [db.get_domain(conn, rc) for rc in ref_codes]
+                ref_domains = db.list_domains_by_codes(conn, ref_codes)
+                valid_ref_codes = [d["domain_code"] for d in ref_domains]
                 domain_materials = db.list_confirmed_materials_for_domains(
-                    conn, task["domain_code"], ref_codes
+                    conn, task["domain_code"], valid_ref_codes
                 )
             elif kind == "rd_feedback":
                 task = db.get_rd_task(conn, target_id)

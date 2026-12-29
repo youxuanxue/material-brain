@@ -4,7 +4,7 @@
   <form class="panel" method="post" action="/tasks">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
     <h2>新建研发任务</h2>
-    <p class="meta">选择材料领域并填写研究问题或产品指标目标，系统将自动参考同领域资料生成任务标题与对照实验方案，生成后可自由修改。</p>
+    <p class="meta">选择材料领域并填写研究问题或产品指标目标，系统将自动参考主领域（及可选跨领域参考知识库）资料生成任务标题与对照实验方案，生成后可自由修改。</p>
     <label>材料领域（主领域）
       <select name="domain_code" id="task-primary-domain" required>
         {% for d in domains %}

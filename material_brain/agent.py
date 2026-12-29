@@ -159,7 +159,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "name": "方案设计专家",
         "group": "核心专家（常用）",
         "short_desc": "按研发目标拟定标题与实验方案",
-        "description": "参考同领域已有资料，根据研发目标拟定任务标题、配方对照表、测试规程与验收判据。",
+        "description": "参考主领域（及可选跨领域参考知识库）已有资料，根据研发目标拟定任务标题、配方对照表、测试规程与验收判据。",
         "variables": (
             "{domain_name}",
             "{domain_description}",

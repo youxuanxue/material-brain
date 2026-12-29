@@ -228,6 +228,12 @@ def init_schema(conn) -> None:
 
         CREATE OR REPLACE FUNCTION sync_material_primary_domain() RETURNS trigger AS $$
         BEGIN
+            IF TG_OP = 'UPDATE' AND OLD.domain_code IS DISTINCT FROM NEW.domain_code THEN
+                UPDATE material_domains
+                   SET is_primary = false
+                 WHERE material_id = NEW.material_id
+                   AND domain_code = OLD.domain_code;
+            END IF;
             INSERT INTO material_domains (material_id, domain_code, is_primary, added_by, added_at)
             VALUES (
                 NEW.material_id,
@@ -241,19 +247,11 @@ def init_schema(conn) -> None:
         END;
         $$ LANGUAGE plpgsql;
 
-        DO $$
-        BEGIN
-            IF NOT EXISTS (
-                SELECT 1 FROM pg_trigger
-                WHERE tgname = 'trg_materials_sync_primary_domain'
-                  AND tgrelid = 'materials'::regclass
-            ) THEN
-                CREATE TRIGGER trg_materials_sync_primary_domain
-                    AFTER INSERT ON materials
-                    FOR EACH ROW
-                    EXECUTE FUNCTION sync_material_primary_domain();
-            END IF;
-        END $$;
+        DROP TRIGGER IF EXISTS trg_materials_sync_primary_domain ON materials;
+        CREATE TRIGGER trg_materials_sync_primary_domain
+            AFTER INSERT OR UPDATE OF domain_code ON materials
+            FOR EACH ROW
+            EXECUTE FUNCTION sync_material_primary_domain();
         """
     )
     trgm_row = conn.execute(
@@ -1186,6 +1184,25 @@ def update_domain(
     if cur.rowcount != 1:
         raise LookupError(f"未找到领域: {code}")
     return get_domain(conn, code)
+
+
+def list_domains_by_codes(conn, codes: list[str] | tuple[str, ...]) -> list[dict]:
+    """Return existing domains matching codes in input order, silently ignoring deleted/missing codes."""
+    cleaned = [str(c).strip() for c in codes if str(c).strip()]
+    if not cleaned:
+        return []
+    rows = conn.execute(
+        "SELECT * FROM domains WHERE domain_code = ANY(%s)",
+        (cleaned,),
+    ).fetchall()
+    by_code = {r["domain_code"]: r for r in rows}
+    ordered: list[dict] = []
+    seen: set[str] = set()
+    for code in cleaned:
+        if code not in seen and code in by_code:
+            seen.add(code)
+            ordered.append(by_code[code])
+    return ordered
 
 
 def enqueue_run(

@@ -3908,3 +3908,93 @@ def test_pr5_xy_wide_table_export_library_search_and_sample_direct_edit(temp_pg)
         assert len(ing_headers) <= mb_export.MAX_INGREDIENT_X_COLS
         # Single-occurrence rare roles must be pruned in cross-domain >=20 structured export
         assert not any(h.startswith("配方·稀有槽位_") for h in ing_headers)
+
+
+def test_worker_ignores_deleted_reference_domains_and_trigger_syncs_primary_update(temp_pg):
+    from material_brain.worker import _execute_claimed_run
+
+    with db.connect() as conn:
+        db.create_domain(conn, "temp-ref-domain", "临时参考领域")
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title="主域变更触发器测试文献",
+            source_uri="",
+            file_name="primary-update.pdf",
+            file_sha256="sha-primary-update-trigger",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 1\n\ntest",
+            created_by="researcher",
+            status="confirmed",
+            three_layer_draft=sample_three_layer("主域变更触发器测试文献"),
+        )
+        # Update primary domain directly in SQL; trigger must demote old primary and promote new primary.
+        conn.execute(
+            "UPDATE materials SET domain_code = %s WHERE material_id = %s",
+            ("elastomer-compound", mat["material_id"]),
+        )
+        doms = db.list_material_domains(conn, mat["material_id"])
+        by_code = {d["domain_code"]: d["is_primary"] for d in doms}
+        assert by_code["elastomer-compound"] is True
+        assert by_code["separator-coating"] is False
+
+        # Create rd_task with valid + deleted reference domains
+        task = db.create_rd_task(
+            conn,
+            domain_code="elastomer-compound",
+            goal_input="验证已失效参考领域不阻断方案生成",
+            created_by="researcher",
+            reference_domains=["separator-coating", "temp-ref-domain"],
+        )
+        conn.execute("DELETE FROM domains WHERE domain_code = 'temp-ref-domain'")
+        run_id = db.enqueue_run(conn, "rd_plan", task["task_id"], task["revision"], "researcher")
+        conn.commit()
+        run_row = conn.execute("SELECT * FROM agent_runs WHERE run_id = %s", (run_id,)).fetchone()
+
+    def _fake_rd_runner(prompt, schema, setup_fn, settings, *, stage="", model_override=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            setup_fn(Path(tmp))
+            catalog = (Path(tmp) / "source" / "00_catalog.md").read_text(encoding="utf-8")
+            assert "separator-coating" in catalog
+            assert "temp-ref-domain" not in catalog
+        return (
+            {
+                "generated_title": "容错失效参考领域方案",
+                "hypothesis": "忽略已删除参考域后仍可正常生成方案。",
+                "evidence_citations": [],
+                "experimental_matrix": [
+                    {
+                        "sample_name": "E1",
+                        "role": "实验组",
+                        "formulation_or_process": "EPDM 100 phr + DCP 2 phr",
+                        "expected_effect": "正常硫化",
+                    }
+                ],
+                "test_protocol": "ASTM D412",
+                "success_criteria": [
+                    {
+                        "metric": "拉伸强度",
+                        "target": ">= 15",
+                        "unit": "MPa",
+                        "method": "ASTM D412",
+                    }
+                ],
+                "risk_boundaries": "跨领域引用已降级过滤失效域。",
+            },
+            {
+                "stage": stage,
+                "agent": "openai_responses",
+                "model": "gpt-6.3-astra",
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+                "total_cost_usd": None,
+                "duration_ms": 10,
+            },
+        )
+
+    _execute_claimed_run(run_row, db.connect, runner=_fake_rd_runner)
+    with db.connect() as conn:
+        updated_task = db.get_rd_task(conn, task["task_id"])
+        assert updated_task["plan_status"] == "waiting_human"
+        assert updated_task["title"] == "容错失效参考领域方案"
