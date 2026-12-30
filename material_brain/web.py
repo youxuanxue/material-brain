@@ -916,26 +916,29 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                                         raise ValueError(
                                             f"组分 {i_name or k_idx} 物性参数 JSON 格式错误: {exc}"
                                         ) from None
-                                    if isinstance(parsed_props, list):
-                                        for p_item in parsed_props:
-                                            if not isinstance(p_item, dict):
-                                                continue
-                                            p_name = str(p_item.get("prop") or "").strip()
-                                            p_val = str(p_item.get("value_text") or "").strip()
-                                            p_unit = str(p_item.get("unit") or "").strip()
-                                            if not (p_name and p_val):
-                                                continue
-                                            p_num = p_item.get("value_num")
-                                            if p_num is None:
-                                                p_num, _ = schemas.parse_numeric_value(p_val)
-                                            prop_obj: dict[str, object] = {
-                                                "prop": p_name,
-                                                "value_text": p_val,
-                                                "unit": p_unit,
-                                            }
-                                            if p_num is not None:
-                                                prop_obj["value_num"] = p_num
-                                            i_props.append(prop_obj)
+                                    if not isinstance(parsed_props, list):
+                                        raise ValueError(
+                                            f"组分 {i_name or k_idx} 物性参数必须为 JSON 数组"
+                                        )
+                                    for p_item in parsed_props:
+                                        if not isinstance(p_item, dict):
+                                            continue
+                                        p_name = str(p_item.get("prop") or "").strip()
+                                        p_val = str(p_item.get("value_text") or "").strip()
+                                        p_unit = str(p_item.get("unit") or "").strip()
+                                        if not (p_name and p_val):
+                                            continue
+                                        p_num = p_item.get("value_num")
+                                        if p_num is None:
+                                            p_num, _ = schemas.parse_numeric_value(p_val)
+                                        prop_obj: dict[str, object] = {
+                                            "prop": p_name,
+                                            "value_text": p_val,
+                                            "unit": p_unit,
+                                        }
+                                        if p_num is not None:
+                                            prop_obj["value_num"] = p_num
+                                        i_props.append(prop_obj)
                             elif isinstance(prev_ing.get("properties"), list):
                                 i_props = list(prev_ing["properties"])
                             if not any((i_name, i_role, i_grade, i_specs, i_amt, i_unit, i_props)):

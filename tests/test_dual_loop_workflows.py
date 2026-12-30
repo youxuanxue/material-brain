@@ -4631,3 +4631,269 @@ def test_step_a_plus_web_edit_roundtrip_zero_loss(temp_pg):
     assert "正文报告" in lib_html
     assert "厂商/材料规格" in lib_html
     assert "n=4" in lib_html
+
+
+def test_non_list_properties_json_rejected_without_clearing(temp_pg):
+    """Non-list properties_json must raise ValueError (HTTP 400) and keep existing properties intact."""
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+
+    draft = {
+        "schema_version": "1.0",
+        "title": "非数组 properties_json 校验测试文献",
+        "abstract_zh": "验证非数组 JSON 提交报错且不清空已有 properties。",
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "填料比表面积影响",
+                "design": "单因素",
+                "summary": "测试",
+                "samples": [
+                    {
+                        "sample_id": "s1",
+                        "name": "PE-SiO2-Guard",
+                        "role": "实验组",
+                        "composition": "PE + SiO2",
+                        "ingredients": [
+                            {
+                                "name": "气相 SiO2",
+                                "role": "功能填料",
+                                "grade": "Aerosil 200",
+                                "specs": "亲水型",
+                                "properties": [
+                                    {
+                                        "prop": "密度",
+                                        "value_text": "2.20",
+                                        "unit": "g/cm³",
+                                        "value_num": 2.2,
+                                    }
+                                ],
+                                "amount_text": "8",
+                                "unit": "wt%",
+                                "is_variable": True,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "measurements": [],
+        "observations": [],
+        "findings": [],
+        "locators": [],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=draft["title"],
+            source_uri="",
+            file_name="guard-props.pdf",
+            file_sha256="sha-guard-props-non-list",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 1\n\ntest",
+            created_by="researcher",
+            status="waiting_human",
+            three_layer_draft=draft,
+        )
+        mid = mat["material_id"]
+        conn.commit()
+
+    edit_page = client.get(f"/sources/{mid}").get_data(as_text=True)
+    resp = client.post(
+        f"/sources/{mid}/confirm",
+        data={
+            "_csrf": _csrf(edit_page),
+            "edit_mode": "structured",
+            "title": draft["title"],
+            "abstract_zh": draft["abstract_zh"],
+            "unit_0_question": "填料比表面积影响",
+            "unit_0_design": "单因素",
+            "unit_0_summary": "测试",
+            "unit_0_sample_0_name": "PE-SiO2-Guard",
+            "unit_0_sample_0_role": "实验组",
+            "unit_0_sample_0_composition": "PE + SiO2",
+            "unit_0_sample_0_has_ing_editor": "1",
+            "unit_0_sample_0_ing_0_role": "功能填料",
+            "unit_0_sample_0_ing_0_name": "气相 SiO2",
+            "unit_0_sample_0_ing_0_grade": "Aerosil 200",
+            "unit_0_sample_0_ing_0_specs": "亲水型",
+            "unit_0_sample_0_ing_0_properties_json": '{"prop": "密度", "value_text": "2.20"}',
+            "unit_0_sample_0_ing_0_amount_text": "8",
+            "unit_0_sample_0_ing_0_unit": "wt%",
+        },
+    )
+    assert resp.status_code == 400
+    assert "物性参数必须为 JSON 数组" in resp.get_data(as_text=True)
+
+    with db.connect() as conn:
+        saved = db.get_material(conn, mid)
+        ing0 = saved["three_layer_draft"]["study_units"][0]["samples"][0]["ingredients"][0]
+        assert len(ing0["properties"]) == 1
+        assert ing0["properties"][0]["prop"] == "密度"
+
+
+def test_library_search_indexes_properties_uncertainty_replicates_and_observation_count(temp_pg):
+    """Library search indexes properties[], uncertainty, replicates; findings display observation_count."""
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+
+    draft = {
+        "schema_version": "1.0",
+        "title": "科学库检索与表征观察计数测试文献",
+        "abstract_zh": "验证 properties/uncertainty/replicates 检索与 observation_count 展示。",
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "比表面积对电导率与形貌的影响",
+                "design": "对比组",
+                "summary": "高比表面积填料改善分散性。",
+                "samples": [
+                    {
+                        "sample_id": "s1",
+                        "name": "PE-Al2O3-BET210",
+                        "role": "实验组",
+                        "composition": "PE + Al2O3",
+                        "ingredients": [
+                            {
+                                "name": "氧化铝微粉",
+                                "role": "陶瓷填料",
+                                "properties": [
+                                    {
+                                        "prop": "比表面积",
+                                        "value_text": "210",
+                                        "unit": "m²/g",
+                                        "value_num": 210.0,
+                                    }
+                                ],
+                                "amount_text": "12",
+                                "unit": "wt%",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "M01",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "离子电导率",
+                "value_text": "2.40e-3",
+                "value_num": 0.0024,
+                "unit": "S/cm",
+                "uncertainty": "±0.5",
+                "replicates": "n=5",
+                "conditions": "25°C",
+                "baseline_delta": "+35%",
+                "data_origin": "text_reported",
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "observations": [
+            {
+                "observation_id": "OBS01",
+                "unit_id": "u1",
+                "sample_ids": ["s1"],
+                "method": "SEM",
+                "observation_object": "coating_layer",
+                "summary": "涂层均匀无裂纹。",
+                "locator_ids": ["loc1"],
+            },
+            {
+                "observation_id": "OBS02",
+                "unit_id": "u1",
+                "sample_ids": ["s1"],
+                "method": "EDS",
+                "observation_object": "coating_layer",
+                "summary": "Al 元素分布均匀。",
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "findings": [
+            {
+                "finding_id": "f_qual",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "纯定性表征结论：氧化铝在基膜表面形成均匀无裂纹涂覆层。",
+                "conditions": "SEM + EDS",
+                "assessment": "supported",
+                "assessment_rationale": "由 OBS01 与 OBS02 支撑",
+                "evidence_basis": "experimental",
+                "measurement_ids": [],
+                "observation_ids": ["OBS01", "OBS02"],
+                "locator_ids": ["loc1"],
+            },
+            {
+                "finding_id": "f_mixed",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "综合结论：高比表面积氧化铝提升离子电导率。",
+                "conditions": "25°C",
+                "assessment": "supported",
+                "assessment_rationale": "由 M01 与 OBS01 共同支撑",
+                "evidence_basis": "experimental",
+                "measurement_ids": ["M01"],
+                "observation_ids": ["OBS01"],
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "locators": [
+            {
+                "locator_id": "loc1",
+                "page": 3,
+                "section": "3.1",
+                "quote": "BET 210 m2/g, conductivity 2.40e-3 ±0.5 S/cm (n=5).",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    with db.connect() as conn:
+        db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=draft["title"],
+            source_uri="",
+            file_name="lib-search-obs.pdf",
+            file_sha256="sha-lib-search-obs",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 3\n\nBET 210 m2/g",
+            created_by="researcher",
+            status="confirmed",
+            confirmed_by="researcher",
+            three_layer_draft=draft,
+        )
+        conn.commit()
+
+    for query in ("比表面积", "210", "±0.5", "n=5"):
+        html = client.get(f"/library?view=measurements&q={query}").get_data(as_text=True)
+        assert "PE-Al2O3-BET210" in html, f"Expected query {query!r} to match measurement row"
+        assert "±0.5" in html
+        assert "± ±0.5" not in html
+
+    find_html = client.get("/library?view=findings&q=表征结论").get_data(as_text=True)
+    assert "关联 2 条表征观察" in find_html
+    assert "关联 0 条实测" not in find_html
+
+    mixed_html = client.get("/library?view=findings&q=综合结论").get_data(as_text=True)
+    assert "关联 1 条实测" in mixed_html
+    assert "关联 1 条表征观察" in mixed_html

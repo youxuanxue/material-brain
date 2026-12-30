@@ -365,36 +365,37 @@
         </thead>
         <tbody>
           {% for f in mat.three_layer_draft.findings %}
+          {% set f_idx = loop.index0 %}
           {% set f_eb = infer_evidence_basis(f, material_type=mat.material_type) %}
           <tr>
             <td class="mono meta">#{{ loop.index }}</td>
             <td>
-              <select class="inline-table-input" name="find_{{ loop.index0 }}_relation_to_l1">
+              <select class="inline-table-input" name="find_{{ f_idx }}_relation_to_l1">
                 {% for rk, rlabel in relation_labels.items() %}
                 <option value="{{ rk }}" {% if f.relation_to_l1 == rk %}selected{% endif %}>{{ rlabel }}</option>
                 {% endfor %}
               </select>
-              <select class="inline-table-input" style="margin-top:4px;" name="find_{{ loop.index0 }}_claim_type" aria-label="结论类型">
+              <select class="inline-table-input" style="margin-top:4px;" name="find_{{ f_idx }}_claim_type" aria-label="结论类型">
                 <option value="">（未分类结论）</option>
                 {% for ctk, ctlabel in claim_type_labels.items() %}
                 <option value="{{ ctk }}" {% if f.get('claim_type') == ctk %}selected{% endif %}>{{ ctlabel }}</option>
                 {% endfor %}
               </select>
             </td>
-            <td><textarea data-autosize class="cell-textarea" rows="2" name="find_{{ loop.index0 }}_statement" required>{{ f.statement }}</textarea></td>
+            <td><textarea data-autosize class="cell-textarea" rows="2" name="find_{{ f_idx }}_statement" required>{{ f.statement }}</textarea></td>
             <td>
-              <textarea data-autosize class="cell-textarea" rows="1" name="find_{{ loop.index0 }}_conditions" placeholder="适用条件">{{ f.conditions or '' }}</textarea>
-              <textarea data-autosize class="cell-textarea" style="margin-top:4px;" rows="1" name="find_{{ loop.index0 }}_applicable_scope" placeholder="适用范围（选填）">{{ f.get('applicable_scope') or '' }}</textarea>
+              <textarea data-autosize class="cell-textarea" rows="1" name="find_{{ f_idx }}_conditions" placeholder="适用条件">{{ f.conditions or '' }}</textarea>
+              <textarea data-autosize class="cell-textarea" style="margin-top:4px;" rows="1" name="find_{{ f_idx }}_applicable_scope" placeholder="适用范围（选填）">{{ f.get('applicable_scope') or '' }}</textarea>
             </td>
             <td>
-              <select class="inline-table-input" name="find_{{ loop.index0 }}_evidence_basis">
+              <select class="inline-table-input" name="find_{{ f_idx }}_evidence_basis">
                 {% for ek, elabel in evidence_basis_labels.items() %}
                 <option value="{{ ek }}" {% if f_eb == ek %}selected{% endif %}>{{ elabel }}</option>
                 {% endfor %}
               </select>
             </td>
             <td>
-              <select class="inline-table-input" name="find_{{ loop.index0 }}_assessment">
+              <select class="inline-table-input" name="find_{{ f_idx }}_assessment">
                 {% for ak, alabel in assessment_labels.items() %}
                 <option value="{{ ak }}" {% if f.assessment == ak %}selected{% endif %}>{{ alabel }}</option>
                 {% endfor %}
@@ -403,15 +404,15 @@
               <div class="eq-edit-grid">
                 {% for eq_k in evidence_quality_keys %}
                 <label>{{ evidence_quality_labels.get(eq_k, eq_k) }}
-                  <input type="text" class="inline-table-input" name="find_{{ loop.index0 }}_eq_{{ eq_k }}" value="{{ f_eq.get(eq_k, '') }}" placeholder="选填">
+                  <input type="text" class="inline-table-input" name="find_{{ f_idx }}_eq_{{ eq_k }}" value="{{ f_eq.get(eq_k, '') }}" placeholder="选填">
                 </label>
                 {% endfor %}
               </div>
             </td>
             <td>
-              <textarea data-autosize class="cell-textarea" rows="1" name="find_{{ loop.index0 }}_assessment_rationale" placeholder="评价依据">{{ f.assessment_rationale or '' }}</textarea>
-              <textarea data-autosize class="cell-textarea" style="margin-top:4px;" rows="1" name="find_{{ loop.index0 }}_confounder_note" placeholder="混杂因素提示（选填）">{{ f.get('confounder_note') or '' }}</textarea>
-              <input type="text" class="inline-table-input" style="margin-top:4px;" name="find_{{ loop.index0 }}_observation_ids" value="{{ (f.get('observation_ids') or [])|join(', ') }}" placeholder="关联 OBS（如 OBS01）">
+              <textarea data-autosize class="cell-textarea" rows="1" name="find_{{ f_idx }}_assessment_rationale" placeholder="评价依据">{{ f.assessment_rationale or '' }}</textarea>
+              <textarea data-autosize class="cell-textarea" style="margin-top:4px;" rows="1" name="find_{{ f_idx }}_confounder_note" placeholder="混杂因素提示（选填）">{{ f.get('confounder_note') or '' }}</textarea>
+              <input type="text" class="inline-table-input" style="margin-top:4px;" name="find_{{ f_idx }}_observation_ids" value="{{ (f.get('observation_ids') or [])|join(', ') }}" placeholder="关联 OBS（如 OBS01）">
             </td>
           </tr>
           {% endfor %}
@@ -869,7 +870,7 @@
                 </td>
                 <td>
                   <span class="val-num">{% if m.get('is_approx') %}<span class="badge badge-approx" title="约值/估算">≈ 约</span> {% endif %}{{ m.value_text }} {{ m.unit }}</span>
-                  {% if m.get('uncertainty') %}<span class="meta mono">± {{ m.uncertainty }}</span>{% endif %}
+                  {% if m.get('uncertainty') %}<span class="meta mono">{{ m.uncertainty if m.uncertainty.startswith('±') else '± ' ~ m.uncertainty }}</span>{% endif %}
                   {% if m.get('replicates') %}<span class="badge badge-rep">{{ m.replicates }}</span>{% endif %}
                   <span class="badge badge-origin-{{ m_origin }}">{{ data_origin_labels.get(m_origin, m_origin) }}</span>
                   {% if m.baseline_delta %}<br><span class="delta-tag">{{ m.baseline_delta }}</span>{% endif %}
