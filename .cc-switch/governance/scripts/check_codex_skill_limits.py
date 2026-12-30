@@ -17,11 +17,11 @@ description authored for them silently breaks Codex reuse. This check makes that
 failure a visible gate. It does NOT rewrite descriptions (that's authoring work
 in the skill repo) — it reports which skills exceed the limit so they get fixed.
 
-Scope: every `.cursor/skills/*/SKILL.md` reachable from cwd. Self-skips when no skills are found.
+Scope: every `.agents/skills/*/SKILL.md` and `.cursor/skills/*/SKILL.md` reachable from cwd. Self-skips when no skills are found.
 
 Usage:
-  check_codex_skill_limits.py                 # scan ./.cursor/skills
-  check_codex_skill_limits.py --root PATH     # scan PATH/.cursor/skills or PATH/*/SKILL.md
+  check_codex_skill_limits.py                 # scan ./.agents/skills and ./.cursor/skills
+  check_codex_skill_limits.py --root PATH     # scan PATH/.agents/skills, PATH/.cursor/skills, or PATH/*/SKILL.md
   check_codex_skill_limits.py --self-test
 """
 from __future__ import annotations
@@ -78,9 +78,13 @@ DESCRIPTION_MAX = 1024
 
 
 def discover(root: pathlib.Path) -> list[pathlib.Path]:
-    skills_dir = root / ".cursor" / "skills"
-    if skills_dir.is_dir():
-        return sorted(skills_dir.glob("*/SKILL.md"))
+    skill_dirs = [root / ".agents" / "skills", root / ".cursor" / "skills"]
+    existing = [d for d in skill_dirs if d.is_dir()]
+    if existing:
+        found: set[pathlib.Path] = set()
+        for d in existing:
+            found.update(d.glob("*/SKILL.md"))
+        return sorted(found)
     # Allow pointing --root straight at a skills collection directory.
     return sorted(root.glob("*/SKILL.md"))
 
@@ -123,7 +127,9 @@ def invalid_frontmatter(files: list[pathlib.Path]) -> list[str]:
 def run(root: pathlib.Path) -> int:
     files = discover(root)
     if not files:
-        print(f"[{PREFIX}] skip: no .cursor/skills/*/SKILL.md under {root}")
+        print(
+            f"[{PREFIX}] skip: no .agents/skills/*/SKILL.md or .cursor/skills/*/SKILL.md under {root}"
+        )
         return 0
     fm_issues = invalid_frontmatter(files)
     if fm_issues:
@@ -148,16 +154,25 @@ def _self_test() -> int:
     failures: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
-        skills = root / ".cursor" / "skills"
-        (skills / "ok").mkdir(parents=True)
-        (skills / "toolong").mkdir(parents=True)
-        (skills / "ok" / "SKILL.md").write_text(
+        agents_skills = root / ".agents" / "skills"
+        cursor_skills = root / ".cursor" / "skills"
+        (agents_skills / "ok").mkdir(parents=True)
+        (cursor_skills / "toolong").mkdir(parents=True)
+        (agents_skills / "ok" / "SKILL.md").write_text(
             "---\nname: ok\ndescription: short and fine\n---\nbody\n", encoding="utf-8"
         )
         long_desc = "x" * (DESCRIPTION_MAX + 5)
-        (skills / "toolong" / "SKILL.md").write_text(
+        (cursor_skills / "toolong" / "SKILL.md").write_text(
             f"---\nname: toolong\ndescription: {long_desc}\n---\nbody\n", encoding="utf-8"
         )
+        discovered = {p.relative_to(root).as_posix() for p in discover(root)}
+        expected_discovered = {
+            ".agents/skills/ok/SKILL.md",
+            ".cursor/skills/toolong/SKILL.md",
+        }
+        if discovered != expected_discovered:
+            failures.append(f"discover(root): expected {expected_discovered}, got {discovered}")
+
         bad = overlong(discover(root))
         names = {f.parent.name for f, _ in bad}
         if names != {"toolong"}:
@@ -166,14 +181,14 @@ def _self_test() -> int:
             failures.append("run() should fail when a description is over the limit")
 
         # All-clean tree passes.
-        (skills / "toolong" / "SKILL.md").write_text(
+        (cursor_skills / "toolong" / "SKILL.md").write_text(
             "---\nname: toolong\ndescription: now short\n---\nbody\n", encoding="utf-8"
         )
         if run(root) != 0:
             failures.append("run() should pass when all descriptions are within limit")
 
-        (skills / "bombad").mkdir(parents=True)
-        (skills / "bombad" / "SKILL.md").write_bytes(
+        (agents_skills / "bombad").mkdir(parents=True)
+        (agents_skills / "bombad" / "SKILL.md").write_bytes(
             b"\xef\xbb\xbf---\nname: bombad\ndescription: has bom\n---\nbody\n"
         )
         if run(root) == 0:

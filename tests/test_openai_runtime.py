@@ -827,3 +827,164 @@ def test_db_and_web_endpoint_protocol_roundtrip(tmp_path: Path, monkeypatch):
             subprocess.run(
                 [pg_ctl, "-D", str(pg_dir), "-m", "immediate", "stop"], capture_output=True
             )
+
+
+def test_openai_responses_and_chat_multi_turn_usage_cost():
+    final_json = {
+        "precision_rate": 1.0,
+        "recall_rate": 1.0,
+        "summary": "ok",
+        "flagged_items": [],
+        "missed_candidates": [],
+    }
+
+    def _setup(work_dir: Path) -> None:
+        (work_dir / "source").mkdir(parents=True)
+        (work_dir / "source" / "fulltext.md").write_text("hello", encoding="utf-8")
+
+    # 1. Responses multi-turn usage.cost summation
+    resp_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(
+                {
+                    "id": "resp_1",
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "function_call",
+                            "call_id": "call_1",
+                            "name": "Read",
+                            "arguments": json.dumps({"file_path": "source/fulltext.md"}),
+                        }
+                    ],
+                    "usage": {"input_tokens": 100, "output_tokens": 10, "cost": 0.012345},
+                }
+            ),
+            _FakeHTTPResponse(
+                {
+                    "id": "resp_2",
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [{"type": "output_text", "text": json.dumps(final_json)}],
+                        }
+                    ],
+                    "usage": {"input_tokens": 200, "output_tokens": 20, "cost": 0.023456},
+                }
+            ),
+        ]
+    )
+    env_resp, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "核验",
+        schemas.AUDIT_REPORT_SCHEMA,
+        _setup,
+        protocol="openai_responses",
+        model="gpt-5",
+        endpoint="https://api.tokenkey.dev",
+        api_key="sk-test",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="low",
+        system_prompt="",
+        opener_factory=lambda _p: resp_opener,
+    )
+    assert env_resp["total_cost_usd"] == 0.035801
+
+    # 2. Chat multi-turn usage.cost + top-level body.cost fallback
+    chat_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(
+                {
+                    "id": "chat_1",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "tc_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "Read",
+                                            "arguments": json.dumps(
+                                                {"file_path": "source/fulltext.md"}
+                                            ),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 5, "cost": 0.005},
+                }
+            ),
+            _FakeHTTPResponse(
+                {
+                    "id": "chat_2",
+                    "choices": [
+                        {"message": {"role": "assistant", "content": json.dumps(final_json)}}
+                    ],
+                    "usage": {"prompt_tokens": 80, "completion_tokens": 10},
+                    "cost": 0.0075,
+                }
+            ),
+        ]
+    )
+    env_chat, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "核验",
+        schemas.AUDIT_REPORT_SCHEMA,
+        _setup,
+        protocol="openai_chat",
+        model="gpt-5",
+        endpoint="https://api.tokenkey.dev",
+        api_key="sk-test",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="low",
+        system_prompt="",
+        opener_factory=lambda _p: chat_opener,
+    )
+    assert env_chat["total_cost_usd"] == 0.0125
+
+    # 3. None when cost is absent (and invalid values ignored)
+    no_cost_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(
+                {
+                    "id": "resp_none",
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [{"type": "output_text", "text": json.dumps(final_json)}],
+                        }
+                    ],
+                    "usage": {"input_tokens": 10, "output_tokens": 5, "cost": True},
+                    "cost": -1.0,
+                }
+            )
+        ]
+    )
+    env_none, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "核验",
+        schemas.AUDIT_REPORT_SCHEMA,
+        _setup,
+        protocol="openai_responses",
+        model="gpt-5",
+        endpoint="https://api.tokenkey.dev",
+        api_key="sk-test",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="low",
+        system_prompt="",
+        opener_factory=lambda _p: no_cost_opener,
+    )
+    assert env_none["total_cost_usd"] is None

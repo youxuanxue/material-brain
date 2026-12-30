@@ -16,6 +16,7 @@ import base64
 import fnmatch
 import http.client
 import json
+import math
 import os
 import re
 import socket
@@ -817,8 +818,30 @@ def _extract_chat_text(message: dict[str, Any]) -> str:
     return ""
 
 
-def _failed_prov(usage: dict[str, int]) -> dict | None:
-    return {"usage": dict(usage), "total_cost_usd": None} if usage else None
+def _accumulate_usage_cost(cost_acc: list[float], body: Any) -> None:
+    if not isinstance(body, dict):
+        return
+    usage = body.get("usage")
+    val = usage.get("cost") if isinstance(usage, dict) else None
+    if val is None:
+        val = body.get("cost")
+    if (
+        isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and math.isfinite(val)
+        and val >= 0
+    ):
+        cost_acc.append(float(val))
+
+
+def _sum_usage_cost(cost_acc: list[float]) -> float | None:
+    return round(sum(cost_acc), 6) if cost_acc else None
+
+
+def _failed_prov(usage: dict[str, int], total_cost_usd: float | None = None) -> dict | None:
+    if not usage and total_cost_usd is None:
+        return None
+    return {"usage": dict(usage), "total_cost_usd": total_cost_usd}
 
 
 def invoke_openai_sandbox_endpoint(
@@ -854,6 +877,7 @@ def invoke_openai_sandbox_endpoint(
     tool_defs = _build_tool_definitions(tools, wire_format=wire_protocol)
     instructions = _build_instructions(system_prompt, tools)
     usage_acc: dict[str, int] = {}
+    cost_acc: list[float] = []
     turns_used = 0
 
     with tempfile.TemporaryDirectory(prefix="mb-agent-sandbox-") as tmp:
@@ -894,22 +918,23 @@ def invoke_openai_sandbox_endpoint(
                     api_key=api_key,
                     deadline=deadline,
                     timeout_total=float(timeout),
-                    failed_provenance=_failed_prov(usage_acc),
+                    failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                 )
                 _accumulate_responses_usage(usage_acc, body.get("usage"))
+                _accumulate_usage_cost(cost_acc, body)
 
                 if body.get("error"):
                     err_detail = _redact_secret(str(body["error"]), api_key)[:320]
                     raise _make_agent_error(
                         "AGENT_FAILED",
                         f"Responses API 错误: {err_detail}",
-                        failed_provenance=_failed_prov(usage_acc),
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     )
                 if body.get("status") == "failed":
                     raise _make_agent_error(
                         "AGENT_FAILED",
                         "Responses API 返回 failed 状态",
-                        failed_provenance=_failed_prov(usage_acc),
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     )
 
                 output_items = body.get("output") if isinstance(body.get("output"), list) else []
@@ -927,7 +952,7 @@ def invoke_openai_sandbox_endpoint(
                     raise _make_agent_error(
                         "AGENT_MAX_TURNS",
                         f"Agent 工具调用超过最大轮次限制（{max_turns} 轮）",
-                        failed_provenance=_failed_prov(usage_acc),
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     )
 
                 # Echo clean function_call items, then emit all matching function_call_output items
@@ -1003,30 +1028,31 @@ def invoke_openai_sandbox_endpoint(
                     api_key=api_key,
                     deadline=deadline,
                     timeout_total=float(timeout),
-                    failed_provenance=_failed_prov(usage_acc),
+                    failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                 )
                 _accumulate_chat_usage(usage_acc, body.get("usage"))
+                _accumulate_usage_cost(cost_acc, body)
 
                 if body.get("error"):
                     err_detail = _redact_secret(str(body["error"]), api_key)[:320]
                     raise _make_agent_error(
                         "AGENT_FAILED",
                         f"Chat Completions API 错误: {err_detail}",
-                        failed_provenance=_failed_prov(usage_acc),
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     )
                 choices = body.get("choices")
                 if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                     raise _make_agent_error(
                         "AGENT_INVALID_JSON",
                         "Chat Completions 响应缺少 choices",
-                        failed_provenance=_failed_prov(usage_acc),
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     )
                 message = choices[0].get("message")
                 if not isinstance(message, dict):
                     raise _make_agent_error(
                         "AGENT_INVALID_JSON",
                         "Chat Completions 响应缺少 message",
-                        failed_provenance=_failed_prov(usage_acc),
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     )
                 tool_calls = message.get("tool_calls")
                 if not isinstance(tool_calls, list) or not tool_calls:
@@ -1037,7 +1063,7 @@ def invoke_openai_sandbox_endpoint(
                     raise _make_agent_error(
                         "AGENT_MAX_TURNS",
                         f"Agent 工具调用超过最大轮次限制（{max_turns} 轮）",
-                        failed_provenance=_failed_prov(usage_acc),
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     )
 
                 messages.append(
@@ -1091,7 +1117,7 @@ def invoke_openai_sandbox_endpoint(
         raise _make_agent_error(
             "AGENT_INVALID_JSON",
             f"Agent 未返回合法 JSON 结构化结果: {exc}",
-            failed_provenance=_failed_prov(usage_acc),
+            failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
         ) from None
 
     duration_ms = round((time.monotonic() - started) * 1000)
@@ -1102,7 +1128,7 @@ def invoke_openai_sandbox_endpoint(
         "turns": turns_used,
         "structured_output": output,
         "usage": usage_acc,
-        "total_cost_usd": None,
+        "total_cost_usd": _sum_usage_cost(cost_acc),
         "_page_image_count": page_image_count,
         "_images_loaded": images_loaded,
         "_protocol": wire_protocol,

@@ -24,7 +24,7 @@ def staged_paths() -> list[str]:
     points at the temporary index for pathspec/partial commits, so this
     reflects exactly what is about to be committed. On a branch's first
     commit `base...HEAD` is empty while this is not — checks that only read
-    the committed range silently pass staged high-risk changes.
+    the committed range silently pass staged changes.
     """
     out = run_git(["diff", "--cached", "--name-only"])
     return [line.strip() for line in out.splitlines() if line.strip()]

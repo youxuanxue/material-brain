@@ -365,6 +365,7 @@ class _FakeConn:
         self.domain_info = domain_info
         self.settings = settings
         self.commits = 0
+        self.last_update_params: tuple | None = None
 
     def execute(self, sql: str, params=()):
         s = " ".join(sql.split()).lower()
@@ -386,6 +387,7 @@ class _FakeConn:
                 return _FakeCursor([dict(m)])
             return _FakeCursor([])
         if s.startswith("update materials set"):
+            self.last_update_params = params
             title, parsed_md, origin_kind, ref_j, draft_j, audit_j, mid, sha = params
             m = self.materials.get(mid)
             if not m or m["file_sha256"] != sha:
@@ -1024,3 +1026,42 @@ def test_refusion_quality_metrics_and_origin_kind_sync(
     apply_res = curated_fusion.apply_refusion_bundle(conn, bundle_no_ok)
     assert apply_res["applied"] == 1
     assert materials["mat-q"]["origin_kind"] == "dual_fusion"
+
+
+def test_apply_item_to_db_preserves_sql_null_for_none_reference_payload() -> None:
+    materials = {
+        "mat-upload": {
+            "material_id": "mat-upload",
+            "domain_code": "separator-coating",
+            "domain_codes": ["separator-coating"],
+            "title": "Upload Paper",
+            "file_name": "upload.pdf",
+            "file_sha256": "sha-upload",
+            "file_bytes": b"%PDF-1.4-upload",
+            "origin_kind": "upload",
+            "status": "confirmed",
+            "revision": 2,
+            "parsed_markdown": "## Page 1\n\nupload",
+            "reference_payload": None,
+            "three_layer_draft": _sample_draft(1),
+            "audit_report": None,
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "updated_at": datetime(2026, 1, 1, tzinfo=UTC),
+        }
+    }
+    conn = _FakeConn(materials, {"domain_code": "separator-coating"}, {})
+    item = {
+        "material_id": "mat-upload",
+        "file_sha256": "sha-upload",
+        "origin_kind": "upload",
+        "reference_payload": None,
+        "three_layer_draft": _sample_draft(2),
+        "audit_report": {"schema_valid": True},
+    }
+
+    status = curated_fusion._apply_item_to_db(conn, item)
+    assert status == "applied"
+    assert conn.last_update_params is not None
+    assert conn.last_update_params[3] is None
+    assert materials["mat-upload"]["reference_payload"] is None
+    assert materials["mat-upload"]["origin_kind"] == "upload"

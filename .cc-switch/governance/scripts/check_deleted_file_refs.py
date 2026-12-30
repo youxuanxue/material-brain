@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Block file deletions that leave dangling references in build/packaging config or repo docs/CI/rules.
 
-Trigger: a commit/diff deletes file X, but build-config, docs/README, .github/, or
-.cursor/rules/ still references X by path. preflight passes locally won't catch
-this — the wheel builder / package manager / CI will at build or review time.
+Trigger: a commit/diff deletes file X, but build-config, docs/README, .github/,
+.agents/rules/, .agents/skills/, or .cursor/rules/ still references X by path.
+preflight passes locally won't catch this — the wheel builder / package manager /
+CI will at build or review time.
 
 Rationale: mechanical preflight hardening for consumer projects.
 """
@@ -94,12 +95,14 @@ def find_frontmatter_md_files(repo_root: pathlib.Path) -> list[pathlib.Path]:
 
 
 def find_repo_doc_and_ci_files(repo_root: pathlib.Path) -> list[pathlib.Path]:
-    """Active root entry docs, .github workflows/docs, and .cursor/rules files."""
+    """Active root entry docs, .github workflows/docs, .agents/rules, .agents/skills, and .cursor/rules files."""
     candidates: list[pathlib.Path] = []
     for pattern in ("README.md", "README_*.md", "README-*.md", "CONTRIBUTING.md", "CLAUDE.md", "AGENTS.md"):
         candidates.extend(repo_root.glob(pattern))
     for sub, patterns in (
         (".github", ("*.yml", "*.yaml", "*.md")),
+        (".agents/rules", ("*.md",)),
+        (".agents/skills", ("*.md",)),
         (".cursor/rules", ("*.mdc", "*.md")),
     ):
         d = repo_root / sub
@@ -185,13 +188,19 @@ def _self_test() -> int:
         if no_hits:
             failures.append(f"scan_file_for_refs boundary FP: expected no hit, got {no_hits}")
 
-        # Root docs, .github/, and .cursor/rules/ discovery (excluding CHANGELOG.md)
-        (root / "README.md").write_text("Run `scripts/old_tool.py`.\n", encoding="utf-8")
+        # Root docs, .github/, .agents/rules/, .agents/skills/, and .cursor/rules/ discovery (excluding CHANGELOG.md)
+        (root / "README.md").write_text("Run `sample/old_tool.py`.\n", encoding="utf-8")
         (root / "README_ZH.md").write_text("说明\n", encoding="utf-8")
-        (root / "CHANGELOG.md").write_text("Removed `scripts/old_tool.py`.\n", encoding="utf-8")
+        (root / "CHANGELOG.md").write_text("Removed `sample/old_tool.py`.\n", encoding="utf-8")
         gh = root / ".github" / "workflows"
         gh.mkdir(parents=True)
-        (gh / "ci.yml").write_text("run: python3 scripts/old_tool.py\n", encoding="utf-8")
+        (gh / "ci.yml").write_text("run: python3 sample/old_tool.py\n", encoding="utf-8")
+        agents_rules = root / ".agents" / "rules"
+        agents_rules.mkdir(parents=True)
+        (agents_rules / "sample.md").write_text("rule\n", encoding="utf-8")
+        agents_skills = root / ".agents" / "skills" / "demo"
+        agents_skills.mkdir(parents=True)
+        (agents_skills / "SKILL.md").write_text("skill\n", encoding="utf-8")
         rules = root / ".cursor" / "rules"
         rules.mkdir(parents=True)
         (rules / "sample.mdc").write_text("rule\n", encoding="utf-8")
@@ -201,14 +210,16 @@ def _self_test() -> int:
             "README.md",
             "README_ZH.md",
             ".github/workflows/ci.yml",
+            ".agents/rules/sample.md",
+            ".agents/skills/demo/SKILL.md",
             ".cursor/rules/sample.mdc",
         }
         if discovered != expected_discovered:
             failures.append(f"find_repo_doc_and_ci_files: expected {expected_discovered}, got {discovered}")
 
         for rel in ("README.md", ".github/workflows/ci.yml"):
-            ref_hits = scan_file_for_refs(root / rel, ["scripts/old_tool.py"], root)
-            if len(ref_hits) != 1 or ref_hits[0][0] != "scripts/old_tool.py":
+            ref_hits = scan_file_for_refs(root / rel, ["sample/old_tool.py"], root)
+            if len(ref_hits) != 1 or ref_hits[0][0] != "sample/old_tool.py":
                 failures.append(f"scan_file_for_refs in {rel}: expected 1 hit, got {ref_hits}")
 
     if failures:
@@ -292,7 +303,8 @@ def main() -> int:
         "check_deleted_file_refs",
         (
             "deleted files still referenced in build/packaging config, docs/README, "
-            ".github/, or .cursor/rules/ — fix the reference(s) or restore the file"
+            ".github/, .agents/rules/, .agents/skills/, or .cursor/rules/ — fix the "
+            "reference(s) or restore the file"
         ),
         *details,
     )

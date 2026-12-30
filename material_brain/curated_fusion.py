@@ -1131,7 +1131,7 @@ def _apply_item_to_db(conn, item: dict[str, Any]) -> str:
             item.get("title") or "",
             item.get("parsed_markdown") or "",
             target_origin_kind,
-            Jsonb(item["reference_payload"]),
+            Jsonb(ref_payload) if ref_payload is not None else None,
             Jsonb(item["three_layer_draft"]),
             Jsonb(item["audit_report"]),
             mat_id,
