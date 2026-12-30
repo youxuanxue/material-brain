@@ -152,7 +152,22 @@ def _format_ingredient_entry(ing: dict) -> str:
     parts = [p for p in (label, amt) if p]
     if unit and (not amt or unit.lower() not in amt.lower()):
         parts.append(unit)
-    return " ".join(parts).strip()
+    prop_parts: list[str] = []
+    for prop_item in ing.get("properties") or []:
+        if not isinstance(prop_item, dict):
+            continue
+        p_name = str(prop_item.get("prop") or "").strip()
+        p_val = str(prop_item.get("value_text") or "").strip()
+        if not p_val and prop_item.get("value_num") is not None:
+            p_val = f"{prop_item['value_num']:g}"
+        p_unit = str(prop_item.get("unit") or "").strip()
+        if p_name and p_val:
+            p_str = f"{p_name}: {p_val} {p_unit}".strip() if p_unit else f"{p_name}: {p_val}"
+            prop_parts.append(p_str)
+    base = " ".join(parts).strip()
+    if prop_parts:
+        return f"{base} [{', '.join(prop_parts)}]".strip()
+    return base
 
 
 def _format_process_param_entry(pp: dict, *, include_stage: bool = True) -> str:
@@ -348,6 +363,15 @@ def build_library_wide_table(
                             str(ing.get("unit") or ""),
                         ]
                     )
+                    for prop_item in ing.get("properties") or []:
+                        if isinstance(prop_item, dict):
+                            haystack_parts.extend(
+                                [
+                                    str(prop_item.get("prop") or ""),
+                                    str(prop_item.get("value_text") or ""),
+                                    str(prop_item.get("unit") or ""),
+                                ]
+                            )
                 for pp in sample["process_params"]:
                     haystack_parts.extend(
                         [
@@ -368,6 +392,8 @@ def build_library_wide_table(
                             schemas.humanize_metric(clean_m),
                             str(m.get("value_text", "")),
                             str(m.get("unit", "")),
+                            str(m.get("uncertainty") or ""),
+                            str(m.get("replicates") or ""),
                             schemas.humanize_conditions(str(m.get("conditions", ""))),
                             schemas.DATA_ORIGIN_LABELS.get(origin, ""),
                             schemas.MEASUREMENT_OBJECT_LABELS.get(m_obj_raw, ""),
@@ -395,15 +421,34 @@ def build_library_wide_table(
                 raw_val = str(m.get("value_text", "")).strip()
                 raw_unit = str(m.get("unit", "")).strip() or extracted_u
                 num_val, norm_u = normalize_numeric_value(raw_val, raw_unit)
+                if (
+                    num_val is None
+                    and isinstance(m.get("value_num"), (int, float))
+                    and not isinstance(m.get("value_num"), bool)
+                ):
+                    num_val = float(m["value_num"])
                 canon_val, canon_u = canonicalize_value_and_unit(num_val, norm_u, metric=m_name)
                 val_disp = (
                     f"{canon_val:g}"
                     if canon_val is not None and abs(canon_val) >= 1e-3 and abs(canon_val) < 1e6
                     else raw_val
                 )
+                if (
+                    m.get("is_approx") is True
+                    and val_disp
+                    and not val_disp.startswith(("≈", "~", "约"))
+                ):
+                    val_disp = f"≈{val_disp}"
                 cond_disp = schemas.humanize_conditions(str(m.get("conditions", "")).strip())
                 origin = schemas.infer_data_origin(m)
                 cell_text = f"{val_disp} {canon_u}".strip()
+                unc = str(m.get("uncertainty") or "").strip()
+                if unc:
+                    unc_disp = unc if unc.startswith("±") else f"±{unc}"
+                    cell_text = f"{cell_text} ({unc_disp})"
+                reps = str(m.get("replicates") or "").strip()
+                if reps and reps not in cond_disp:
+                    cell_text = f"{cell_text} [{reps}]"
                 if origin == "model_predicted":
                     cell_text = f"{cell_text} [模型预测]"
                 elif (
@@ -414,6 +459,14 @@ def build_library_wide_table(
                     cell_text = f"{cell_text} [图表估读]"
                 elif origin == "derived" and "推导计算" not in cond_disp:
                     cell_text = f"{cell_text} [推导计算]"
+                elif (
+                    origin == "vendor_spec"
+                    and "厂商规格" not in cond_disp
+                    and "厂商/材料规格" not in cond_disp
+                ):
+                    cell_text = f"{cell_text} [厂商/材料规格]"
+                elif origin == "text_reported" and "正文报告" not in cond_disp:
+                    cell_text = f"{cell_text} [正文报告]"
                 basis = str(m.get("measurement_basis") or "").strip()
                 if basis and basis not in cond_disp:
                     cell_text = f"{cell_text} [{basis}]"

@@ -1661,3 +1661,301 @@ def test_export_splits_multi_object_metrics_and_annotates_basis_and_test_system(
     assert row0["孔隙率(复合隔膜)"] == "52 %"
     assert "[MD, 1h]" in row0["热收缩率"]
     assert "[LCO/Li半电池]" in row0["容量保持率"]
+
+
+def _assert_all_objects_closed(node: object, path: str = "root") -> None:
+    if isinstance(node, dict):
+        node_type = node.get("type")
+        is_obj = node_type == "object" or (isinstance(node_type, list) and "object" in node_type)
+        if is_obj:
+            assert node.get("additionalProperties") is False, (
+                f"{path} must set additionalProperties: False"
+            )
+        for k, v in node.items():
+            _assert_all_objects_closed(v, f"{path}.{k}")
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            _assert_all_objects_closed(item, f"{path}[{idx}]")
+
+
+def test_step_a_plus_schema_strict_and_r2_r4_r6_r8_r9_r10():
+    _assert_all_objects_closed(schemas.THREE_LAYER_SCHEMA)
+
+    # R4: DATA_ORIGIN_VALUES & infer_data_origin
+    assert "text_reported" in schemas.DATA_ORIGIN_VALUES
+    assert "vendor_spec" in schemas.DATA_ORIGIN_VALUES
+    assert schemas.DATA_ORIGIN_LABELS["text_reported"] == "正文报告"
+    assert schemas.DATA_ORIGIN_LABELS["vendor_spec"] == "厂商/材料规格"
+    assert schemas.infer_data_origin({"conditions": "商用规格"}) == "vendor_spec"
+    assert schemas.infer_data_origin({"conditions": "供应商规格"}) == "vendor_spec"
+    assert schemas.infer_data_origin({"conditions": "vendor_spec"}) == "vendor_spec"
+    assert schemas.infer_data_origin({"conditions": "正文报告"}) == "text_reported"
+    assert schemas.infer_data_origin({"conditions": "正文说明"}) == "text_reported"
+    assert schemas.infer_data_origin({"conditions": "text_reported"}) == "text_reported"
+    assert schemas.infer_data_origin({"value_text": "≈12.5", "conditions": ""}) == "plot_estimated"
+
+    doc = sample_three_layer("Step A+ 综合测试")
+    # R2: ingredients[].properties[]
+    doc["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "PE 基膜",
+            "role": "基膜",
+            "grade": "Celgard 2400",
+            "specs": "厚度 25 um, 孔隙率 41%",
+            "amount_text": "1",
+            "unit": "层",
+            "is_variable": False,
+            "properties": [
+                {"prop": "厚度", "value_text": "25", "unit": "μm"},
+                {"prop": "孔隙率", "value_text": "0", "unit": "%", "value_num": 0},
+            ],
+        }
+    ]
+    # R6: measurements value_num, is_approx, uncertainty, replicates
+    doc["measurements"] = [
+        {
+            "measurement_id": "m1",
+            "unit_id": "u1",
+            "sample_id": "s2",
+            "metric": "热收缩率",
+            "value_text": "≈5.2",
+            "unit": "%",
+            "conditions": "140°C, 30 min",
+            "baseline_delta": "-40 pct",
+            "uncertainty": "0.3",
+            "replicates": "n=3",
+            "locator_ids": ["l1"],
+        },
+        {
+            "measurement_id": "m2",
+            "unit_id": "u1",
+            "sample_id": "s1",
+            "metric": "厚度",
+            "value_text": "approx. 25",
+            "unit": "μm",
+            "conditions": "厂商规格",
+            "baseline_delta": "",
+            "locator_ids": ["l1"],
+        },
+    ]
+    # R10: observations[]
+    doc["test_systems"] = [
+        {"system_id": "ts1", "name": "对称电池", "system_type": "symmetric_cell"}
+    ]
+    doc["observations"] = [
+        {
+            "observation_id": "obs1",
+            "unit_id": "u1",
+            "sample_ids": ["s1", "s2"],
+            "method": "FE-SEM",
+            "observation_object": "coating_layer",
+            "summary": "Al2O3 颗粒均匀覆盖 PE 表面微孔。",
+            "conditions": "表面形貌",
+            "test_system_id": "ts1",
+            "locator_ids": ["l1"],
+        }
+    ]
+    # R8 & R9: evidence_quality & observation_ids & author_speculation check
+    doc["findings"] = [
+        {
+            "finding_id": "f1",
+            "unit_id": "u1",
+            "relation_to_l1": "supports",
+            "statement": "Al2O3 涂层抑制热收缩。",
+            "conditions": "140°C",
+            "assessment": "supported",
+            "assessment_rationale": "有对照实测与 SEM 形貌支撑",
+            "evidence_quality": {
+                "evidence_type": "定量实测+SEM表征",
+                "control_adequacy": "有Bare PE对照",
+                "repeatability": "n=3",
+                "variable_control": "仅涂层变量",
+                "consistency": "与形貌一致",
+                "applicability": "140°C 30 min",
+            },
+            "claim_type": "experimental_finding",
+            "measurement_ids": ["m1"],
+            "observation_ids": ["obs1"],
+            "locator_ids": ["l1"],
+        },
+        {
+            "finding_id": "f2",
+            "unit_id": "u1",
+            "relation_to_l1": "qualifies",
+            "statement": "推测极性基团增强了界面润湿。",
+            "conditions": "常温",
+            "assessment": "supported_limited",
+            "assessment_rationale": "作者推测",
+            "claim_type": "author_speculation",
+            "measurement_ids": [],
+            "locator_ids": ["l1"],
+        },
+    ]
+
+    schemas.sanitize_three_layer_metrics(doc)
+    assert schemas.validate_three_layer(doc) == []
+
+    # Check sanitize results
+    ing_props = doc["study_units"][0]["samples"][0]["ingredients"][0]["properties"]
+    assert ing_props[0]["value_num"] == 25.0
+    assert ing_props[1]["value_num"] == 0
+    assert doc["measurements"][0]["data_origin"] == "plot_estimated"
+    assert doc["measurements"][0]["is_approx"] is True
+    assert doc["measurements"][0]["value_num"] == 5.2
+    assert doc["measurements"][0]["value_text"] == "≈5.2"
+    assert doc["measurements"][1]["data_origin"] == "vendor_spec"
+    assert doc["measurements"][1]["is_approx"] is True
+    assert doc["measurements"][1]["value_num"] == 25.0
+
+    # Check diagnose_step_a_quality
+    diag = schemas.diagnose_step_a_quality(doc)
+    stats = diag["stats"]
+    assert stats["observations_count"] == 1
+    assert stats["ingredient_properties_count"] == 2
+    assert stats["numeric_value_coverage"] == 1.0
+    assert stats["evidence_quality_coverage"] == 0.5
+    assert stats["speculation_overrated_count"] == 1
+    assert any("supported_limited" in w for w in diag["warnings"])
+
+
+def test_step_a_plus_validation_errors():
+    # Invalid ingredient property
+    bad_prop = sample_three_layer()
+    bad_prop["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "PE",
+            "role": "基膜",
+            "grade": "",
+            "amount_text": "1",
+            "unit": "层",
+            "is_variable": False,
+            "properties": [{"prop": "", "value_text": "10", "unit": "μm", "value_num": True}],
+        }
+    ]
+    errs = schemas.validate_three_layer(bad_prop)
+    assert any("prop" in e for e in errs)
+    assert any("value_num" in e for e in errs)
+
+    # Invalid measurement numeric/approx/uncertainty/replicates types
+    bad_meas = sample_three_layer()
+    bad_meas["measurements"][0]["value_num"] = True
+    bad_meas["measurements"][0]["is_approx"] = "yes"
+    bad_meas["measurements"][0]["uncertainty"] = 0.5
+    bad_meas["measurements"][0]["replicates"] = 3
+    errs = schemas.validate_three_layer(bad_meas)
+    assert any("value_num" in e for e in errs)
+    assert any("is_approx" in e for e in errs)
+    assert any("uncertainty" in e for e in errs)
+    assert any("replicates" in e for e in errs)
+
+    # Invalid evidence_quality
+    bad_eq = sample_three_layer()
+    bad_eq["findings"][0]["evidence_quality"] = {"evidence_type": 123, "unknown": "x"}
+    errs = schemas.validate_three_layer(bad_eq)
+    assert any("evidence_quality" in e and "未知字段" in e for e in errs)
+    assert any("evidence_type" in e for e in errs)
+
+    # Invalid observations & observation_ids closure
+    bad_obs = sample_three_layer()
+    bad_obs["observations"] = [
+        {
+            "observation_id": "obs1",
+            "unit_id": "u1",
+            "sample_ids": ["s999"],
+            "method": "SEM",
+            "observation_object": "invalid_obj",
+            "summary": "断面形貌",
+            "test_system_id": "ts_missing",
+            "locator_ids": ["l999"],
+        }
+    ]
+    bad_obs["findings"][0]["observation_ids"] = ["obs_missing"]
+    errs = schemas.validate_three_layer(bad_obs)
+    assert any("s999" in e for e in errs)
+    assert any("observation_object" in e for e in errs)
+    assert any("ts_missing" in e for e in errs)
+    assert any("l999" in e for e in errs)
+    assert any("obs_missing" in e for e in errs)
+
+
+def test_step_a_plus_prompts_and_export(monkeypatch):
+    from material_brain import export
+
+    ext_tpl = agent.DEFAULT_AGENT_PROFILES["material_extract"]["default_prompt_template"]
+    for kw in (
+        "properties[]",
+        "vendor_spec",
+        "text_reported",
+        "is_approx",
+        "value_num",
+        "uncertainty",
+        "replicates",
+        "observations[]",
+        "observation_ids",
+        "evidence_quality",
+        "supported_limited",
+    ):
+        assert kw in ext_tpl
+
+    audit_tpl = agent.DEFAULT_AGENT_PROFILES["material_audit"]["default_prompt_template"]
+    for kw in (
+        "properties[]",
+        "vendor_spec",
+        "text_reported",
+        "observations[]",
+        "evidence_quality",
+        "supported_limited",
+    ):
+        assert kw in audit_tpl
+
+    doc = sample_three_layer("Step A+ 导出测试")
+    doc["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "Al2O3",
+            "role": "功能填料",
+            "grade": "Nano",
+            "amount_text": "10",
+            "unit": "wt%",
+            "is_variable": True,
+            "properties": [{"prop": "D50", "value_text": "50", "unit": "nm", "value_num": 50}],
+        }
+    ]
+    doc["measurements"] = [
+        {
+            "measurement_id": "m1",
+            "unit_id": "u1",
+            "sample_id": "s1",
+            "metric": "porosity",
+            "value_text": "42",
+            "value_num": 42.0,
+            "is_approx": True,
+            "uncertainty": "1.5",
+            "replicates": "n=3",
+            "unit": "%",
+            "conditions": "",
+            "baseline_delta": "",
+            "data_origin": "vendor_spec",
+            "locator_ids": ["l1"],
+        }
+    ]
+    monkeypatch.setattr(
+        db,
+        "_confirmed_materials",
+        lambda conn, domain_code="", material_type="": [
+            {
+                "material_id": "MAT-PLUS-1",
+                "domain_name": "电池隔膜",
+                "domain_names": ["电池隔膜"],
+                "material_type": "paper",
+                "title": "Step A+ 导出",
+                "three_layer_draft": doc,
+            }
+        ],
+    )
+    headers, rows = export.build_library_wide_table(None)
+    row0 = dict(zip(headers, rows[0], strict=True))
+    assert "D50: 50 nm" in row0["配方·功能填料"]
+    assert "≈42 %" in row0["孔隙率"]
+    assert "(±1.5)" in row0["孔隙率"]
+    assert "[n=3]" in row0["孔隙率"]
+    assert "[厂商/材料规格]" in row0["孔隙率"]
