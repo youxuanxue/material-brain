@@ -101,8 +101,8 @@ a:hover { text-decoration: underline; }
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
-.split-view { display: grid; grid-template-columns: minmax(360px, 1fr) 10px minmax(300px, var(--preview-width, 42%)); gap: 0; align-items: start; }
-.split-view-text { grid-template-columns: minmax(360px, 1fr) 10px minmax(260px, var(--preview-width, 36%)); }
+.split-view { display: grid; grid-template-columns: minmax(360px, 1fr) 10px minmax(300px, min(var(--preview-width, 42%), calc(100% - 370px))); gap: 0; align-items: start; }
+.split-view-text { grid-template-columns: minmax(360px, 1fr) 10px minmax(260px, min(var(--preview-width, 36%), calc(100% - 370px))); }
 .split-view.is-preview-collapsed { grid-template-columns: minmax(0, 1fr); }
 .split-view > * { min-width: 0; }
 .split-resizer {

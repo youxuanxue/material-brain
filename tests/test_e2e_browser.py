@@ -999,7 +999,23 @@ def test_ux_preview_drawer_resizer_and_r1_r4_e2e(live_server: str):
                 "test_system_id": "ts_long",
                 "metric_direction": "higher_is_better",
                 "locator_ids": ["loc1", "loc2"],
-            }
+            },
+            {
+                "measurement_id": "M02",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "孔隙率",
+                "value_text": "45",
+                "value_num": 45,
+                "uncertainty": "±1.5",
+                "unit": "%",
+                "conditions": "25°C",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "measurement_object": "composite_separator",
+                "metric_direction": "target_range",
+                "locator_ids": ["loc1"],
+            },
         ],
         "observations": [
             {
@@ -1125,13 +1141,25 @@ def test_ux_preview_drawer_resizer_and_r1_r4_e2e(live_server: str):
             # Default state: #pdf-preview-pane is hidden, no #btn-toggle-wide-pdf
             assert page.locator("#btn-toggle-wide-pdf").count() == 0
             assert page.locator("#pdf-preview-pane").is_hidden()
+            assert page.locator("#btn-toggle-preview").get_attribute("aria-expanded") == "false"
             assert "is-preview-collapsed" in (
                 page.locator(".split-view").get_attribute("class") or ""
             )
 
-            # R4: fast_flag_repaired audit label
+            # R4: fast_flag_repaired audit label (both summary badge and expanded heading)
             audit_text = page.locator(".audit-fold-summary").inner_text()
             assert "轻修前存疑 1（已定点修订）" in audit_text
+            page.locator(".audit-fold-summary").click()
+            assert "轻修前存疑项" in page.locator(".audit-fold-body").inner_text()
+
+            # First click on #btn-toggle-preview triggers autoLoadFirst (loads page 1) & aria-expanded=true
+            page.locator("#btn-toggle-preview").click()
+            assert page.locator("#pdf-preview-pane").is_visible()
+            assert page.locator("#btn-toggle-preview").get_attribute("aria-expanded") == "true"
+            page.wait_for_function("() => document.getElementById('pdf-page-input')?.value === '1'")
+            page.locator("#btn-collapse-preview").click()
+            assert page.locator("#pdf-preview-pane").is_hidden()
+            assert page.locator("#btn-toggle-preview").get_attribute("aria-expanded") == "false"
 
             # R3: specs deduplication in Tab 1 when properties[] is present
             l1_text = page.locator("#detail-tab-l1").inner_text()
@@ -1142,9 +1170,9 @@ def test_ux_preview_drawer_resizer_and_r1_r4_e2e(live_server: str):
                 == "D50=200nm, 高纯 α-Al2O3（仅悬停不重复）"
             )
 
-            # Tab 2: R1 light stats & R2 badge containment
+            # Tab 2: R1 light stats (2 with uncertainty, 1 with replicates) & R2 badge containment
             page.locator('button[data-detail-tab="detail-tab-measurements"]').click()
-            assert "含误差 1 · 含平行样 1" in page.locator("#meas-quality-stat").inner_text()
+            assert "含误差 2 · 含平行样 1" in page.locator("#meas-quality-stat").inner_text()
             badge_overflow = page.evaluate(
                 """() => {
                     const tab = document.getElementById('detail-tab-measurements');
@@ -1170,12 +1198,6 @@ def test_ux_preview_drawer_resizer_and_r1_r4_e2e(live_server: str):
             assert page.locator("#split-resizer").is_visible()
             page.wait_for_function("() => document.getElementById('pdf-page-input')?.value === '2'")
 
-            # Collapse with #btn-collapse-preview, then expand with #btn-toggle-preview
-            page.locator("#btn-collapse-preview").click()
-            assert page.locator("#pdf-preview-pane").is_hidden()
-            page.locator("#btn-toggle-preview").click()
-            assert page.locator("#pdf-preview-pane").is_visible()
-
             # Drag #split-resizer with real mouse to resize left/right panes (delta >= 30px)
             before_box = page.locator("#pdf-preview-pane").bounding_box()
             resizer_box = page.locator("#split-resizer").bounding_box()
@@ -1189,6 +1211,14 @@ def test_ux_preview_drawer_resizer_and_r1_r4_e2e(live_server: str):
             after_box = page.locator("#pdf-preview-pane").bounding_box()
             assert after_box is not None
             assert abs(after_box["width"] - before_box["width"]) >= 30
+
+            saved_pct = page.evaluate("() => localStorage.getItem('mb.detail.previewWidth')")
+            assert saved_pct is not None and float(saved_pct) > 45.0
+            page.reload(wait_until="networkidle")
+            page.locator("#btn-toggle-preview").click()
+            reloaded_box = page.locator("#pdf-preview-pane").bounding_box()
+            assert reloaded_box is not None
+            assert abs(reloaded_box["width"] - after_box["width"]) <= 4.0
 
             # R4: Tab 3 shows F01 and F02 badges and row anchors
             page.locator('button[data-detail-tab="detail-tab-findings"]').click()

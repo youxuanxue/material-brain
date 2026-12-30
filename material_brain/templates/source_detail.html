@@ -640,7 +640,7 @@
       <div class="audit-fold-body">
         <p style="margin-top:10px;">{{ mat.audit_report.summary }}</p>
         {% if mat.audit_report.flagged_items %}
-        <h3>存疑待核对项（{{ mat.audit_report.flagged_items|length }}）</h3>
+        <h3>{% if mat.audit_report.fast_flag_repaired %}轻修前存疑项（{{ mat.audit_report.flagged_items|length }}，已定点修订）{% else %}存疑待核对项（{{ mat.audit_report.flagged_items|length }}）{% endif %}</h3>
         <ul>
           {% for item in mat.audit_report.flagged_items %}
           <li>第 {{ item.page }} 页：{{ item.issue }} — <span class="meta">建议：{{ item.suggested_fix }}</span></li>
@@ -1180,12 +1180,19 @@
     const toggleBtn = document.getElementById('btn-toggle-preview');
     const collapseBtn = document.getElementById('btn-collapse-preview');
     const STORAGE_KEY = 'mb.detail.previewWidth';
-    const DEFAULT_PCT = 42;
+    const DEFAULT_PCT = grid && grid.classList.contains('split-view-text') ? 36 : 42;
     const MIN_PCT = 24;
     const MAX_PCT = 68;
 
+    function maxAllowedPct() {
+      if (!grid) return MAX_PCT;
+      const w = grid.getBoundingClientRect().width;
+      if (w <= 0) return MAX_PCT;
+      return Math.max(MIN_PCT, Math.min(MAX_PCT, ((w - 370) / w) * 100));
+    }
+
     function clampPct(val) {
-      return Math.min(MAX_PCT, Math.max(MIN_PCT, val));
+      return Math.min(maxAllowedPct(), Math.max(MIN_PCT, val));
     }
 
     function applyPreviewWidth(pct, persist) {
@@ -1245,7 +1252,9 @@
         if (e.button !== 0) return;
         dragging = true;
         resizer.classList.add('is-dragging');
-        if (resizer.setPointerCapture) resizer.setPointerCapture(e.pointerId);
+        if (resizer.setPointerCapture) {
+          try { resizer.setPointerCapture(e.pointerId); } catch (_) {}
+        }
         e.preventDefault();
       });
       resizer.addEventListener('pointermove', (e) => {
@@ -1267,6 +1276,7 @@
       };
       resizer.addEventListener('pointerup', endDrag);
       resizer.addEventListener('pointercancel', endDrag);
+      resizer.addEventListener('lostpointercapture', endDrag);
       resizer.addEventListener('dblclick', () => {
         applyPreviewWidth(DEFAULT_PCT, true);
       });
