@@ -386,7 +386,7 @@ class _FakeConn:
                 return _FakeCursor([dict(m)])
             return _FakeCursor([])
         if s.startswith("update materials set"):
-            title, parsed_md, ref_j, draft_j, audit_j, mid, sha = params
+            title, parsed_md, origin_kind, ref_j, draft_j, audit_j, mid, sha = params
             m = self.materials.get(mid)
             if not m or m["file_sha256"] != sha:
                 return _FakeCursor(rowcount=0)
@@ -394,6 +394,8 @@ class _FakeConn:
                 m["title"] = title
             if parsed_md:
                 m["parsed_markdown"] = parsed_md
+            if origin_kind:
+                m["origin_kind"] = origin_kind
             m["reference_payload"] = ref_j.obj if hasattr(ref_j, "obj") else ref_j
             m["three_layer_draft"] = draft_j.obj if hasattr(draft_j, "obj") else draft_j
             m["audit_report"] = audit_j.obj if hasattr(audit_j, "obj") else audit_j
@@ -750,19 +752,31 @@ def test_audit_run_and_idempotent_apply(tmp_path: Path, monkeypatch: pytest.Monk
     assert res["failed"] == 0
     assert res["results"][0]["metrics_before"]["measurements"] == 1
     assert res["results"][0]["metrics_after"]["measurements"] == 4
+    for key in (
+        "observations_count",
+        "evidence_quality_ratio",
+        "speculation_overrated_count",
+        "vendor_spec_or_text_reported_count",
+        "ingredient_properties_count",
+        "approx_or_numeric_count",
+    ):
+        assert key in res["results"][0]["metrics_before"]
+        assert key in res["results"][0]["metrics_after"]
     assert len(captured_materials) == 1
     assert captured_materials[0]["reference_payload"]["fusion_mode"] == "dual_fusion"
     assert captured_materials[0]["reference_payload"]["main_page_count"] == 2
     assert captured_materials[0]["file_bytes"] == b"%PDF-1.4-unfused"
     assert captured_materials[0]["status"] == "confirmed"
     assert materials["mat-unfused"]["revision"] == 1  # not mutated until apply
+    assert materials["mat-unfused"]["origin_kind"] == "upload"
 
-    # Apply bundle (first time -> applied, revision 1 -> 2, status stays confirmed)
+    # Apply bundle (first time -> applied, revision 1 -> 2, status stays confirmed, origin_kind -> dual_fusion)
     apply_1 = curated_fusion.apply_refusion_bundle(conn, bundle_path)
     assert apply_1["applied"] == 1
     assert apply_1["skipped_idempotent"] == 0
     assert materials["mat-unfused"]["revision"] == 2
     assert materials["mat-unfused"]["status"] == "confirmed"
+    assert materials["mat-unfused"]["origin_kind"] == "dual_fusion"
     assert materials["mat-unfused"]["reference_payload"]["fusion_mode"] == "dual_fusion"
 
     # Apply bundle second time -> idempotent, revision remains 2
@@ -841,3 +855,162 @@ def test_cli_refusion_subcommands(
     cli_main.main()
     apply_out = json.loads(capsys.readouterr().out)
     assert apply_out["total"] == 0
+
+
+def test_refusion_quality_metrics_and_origin_kind_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xlsx = tmp_path / "quality.xlsx"
+    _build_test_xlsx(
+        xlsx,
+        [
+            _row_s(HEADERS),
+            _row_s(
+                [
+                    "q.pdf",
+                    "10.1/q",
+                    "Q",
+                    "2024",
+                    "PP",
+                    "120",
+                    "5 (MD)",
+                    "%",
+                    "Coating",
+                    "PVDF",
+                    "",
+                    "1:1",
+                    "",
+                    "%",
+                    "",
+                    "um",
+                    "1.0",
+                    "mS/cm",
+                    "2 (MD)",
+                    "%",
+                    "120",
+                ]
+            ),
+        ],
+    )
+
+    rich_draft = _sample_draft(2)
+    rich_draft["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "PVDF",
+            "role": "粘结剂",
+            "properties": [{"metric": "Mw", "value_text": "500k"}],
+        }
+    ]
+    rich_draft["study_units"][0]["samples"][0]["ingredient_properties"] = [
+        {"name": "SiO2", "metric": "D50", "value_text": "20 nm"}
+    ]
+    rich_draft["measurements"][0]["data_origin"] = "vendor_spec"
+    rich_draft["measurements"][0]["value_kind"] = "numeric"
+    rich_draft["observations"] = [
+        {"observation_id": "o-1", "data_origin": "text_reported", "value_kind": "approx"},
+        {"observation_id": "o-2", "data_origin": "table_measured", "value_kind": "qualitative"},
+    ]
+    rich_draft["findings"] = [
+        {
+            "finding_id": "f-1",
+            "claim_type": "experimental_finding",
+            "evidence_basis": "experimental",
+            "assessment": "supported",
+            "measurement_ids": ["m-1"],
+        },
+        {
+            "finding_id": "f-2",
+            "claim_type": "author_speculation",
+            "evidence_basis": "mechanistic_prior",
+            "assessment": "supported",
+            "measurement_ids": [],
+        },
+    ]
+
+    materials = {
+        "mat-q": {
+            "material_id": "mat-q",
+            "domain_code": "separator-coating",
+            "domain_codes": ["separator-coating"],
+            "title": "Q",
+            "file_name": "q.pdf",
+            "file_sha256": "sha-q",
+            "file_bytes": b"%PDF-1.4-q",
+            "origin_kind": "upload",
+            "status": "confirmed",
+            "revision": 1,
+            "parsed_markdown": "## Page 1\n\nq",
+            "reference_payload": None,
+            "three_layer_draft": _sample_draft(1),
+            "audit_report": None,
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "updated_at": datetime(2026, 1, 1, tzinfo=UTC),
+        }
+    }
+    conn = _FakeConn(materials, {"domain_code": "separator-coating"}, {})
+    monkeypatch.setattr(curated_fusion.db, "get_domain", lambda c, dc: {"domain_code": dc})
+    monkeypatch.setattr(
+        curated_fusion.db, "load_model_settings", lambda c, include_secret=False: {}
+    )
+    monkeypatch.setattr(
+        curated_fusion.db, "get_material", lambda c, mid, include_bytes=False: dict(materials[mid])
+    )
+    monkeypatch.setattr(
+        curated_fusion.agent,
+        "run_material_pipeline",
+        lambda mat, dom, st, **kw: (rich_draft, {"schema_valid": True}, []),
+    )
+
+    bundle_path = tmp_path / "q_bundle.json"
+    res = curated_fusion.run_refusion_batch(
+        lambda: conn,
+        xlsx,
+        export_bundle=bundle_path,
+        runner=lambda *a, **kw: ({}, {}),
+    )
+    after = res["results"][0]["metrics_after"]
+    assert after["observations_count"] == 2
+    assert after["evidence_quality_ratio"] == 0.5
+    assert after["speculation_overrated_count"] == 1
+    assert after["vendor_spec_or_text_reported_count"] == 2
+    assert after["ingredient_properties_count"] == 2
+    assert after["approx_or_numeric_count"] == 2
+
+    # Verify schemas.diagnose_step_a_quality stats override when available
+    monkeypatch.setattr(
+        curated_fusion.schemas,
+        "diagnose_step_a_quality",
+        lambda doc: {
+            "ok": True,
+            "warnings": [],
+            "stats": {
+                "observations_count": 7,
+                "evidence_quality_ratio": 0.75,
+                "speculation_overrated_count": 0,
+                "vendor_spec_or_text_reported_count": 3,
+                "ingredient_properties_count": 4,
+                "approx_or_numeric_count": 5,
+            },
+        },
+    )
+    diag_metrics = curated_fusion._draft_metrics(rich_draft)
+    assert diag_metrics["observations_count"] == 7
+    assert diag_metrics["evidence_quality_ratio"] == 0.75
+    assert diag_metrics["speculation_overrated_count"] == 0
+    assert diag_metrics["vendor_spec_or_text_reported_count"] == 3
+    assert diag_metrics["ingredient_properties_count"] == 4
+    assert diag_metrics["approx_or_numeric_count"] == 5
+
+    # Verify apply_refusion_bundle updates origin_kind='dual_fusion' even when item omits origin_kind
+    # and even if reference_payload/three_layer_draft already match in DB while origin_kind was 'upload'
+    payload = json.loads(bundle_path.read_text(encoding="utf-8"))
+    payload["items"][0].pop("origin_kind", None)
+    materials["mat-q"]["reference_payload"] = payload["items"][0]["reference_payload"]
+    materials["mat-q"]["three_layer_draft"] = payload["items"][0]["three_layer_draft"]
+    materials["mat-q"]["origin_kind"] = "upload"
+    bundle_no_ok = tmp_path / "q_bundle_no_ok.json"
+    bundle_no_ok.write_text(json.dumps(payload), encoding="utf-8")
+
+    apply_res = curated_fusion.apply_refusion_bundle(conn, bundle_no_ok)
+    assert apply_res["applied"] == 1
+    assert materials["mat-q"]["origin_kind"] == "dual_fusion"

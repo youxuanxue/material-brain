@@ -14,7 +14,7 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from . import agent, db, export, parser
+from . import agent, db, export, parser, schemas
 
 logger = logging.getLogger(__name__)
 
@@ -965,15 +965,133 @@ def audit_fusion_coverage(
     }
 
 
-def _draft_metrics(draft: dict | None) -> dict[str, int]:
+def _draft_metrics(draft: dict | None) -> dict[str, Any]:
     if not isinstance(draft, dict) or not draft:
-        return {"samples": 0, "measurements": 0, "findings": 0, "locators": 0}
-    samples = sum(len(u.get("samples") or []) for u in (draft.get("study_units") or []))
+        return {
+            "samples": 0,
+            "measurements": 0,
+            "findings": 0,
+            "locators": 0,
+            "observations_count": 0,
+            "evidence_quality_ratio": 0.0,
+            "speculation_overrated_count": 0,
+            "vendor_spec_or_text_reported_count": 0,
+            "ingredient_properties_count": 0,
+            "approx_or_numeric_count": 0,
+        }
+
+    diag_fn = getattr(schemas, "diagnose_step_a_quality", None)
+    diag_stats: dict[str, Any] = {}
+    if callable(diag_fn):
+        try:
+            diag_res = diag_fn(draft)
+            if isinstance(diag_res, dict) and isinstance(diag_res.get("stats"), dict):
+                diag_stats = diag_res["stats"]
+        except Exception:
+            diag_stats = {}
+
+    units = draft.get("study_units") if isinstance(draft.get("study_units"), list) else []
+    measurements = draft.get("measurements") if isinstance(draft.get("measurements"), list) else []
+    findings = draft.get("findings") if isinstance(draft.get("findings"), list) else []
+    observations = draft.get("observations") if isinstance(draft.get("observations"), list) else []
+    locators = draft.get("locators") if isinstance(draft.get("locators"), list) else []
+
+    samples = sum(
+        len(u.get("samples") or [])
+        for u in units
+        if isinstance(u, dict) and isinstance(u.get("samples"), list)
+    )
+
+    observations_count = (
+        int(diag_stats["observations_count"])
+        if "observations_count" in diag_stats
+        else len(observations)
+    )
+
+    if "evidence_quality_ratio" in diag_stats:
+        evidence_quality_ratio = float(diag_stats["evidence_quality_ratio"])
+    elif findings:
+        grounded = sum(
+            1
+            for f in findings
+            if isinstance(f, dict)
+            and (
+                f.get("evidence_basis") == "experimental"
+                or (
+                    not f.get("evidence_basis")
+                    and (f.get("measurement_ids") or f.get("observation_ids"))
+                )
+            )
+        )
+        evidence_quality_ratio = round(grounded / len(findings), 4)
+    else:
+        evidence_quality_ratio = 0.0
+
+    if "speculation_overrated_count" in diag_stats:
+        speculation_overrated_count = int(diag_stats["speculation_overrated_count"])
+    else:
+        speculation_overrated_count = sum(
+            1
+            for f in findings
+            if isinstance(f, dict)
+            and str(f.get("claim_type") or "").strip() == "author_speculation"
+            and str(f.get("assessment") or "").strip() == "supported"
+        )
+
+    if "vendor_spec_or_text_reported_count" in diag_stats:
+        vendor_spec_or_text_reported_count = int(diag_stats["vendor_spec_or_text_reported_count"])
+    else:
+        vendor_spec_or_text_reported_count = sum(
+            1
+            for item in (*measurements, *observations)
+            if isinstance(item, dict)
+            and str(item.get("data_origin") or "").strip() in ("vendor_spec", "text_reported")
+        )
+
+    if "ingredient_properties_count" in diag_stats:
+        ingredient_properties_count = int(diag_stats["ingredient_properties_count"])
+    else:
+        top_props = draft.get("ingredient_properties")
+        ingredient_properties_count = len(top_props) if isinstance(top_props, list) else 0
+        for u in units:
+            if not isinstance(u, dict):
+                continue
+            for s in u.get("samples") or []:
+                if not isinstance(s, dict):
+                    continue
+                s_props = s.get("ingredient_properties")
+                if isinstance(s_props, list):
+                    ingredient_properties_count += len(s_props)
+                for ing in s.get("ingredients") or []:
+                    if not isinstance(ing, dict):
+                        continue
+                    for key in ("properties", "ingredient_properties"):
+                        ing_props = ing.get(key)
+                        if isinstance(ing_props, list):
+                            ingredient_properties_count += len(ing_props)
+
+    if "approx_or_numeric_count" in diag_stats:
+        approx_or_numeric_count = int(diag_stats["approx_or_numeric_count"])
+    else:
+        approx_or_numeric_count = sum(
+            1
+            for item in (*measurements, *observations)
+            if isinstance(item, dict)
+            and str(item.get("value_kind") or "").strip().lower()
+            in ("approx", "approximate", "numeric")
+        )
+
     return {
         "samples": samples,
-        "measurements": len(draft.get("measurements") or []),
-        "findings": len(draft.get("findings") or []),
-        "locators": len(draft.get("locators") or []),
+        "measurements": len(measurements),
+        "findings": len(findings),
+        "locators": len(locators),
+        "observations_count": observations_count,
+        "evidence_quality_ratio": evidence_quality_ratio,
+        "speculation_overrated_count": speculation_overrated_count,
+        "vendor_spec_or_text_reported_count": vendor_spec_or_text_reported_count,
+        "ingredient_properties_count": ingredient_properties_count,
+        "approx_or_numeric_count": approx_or_numeric_count,
     }
 
 
@@ -989,7 +1107,7 @@ def _apply_item_to_db(conn, item: dict[str, Any]) -> str:
     expected_sha = item.get("file_sha256", "")
     row = conn.execute(
         """
-        SELECT material_id, file_sha256, status, revision, reference_payload, three_layer_draft
+        SELECT material_id, file_sha256, origin_kind, status, revision, reference_payload, three_layer_draft
           FROM materials
          WHERE material_id = %s AND status != 'deleted'
         """,
@@ -1000,9 +1118,16 @@ def _apply_item_to_db(conn, item: dict[str, Any]) -> str:
     if row["file_sha256"] != expected_sha:
         return "skipped_sha_mismatch"
 
+    ref_payload = item.get("reference_payload")
+    is_dual = item.get("origin_kind") == "dual_fusion" or (
+        isinstance(ref_payload, dict) and bool(ref_payload.get("curated_rows"))
+    )
+    target_origin_kind = "dual_fusion" if is_dual else ""
+
     if (
         row["three_layer_draft"] == item["three_layer_draft"]
         and row["reference_payload"] == item["reference_payload"]
+        and (not target_origin_kind or row.get("origin_kind") == target_origin_kind)
     ):
         return "skipped_idempotent"
 
@@ -1015,6 +1140,7 @@ def _apply_item_to_db(conn, item: dict[str, Any]) -> str:
         UPDATE materials
            SET title = COALESCE(NULLIF(%s, ''), title),
                parsed_markdown = COALESCE(NULLIF(%s, ''), parsed_markdown),
+               origin_kind = COALESCE(NULLIF(%s, ''), origin_kind),
                reference_payload = %s,
                three_layer_draft = %s,
                audit_report = %s,
@@ -1025,6 +1151,7 @@ def _apply_item_to_db(conn, item: dict[str, Any]) -> str:
         (
             item.get("title") or "",
             item.get("parsed_markdown") or "",
+            target_origin_kind,
             Jsonb(item["reference_payload"]),
             Jsonb(item["three_layer_draft"]),
             Jsonb(item["audit_report"]),
@@ -1173,6 +1300,9 @@ def run_refusion_batch(
             if hasattr(mat.get("created_at"), "isoformat")
             else str(mat.get("created_at") or ""),
             "domain_codes": list(mat.get("domain_codes") or [mat["domain_code"]]),
+            "origin_kind": (
+                "dual_fusion" if ref_payload.get("curated_rows") else mat.get("origin_kind", "")
+            ),
             "status": mat["status"],
             "expected_revision": mat["revision"],
             "title": draft.get("title") or mat["title"],
