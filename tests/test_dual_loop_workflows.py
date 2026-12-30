@@ -4311,3 +4311,589 @@ def test_step_a_web_edit_roundtrip_and_wide_export(temp_pg):
 
     lib_find_html = client.get("/library?view=findings").get_data(as_text=True)
     assert "设计准则/经验规律" in lib_find_html
+
+
+def test_step_a_plus_web_edit_roundtrip_zero_loss(temp_pg):
+    """Step A+ fields (properties, is_approx/uncertainty/replicates, observations, evidence_quality) survive Web edit roundtrip."""
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+
+    step_a_plus_draft = {
+        "schema_version": "1.0",
+        "title": "Step A+ 全字段回环测试文献",
+        "abstract_zh": "验证 Step A+ 全部新增结构化字段在 Web 编辑与确认入库后零丢失。",
+        "test_systems": [
+            {
+                "system_id": "ts_plus_1",
+                "name": "对称锂电池",
+                "system_type": "symmetric_cell",
+                "electrolyte": "1M LiTFSI DOL/DME",
+                "test_conditions": "1 mA/cm2, 25°C",
+            }
+        ],
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "SiO2 纳米粒子粒径对复合隔膜润湿性与电导率的影响",
+                "design": "对比厂商规格基膜与 SiO2 涂覆隔膜",
+                "summary": "SiO2 涂覆显著提升电解液润湿性。",
+                "limit_text": "仅测试 25°C",
+                "samples": [
+                    {
+                        "sample_id": "s_plus_1",
+                        "name": "PE-SiO2-40",
+                        "role": "实验组",
+                        "composition": "PE + 40 nm SiO2",
+                        "sample_type": "formulation",
+                        "process_route": "水系涂覆",
+                        "material_family": "PE/SiO2",
+                        "modification_tags": ["亲水涂覆"],
+                        "ingredients": [
+                            {
+                                "name": "气相 SiO2",
+                                "role": "功能填料",
+                                "grade": "Aerosil 200",
+                                "specs": "亲水型气相二氧化硅",
+                                "properties": [
+                                    {
+                                        "prop": "平均粒径",
+                                        "value_text": "40",
+                                        "unit": "nm",
+                                        "value_num": 40.0,
+                                    },
+                                    {
+                                        "prop": "密度",
+                                        "value_text": "2.20",
+                                        "unit": "g/cm³",
+                                        "value_num": 2.2,
+                                    },
+                                ],
+                                "amount_text": "8",
+                                "unit": "wt%",
+                                "is_variable": True,
+                            }
+                        ],
+                        "process_params": [
+                            {
+                                "stage": "烘干",
+                                "param": "温度",
+                                "value_text": "75",
+                                "unit": "°C",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "M01",
+                "unit_id": "u1",
+                "sample_id": "s_plus_1",
+                "metric": "离子电导率",
+                "value_text": "1.85e-3",
+                "value_num": 0.00185,
+                "is_approx": True,
+                "uncertainty": "0.12",
+                "replicates": "n=3",
+                "unit": "S/cm",
+                "conditions": "25°C, 不锈钢对称池",
+                "baseline_delta": "+45%",
+                "data_origin": "text_reported",
+                "measurement_object": "composite_separator",
+                "test_system_id": "ts_plus_1",
+                "metric_direction": "higher_is_better",
+                "locator_ids": ["loc1"],
+            },
+            {
+                "measurement_id": "M02",
+                "unit_id": "u1",
+                "sample_id": "s_plus_1",
+                "metric": "基膜厚度",
+                "value_text": "16",
+                "value_num": 16.0,
+                "unit": "μm",
+                "conditions": "供应商规格书标称值",
+                "baseline_delta": "-",
+                "data_origin": "vendor_spec",
+                "measurement_object": "substrate",
+                "metric_direction": "target_range",
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "observations": [
+            {
+                "observation_id": "OBS01",
+                "unit_id": "u1",
+                "sample_ids": ["s_plus_1"],
+                "method": "FE-SEM",
+                "observation_object": "coating_layer",
+                "summary": "40 nm SiO2 颗粒均匀分散形成多孔互连网络，无明显团聚。",
+                "conditions": "加速电压 5 kV，表面喷金",
+                "test_system_id": "ts_plus_1",
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "findings": [
+            {
+                "finding_id": "f1",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "均匀多孔的 SiO2 涂层改善电解液浸润并提升离子电导率。",
+                "conditions": "25°C",
+                "assessment": "supported",
+                "assessment_rationale": "同时具备 M01 定量电导率与 OBS01 微观形貌支撑",
+                "evidence_basis": "experimental",
+                "claim_type": "experimental_finding",
+                "evidence_quality": {
+                    "evidence_type": "原位电化学 + FE-SEM 表征",
+                    "control_adequacy": "含空白 PE 基膜对照",
+                    "repeatability": "3 组平行样",
+                    "variable_control": "单变量改变填料粒径",
+                    "consistency": "形貌与电导率趋势一致",
+                    "applicability": "液态醚类电解液体系",
+                },
+                "measurement_ids": ["M01", "M02"],
+                "observation_ids": ["OBS01"],
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "locators": [
+            {
+                "locator_id": "loc1",
+                "page": 2,
+                "section": "3.2",
+                "quote": "Ionic conductivity reached ~1.85e-3 S/cm with uniform FE-SEM morphology.",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=step_a_plus_draft["title"],
+            source_uri="",
+            file_name="step-a-plus.pdf",
+            file_sha256="sha-step-a-plus-roundtrip",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 2\n\nIonic conductivity reached ~1.85e-3 S/cm.",
+            created_by="researcher",
+            status="waiting_human",
+            three_layer_draft=step_a_plus_draft,
+        )
+        mid = mat["material_id"]
+        conn.commit()
+
+    edit_page = client.get(f"/sources/{mid}").get_data(as_text=True)
+    csrf_tok = _csrf(edit_page)
+
+    # Confirm with structured form including Step A+ fields
+    resp = client.post(
+        f"/sources/{mid}/confirm",
+        data={
+            "_csrf": csrf_tok,
+            "edit_mode": "structured",
+            "title": "Step A+ 全字段回环测试文献（已确认）",
+            "abstract_zh": step_a_plus_draft["abstract_zh"],
+            "has_ts_editor": "1",
+            "ts_0_system_id": "ts_plus_1",
+            "ts_0_name": "对称锂电池",
+            "ts_0_system_type": "symmetric_cell",
+            "ts_0_electrolyte": "1M LiTFSI DOL/DME",
+            "ts_0_test_conditions": "1 mA/cm2, 25°C",
+            "unit_0_question": step_a_plus_draft["study_units"][0]["question"],
+            "unit_0_design": step_a_plus_draft["study_units"][0]["design"],
+            "unit_0_summary": step_a_plus_draft["study_units"][0]["summary"],
+            "unit_0_limit_text": "仅测试 25°C",
+            "unit_0_sample_0_name": "PE-SiO2-40",
+            "unit_0_sample_0_role": "实验组",
+            "unit_0_sample_0_composition": "PE + 40 nm SiO2",
+            "unit_0_sample_0_sample_type": "formulation",
+            "unit_0_sample_0_process_route": "水系涂覆",
+            "unit_0_sample_0_material_family": "PE/SiO2",
+            "unit_0_sample_0_modification_tags": "亲水涂覆",
+            "unit_0_sample_0_has_ing_editor": "1",
+            "unit_0_sample_0_ing_0_role": "功能填料",
+            "unit_0_sample_0_ing_0_name": "气相 SiO2",
+            "unit_0_sample_0_ing_0_grade": "Aerosil 200",
+            "unit_0_sample_0_ing_0_specs": "亲水型气相二氧化硅",
+            "unit_0_sample_0_ing_0_properties_json": json.dumps(
+                step_a_plus_draft["study_units"][0]["samples"][0]["ingredients"][0]["properties"],
+                ensure_ascii=False,
+            ),
+            "unit_0_sample_0_ing_0_amount_text": "8",
+            "unit_0_sample_0_ing_0_unit": "wt%",
+            "unit_0_sample_0_ing_0_is_variable": "1",
+            "unit_0_sample_0_has_pp_editor": "1",
+            "unit_0_sample_0_pp_0_stage": "烘干",
+            "unit_0_sample_0_pp_0_param": "温度",
+            "unit_0_sample_0_pp_0_value_text": "75",
+            "unit_0_sample_0_pp_0_unit": "°C",
+            "has_meas_approx_editor": "1",
+            "meas_0_metric": "离子电导率",
+            "meas_0_metric_direction": "higher_is_better",
+            "meas_0_measurement_object": "composite_separator",
+            "meas_0_value_text": "1.90e-3",
+            "meas_0_is_approx": "1",
+            "meas_0_uncertainty": "0.15",
+            "meas_0_replicates": "n=4",
+            "meas_0_unit": "S/cm",
+            "meas_0_data_origin": "text_reported",
+            "meas_0_baseline_delta": "+48%",
+            "meas_0_test_system_id": "ts_plus_1",
+            "meas_0_conditions": "25°C, 不锈钢对称池",
+            "meas_1_metric": "基膜厚度",
+            "meas_1_metric_direction": "target_range",
+            "meas_1_measurement_object": "substrate",
+            "meas_1_value_text": "16",
+            "meas_1_unit": "μm",
+            "meas_1_data_origin": "vendor_spec",
+            "meas_1_baseline_delta": "-",
+            "meas_1_conditions": "供应商规格书标称值",
+            "obs_0_method": "FE-SEM",
+            "obs_0_observation_object": "coating_layer",
+            "obs_0_summary": "40 nm SiO2 颗粒均匀分散形成多孔互连网络（已核对）。",
+            "obs_0_conditions": "加速电压 5 kV，表面喷金",
+            "obs_0_test_system_id": "ts_plus_1",
+            "find_0_relation_to_l1": "supports",
+            "find_0_claim_type": "experimental_finding",
+            "find_0_statement": step_a_plus_draft["findings"][0]["statement"],
+            "find_0_conditions": "25°C",
+            "find_0_evidence_basis": "experimental",
+            "find_0_assessment": "supported",
+            "find_0_eq_evidence_type": "原位电化学 + FE-SEM 表征",
+            "find_0_eq_control_adequacy": "含空白 PE 基膜对照",
+            "find_0_eq_repeatability": "4 组平行样",
+            "find_0_eq_variable_control": "单变量改变填料粒径",
+            "find_0_eq_consistency": "形貌与电导率趋势一致",
+            "find_0_eq_applicability": "液态醚类电解液体系",
+            "find_0_assessment_rationale": "同时具备 M01 定量电导率与 OBS01 微观形貌支撑",
+            "find_0_observation_ids": "OBS01",
+            "loc_0_page": "2",
+            "loc_0_section": "3.2",
+            "loc_0_quote": step_a_plus_draft["locators"][0]["quote"],
+        },
+    )
+    assert resp.status_code == 303
+
+    with db.connect() as conn:
+        saved = db.get_material(conn, mid)
+        d = saved["three_layer_draft"]
+        ing0 = d["study_units"][0]["samples"][0]["ingredients"][0]
+        assert len(ing0["properties"]) == 2
+        assert ing0["properties"][0]["prop"] == "平均粒径"
+        assert ing0["properties"][0]["value_num"] == 40.0
+        assert ing0["properties"][1]["prop"] == "密度"
+        assert ing0["properties"][1]["value_num"] == 2.2
+
+        m0 = d["measurements"][0]
+        assert m0["measurement_id"] == "M01"
+        assert m0["is_approx"] is True
+        assert m0["uncertainty"] == "0.15"
+        assert m0["replicates"] == "n=4"
+        assert abs(m0["value_num"] - 0.0019) < 1e-9
+        assert m0["data_origin"] == "text_reported"
+        assert d["measurements"][1]["data_origin"] == "vendor_spec"
+
+        obs0 = d["observations"][0]
+        assert obs0["observation_id"] == "OBS01"
+        assert obs0["method"] == "FE-SEM"
+        assert "已核对" in obs0["summary"]
+        assert obs0["locator_ids"] == ["loc1"]
+
+        f0 = d["findings"][0]
+        assert f0["observation_ids"] == ["OBS01"]
+        assert f0["evidence_quality"]["repeatability"] == "4 组平行样"
+        assert len(f0["evidence_quality"]) == 6
+
+    detail_html = client.get(f"/sources/{mid}").get_data(as_text=True)
+    assert "平均粒径 40 nm" in detail_html
+    assert "密度 2.20 g/cm³" in detail_html
+    assert 'id="meas-row-M01"' in detail_html
+    assert 'id="obs-row-OBS01"' in detail_html
+    assert "badge-origin-text_reported" in detail_html
+    assert "badge-origin-vendor_spec" in detail_html
+    assert "4 组平行样" in detail_html
+    assert 'data-jump-measurement="M01"' in detail_html
+    assert 'data-jump-observation="OBS01"' in detail_html
+
+    lib_html = client.get("/library?view=measurements&q=PE-SiO2-40").get_data(as_text=True)
+    assert "正文报告" in lib_html
+    assert "厂商/材料规格" in lib_html
+    assert "n=4" in lib_html
+
+
+def test_non_list_properties_json_rejected_without_clearing(temp_pg):
+    """Non-list properties_json must raise ValueError (HTTP 400) and keep existing properties intact."""
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+
+    draft = {
+        "schema_version": "1.0",
+        "title": "非数组 properties_json 校验测试文献",
+        "abstract_zh": "验证非数组 JSON 提交报错且不清空已有 properties。",
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "填料比表面积影响",
+                "design": "单因素",
+                "summary": "测试",
+                "samples": [
+                    {
+                        "sample_id": "s1",
+                        "name": "PE-SiO2-Guard",
+                        "role": "实验组",
+                        "composition": "PE + SiO2",
+                        "ingredients": [
+                            {
+                                "name": "气相 SiO2",
+                                "role": "功能填料",
+                                "grade": "Aerosil 200",
+                                "specs": "亲水型",
+                                "properties": [
+                                    {
+                                        "prop": "密度",
+                                        "value_text": "2.20",
+                                        "unit": "g/cm³",
+                                        "value_num": 2.2,
+                                    }
+                                ],
+                                "amount_text": "8",
+                                "unit": "wt%",
+                                "is_variable": True,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "measurements": [],
+        "observations": [],
+        "findings": [],
+        "locators": [],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=draft["title"],
+            source_uri="",
+            file_name="guard-props.pdf",
+            file_sha256="sha-guard-props-non-list",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 1\n\ntest",
+            created_by="researcher",
+            status="waiting_human",
+            three_layer_draft=draft,
+        )
+        mid = mat["material_id"]
+        conn.commit()
+
+    edit_page = client.get(f"/sources/{mid}").get_data(as_text=True)
+    resp = client.post(
+        f"/sources/{mid}/confirm",
+        data={
+            "_csrf": _csrf(edit_page),
+            "edit_mode": "structured",
+            "title": draft["title"],
+            "abstract_zh": draft["abstract_zh"],
+            "unit_0_question": "填料比表面积影响",
+            "unit_0_design": "单因素",
+            "unit_0_summary": "测试",
+            "unit_0_sample_0_name": "PE-SiO2-Guard",
+            "unit_0_sample_0_role": "实验组",
+            "unit_0_sample_0_composition": "PE + SiO2",
+            "unit_0_sample_0_has_ing_editor": "1",
+            "unit_0_sample_0_ing_0_role": "功能填料",
+            "unit_0_sample_0_ing_0_name": "气相 SiO2",
+            "unit_0_sample_0_ing_0_grade": "Aerosil 200",
+            "unit_0_sample_0_ing_0_specs": "亲水型",
+            "unit_0_sample_0_ing_0_properties_json": '{"prop": "密度", "value_text": "2.20"}',
+            "unit_0_sample_0_ing_0_amount_text": "8",
+            "unit_0_sample_0_ing_0_unit": "wt%",
+        },
+    )
+    assert resp.status_code == 400
+    assert "物性参数必须为 JSON 数组" in resp.get_data(as_text=True)
+
+    with db.connect() as conn:
+        saved = db.get_material(conn, mid)
+        ing0 = saved["three_layer_draft"]["study_units"][0]["samples"][0]["ingredients"][0]
+        assert len(ing0["properties"]) == 1
+        assert ing0["properties"][0]["prop"] == "密度"
+
+
+def test_library_search_indexes_properties_uncertainty_replicates_and_observation_count(temp_pg):
+    """Library search indexes properties[], uncertainty, replicates; findings display observation_count."""
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+
+    draft = {
+        "schema_version": "1.0",
+        "title": "科学库检索与表征观察计数测试文献",
+        "abstract_zh": "验证 properties/uncertainty/replicates 检索与 observation_count 展示。",
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "比表面积对电导率与形貌的影响",
+                "design": "对比组",
+                "summary": "高比表面积填料改善分散性。",
+                "samples": [
+                    {
+                        "sample_id": "s1",
+                        "name": "PE-Al2O3-BET210",
+                        "role": "实验组",
+                        "composition": "PE + Al2O3",
+                        "ingredients": [
+                            {
+                                "name": "氧化铝微粉",
+                                "role": "陶瓷填料",
+                                "properties": [
+                                    {
+                                        "prop": "比表面积",
+                                        "value_text": "210",
+                                        "unit": "m²/g",
+                                        "value_num": 210.0,
+                                    }
+                                ],
+                                "amount_text": "12",
+                                "unit": "wt%",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "M01",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "离子电导率",
+                "value_text": "2.40e-3",
+                "value_num": 0.0024,
+                "unit": "S/cm",
+                "uncertainty": "±0.5",
+                "replicates": "n=5",
+                "conditions": "25°C",
+                "baseline_delta": "+35%",
+                "data_origin": "text_reported",
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "observations": [
+            {
+                "observation_id": "OBS01",
+                "unit_id": "u1",
+                "sample_ids": ["s1"],
+                "method": "SEM",
+                "observation_object": "coating_layer",
+                "summary": "涂层均匀无裂纹。",
+                "locator_ids": ["loc1"],
+            },
+            {
+                "observation_id": "OBS02",
+                "unit_id": "u1",
+                "sample_ids": ["s1"],
+                "method": "EDS",
+                "observation_object": "coating_layer",
+                "summary": "Al 元素分布均匀。",
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "findings": [
+            {
+                "finding_id": "f_qual",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "纯定性表征结论：氧化铝在基膜表面形成均匀无裂纹涂覆层。",
+                "conditions": "SEM + EDS",
+                "assessment": "supported",
+                "assessment_rationale": "由 OBS01 与 OBS02 支撑",
+                "evidence_basis": "experimental",
+                "measurement_ids": [],
+                "observation_ids": ["OBS01", "OBS02"],
+                "locator_ids": ["loc1"],
+            },
+            {
+                "finding_id": "f_mixed",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "综合结论：高比表面积氧化铝提升离子电导率。",
+                "conditions": "25°C",
+                "assessment": "supported",
+                "assessment_rationale": "由 M01 与 OBS01 共同支撑",
+                "evidence_basis": "experimental",
+                "measurement_ids": ["M01"],
+                "observation_ids": ["OBS01"],
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "locators": [
+            {
+                "locator_id": "loc1",
+                "page": 3,
+                "section": "3.1",
+                "quote": "BET 210 m2/g, conductivity 2.40e-3 ±0.5 S/cm (n=5).",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    with db.connect() as conn:
+        db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=draft["title"],
+            source_uri="",
+            file_name="lib-search-obs.pdf",
+            file_sha256="sha-lib-search-obs",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 3\n\nBET 210 m2/g",
+            created_by="researcher",
+            status="confirmed",
+            confirmed_by="researcher",
+            three_layer_draft=draft,
+        )
+        conn.commit()
+
+    for query in ("比表面积", "210", "±0.5", "n=5"):
+        html = client.get(f"/library?view=measurements&q={query}").get_data(as_text=True)
+        assert "PE-Al2O3-BET210" in html, f"Expected query {query!r} to match measurement row"
+        assert "±0.5" in html
+        assert "± ±0.5" not in html
+
+    find_html = client.get("/library?view=findings&q=表征结论").get_data(as_text=True)
+    assert "关联 2 条表征观察" in find_html
+    assert "关联 0 条实测" not in find_html
+
+    mixed_html = client.get("/library?view=findings&q=综合结论").get_data(as_text=True)
+    assert "关联 1 条实测" in mixed_html
+    assert "关联 1 条表征观察" in mixed_html

@@ -1872,6 +1872,12 @@ def _build_library_base_projection(
                     )
                     for ing in sample_ingredients
                 ]
+                prop_tokens = [
+                    " ".join(str(prop_item.get(k) or "") for k in ("prop", "value_text", "unit"))
+                    for ing in sample_ingredients
+                    for prop_item in (ing.get("properties") or [])
+                    if isinstance(prop_item, dict)
+                ]
                 pp_tokens = [
                     " ".join(str(pp.get(k) or "") for k in ("stage", "param", "value_text", "unit"))
                     for pp in sample_process_params
@@ -1882,6 +1888,8 @@ def _build_library_base_projection(
                         metric_name,
                         str(m.get("value_text", "")),
                         unit_text,
+                        str(m.get("uncertainty") or ""),
+                        str(m.get("replicates") or ""),
                         cond_text,
                         str(m.get("baseline_delta", "")),
                         DATA_ORIGIN_LABELS.get(data_origin, ""),
@@ -1890,6 +1898,7 @@ def _build_library_base_projection(
                         sample_family,
                         str(sample.get("composition", "")),
                         *ing_tokens,
+                        *prop_tokens,
                         *pp_tokens,
                         str(unit.get("question", "")),
                     ]
@@ -1920,6 +1929,8 @@ def _build_library_base_projection(
                         "metric": metric_name,
                         "value_text": m.get("value_text", ""),
                         "unit": unit_text,
+                        "uncertainty": str(m.get("uncertainty") or "").strip(),
+                        "replicates": str(m.get("replicates") or "").strip(),
                         "data_origin": data_origin,
                         "baseline_delta": m.get("baseline_delta", ""),
                         "conditions": cond_text,
@@ -1969,6 +1980,7 @@ def _build_library_base_projection(
                             f, material_type=str(row.get("material_type") or "")
                         ),
                         "measurement_count": len(f.get("measurement_ids", [])),
+                        "observation_count": len(f.get("observation_ids") or []),
                         "pages": pages,
                     }
                 )

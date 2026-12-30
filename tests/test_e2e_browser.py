@@ -438,3 +438,469 @@ def test_step_a_source_detail_and_library_ui_e2e(live_server: str):
             browser.close()
 
     assert errors == [], f"Unexpected browser/server errors: {errors}"
+
+
+def test_step_a_plus_ui_layout_traceability_e2e(live_server: str):
+    """Step A+ 1440x900 Playwright E2E: zero clipping in Tab1/Tab2, properties/M01/origins/OBS01/6-dim EQ & cross-tab jump."""
+    step_a_plus_draft = {
+        "schema_version": "1.0",
+        "title": "Playwright Step A+ 布局与溯源测试文献",
+        "abstract_zh": "验证 Tab1 全宽样品卡片、Tab2 实测与观察实体零裁切、以及 Tab3 跨 Tab 跳转高亮。",
+        "test_systems": [
+            {
+                "system_id": "ts_pw_plus",
+                "name": "LiFePO4/Li 半电池",
+                "system_type": "half_cell",
+                "electrolyte": "1M LiPF6 EC/DMC",
+                "test_conditions": "1C, 25°C",
+            }
+        ],
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "SiO2 纳米填料对复合隔膜电导率与热稳定性的影响",
+                "design": "对比基膜与 SiO2 涂覆复合隔膜",
+                "summary": "SiO2 涂覆层提升润湿性与离子电导率。",
+                "samples": [
+                    {
+                        "sample_id": "s_pw_plus",
+                        "name": "PE-SiO2-PW-LongSampleNameForWrappingCheck",
+                        "role": "实验组",
+                        "composition": "PE + 40 nm SiO2",
+                        "sample_type": "formulation",
+                        "process_route": "水系涂覆",
+                        "material_family": "PE/SiO2",
+                        "modification_tags": ["亲水纳米涂覆"],
+                        "ingredients": [
+                            {
+                                "name": "气相二氧化硅 Aerosil-200-Hydrophilic",
+                                "role": "功能填料",
+                                "grade": "Aerosil 200",
+                                "specs": "高比表面积亲水气相白炭黑（用于验证单元格换行不溢出）",
+                                "properties": [
+                                    {
+                                        "prop": "平均粒径",
+                                        "value_text": "40",
+                                        "unit": "nm",
+                                        "value_num": 40.0,
+                                    },
+                                    {
+                                        "prop": "密度",
+                                        "value_text": "2.20",
+                                        "unit": "g/cm³",
+                                        "value_num": 2.2,
+                                    },
+                                ],
+                                "amount_text": "10",
+                                "unit": "wt%",
+                                "is_variable": True,
+                            }
+                        ],
+                        "process_params": [
+                            {
+                                "stage": "涂布烘干",
+                                "param": "热风干燥温度与时间",
+                                "value_text": "80",
+                                "unit": "°C",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "M01",
+                "unit_id": "u1",
+                "sample_id": "s_pw_plus",
+                "metric": "离子电导率",
+                "value_text": "1.85e-3",
+                "value_num": 0.00185,
+                "is_approx": True,
+                "uncertainty": "0.15",
+                "replicates": "n=3",
+                "unit": "S/cm",
+                "conditions": "25°C, 不锈钢对称池, 长期浸泡后阻抗谱拟合",
+                "baseline_delta": "+45%",
+                "data_origin": "text_reported",
+                "measurement_object": "composite_separator",
+                "test_system_id": "ts_pw_plus",
+                "metric_direction": "higher_is_better",
+                "locator_ids": ["loc1", "loc2"],
+            },
+            {
+                "measurement_id": "M02",
+                "unit_id": "u1",
+                "sample_id": "s_pw_plus",
+                "metric": "基膜标称厚度",
+                "value_text": "16",
+                "value_num": 16.0,
+                "unit": "μm",
+                "conditions": "厂商规格参数",
+                "baseline_delta": "-",
+                "data_origin": "vendor_spec",
+                "measurement_object": "substrate",
+                "metric_direction": "target_range",
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "observations": [
+            {
+                "observation_id": "OBS01",
+                "unit_id": "u1",
+                "sample_ids": ["s_pw_plus"],
+                "method": "FE-SEM",
+                "observation_object": "coating_layer",
+                "summary": "40 nm SiO2 颗粒均匀分布于 PE 基膜表面，形成多孔网络。",
+                "conditions": "5 kV",
+                "test_system_id": "ts_pw_plus",
+                "locator_ids": ["loc2"],
+            }
+        ],
+        "findings": [
+            {
+                "finding_id": "f1",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "均匀 SiO2 纳米多孔涂层显著提升复合隔膜离子电导率。",
+                "conditions": "25°C",
+                "assessment": "supported",
+                "assessment_rationale": "由 M01 定量电导率与 OBS01 微观形貌共同支撑",
+                "evidence_basis": "experimental",
+                "claim_type": "experimental_finding",
+                "evidence_quality": {
+                    "evidence_type": "电化学阻抗 + FE-SEM",
+                    "control_adequacy": "含空白基膜对照",
+                    "repeatability": "3 次独立重复",
+                    "variable_control": "单变量控制涂层配方",
+                    "consistency": "微观形貌与电导率一致",
+                    "applicability": "液态碳酸酯/醚类体系",
+                },
+                "measurement_ids": ["M01"],
+                "observation_ids": ["OBS01"],
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "locators": [
+            {
+                "locator_id": "loc1",
+                "page": 1,
+                "section": "3.1",
+                "quote": "Ionic conductivity reached ~1.85e-3 S/cm.",
+                "evidence_role": "supports",
+            },
+            {
+                "locator_id": "loc2",
+                "page": 2,
+                "section": "3.2",
+                "quote": "FE-SEM shows uniform 40 nm SiO2 network.",
+                "evidence_role": "supports",
+            },
+        ],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=step_a_plus_draft["title"],
+            source_uri="",
+            file_name="pw-step-a-plus.pdf",
+            file_sha256="sha-pw-step-a-plus-e2e",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 1\n\nIonic conductivity reached ~1.85e-3 S/cm.",
+            created_by="researcher",
+            status="confirmed",
+            confirmed_by="researcher",
+            three_layer_draft=step_a_plus_draft,
+        )
+        mid = mat["material_id"]
+        conn.commit()
+
+    errors: list[str] = []
+    with sync_playwright() as p:
+        exe = _find_chromium_executable(p.chromium.executable_path)
+        launch_kwargs = {"headless": True}
+        if exe:
+            launch_kwargs["executable_path"] = exe
+        browser = p.chromium.launch(**launch_kwargs)
+        try:
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"console: {msg.text}") if msg.type == "error" else None,
+            )
+            page.on(
+                "response",
+                lambda res: (
+                    errors.append(f"5xx: {res.status} {res.url}") if res.status >= 500 else None
+                ),
+            )
+
+            page.goto(f"{live_server}/login", wait_until="networkidle")
+            page.fill('input[name="username"]', "researcher")
+            page.fill('input[name="password"]', "pw-test")
+            page.get_by_role("button", name="进入工作台").click()
+            page.wait_for_url(f"{live_server}/sources")
+
+            page.goto(f"{live_server}/sources/{mid}", wait_until="networkidle")
+
+            # Tab 1: .sample-card layout, properties[] badges, zero horizontal clipping at 1440x900
+            assert page.locator("#detail-tab-l1 .sample-card").count() == 1
+            l1_text = page.locator("#detail-tab-l1").inner_text()
+            assert "平均粒径 40 nm" in l1_text
+            assert "密度 2.20 g/cm³" in l1_text
+            tab1_no_clip = page.evaluate(
+                """() => {
+                    const tab = document.getElementById('detail-tab-l1');
+                    const card = tab.querySelector('.sample-card');
+                    return (
+                        document.documentElement.scrollWidth <= document.documentElement.clientWidth &&
+                        tab.scrollWidth <= tab.clientWidth &&
+                        card.scrollWidth <= card.clientWidth
+                    );
+                }"""
+            )
+            assert tab1_no_clip, "Tab 1 has horizontal clipping at 1440x900"
+
+            # Tab 2: M01, text_reported, vendor_spec, is_approx/uncertainty/replicates, OBS01, zero horizontal clipping
+            page.locator('button[data-detail-tab="detail-tab-measurements"]').click()
+            assert page.locator("#detail-tab-measurements").is_visible()
+            meas_text = page.locator("#detail-tab-measurements").inner_text()
+            assert "M01" in meas_text
+            assert "正文报告" in meas_text
+            assert "厂商/材料规格" in meas_text
+            assert "≈ 约" in meas_text
+            assert "± 0.15" in meas_text
+            assert "n=3" in meas_text
+            assert "OBS01" in meas_text
+            assert "FE-SEM" in meas_text
+
+            tab2_no_clip = page.evaluate(
+                """() => {
+                    const tab = document.getElementById('detail-tab-measurements');
+                    const tbl = tab.querySelector('.meas-table');
+                    return (
+                        document.documentElement.scrollWidth <= document.documentElement.clientWidth &&
+                        tab.scrollWidth <= tab.clientWidth &&
+                        tbl.scrollWidth <= tbl.clientWidth
+                    );
+                }"""
+            )
+            assert tab2_no_clip, "Tab 2 has horizontal clipping at 1440x900"
+
+            # Apply a conflicting filter in Tab 2 that hides M01, then go to Tab 3 and jump to M01
+            page.fill("#meas-filter-q", "基膜标称厚度")
+            assert page.locator("#meas-row-M01").is_hidden()
+
+            # Tab 3: 6-dim evidence_quality + click M01 and OBS01 jump buttons
+            page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            find_text = page.locator("#detail-tab-findings").inner_text()
+            assert "电化学阻抗 + FE-SEM" in find_text
+            assert "3 次独立重复" in find_text
+            assert "液态碳酸酯/醚类体系" in find_text
+
+            page.locator('[data-jump-measurement="M01"]').click()
+            assert page.locator("#detail-tab-measurements").is_visible()
+            assert page.locator("#meas-row-M01").is_visible()
+            assert "row-jump-highlight" in (
+                page.locator("#meas-row-M01").get_attribute("class") or ""
+            )
+
+            # Switch back to Tab 3 and click OBS01 jump button
+            page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            page.locator('[data-jump-observation="OBS01"]').click()
+            assert page.locator("#detail-tab-measurements").is_visible()
+            assert page.locator("#obs-row-OBS01").is_visible()
+            assert "row-jump-highlight" in (
+                page.locator("#obs-row-OBS01").get_attribute("class") or ""
+            )
+        finally:
+            browser.close()
+
+    assert errors == [], f"Unexpected browser/server errors: {errors}"
+
+
+def test_edit_mode_multi_findings_eq_and_uncertainty_e2e(live_server: str):
+    """Playwright ?mode=edit with >=2 findings (each 6-dim evidence_quality) & uncertainty='±0.5'."""
+    draft = {
+        "schema_version": "1.0",
+        "title": "Playwright 多结论编辑与误差格式测试文献",
+        "abstract_zh": "验证多条结论 12 个 evidence_quality 维度在 ?mode=edit 保存后无串行丢失，且 ±0.5 不重复前缀。",
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "SiO2 涂覆对隔膜电化学性能的影响",
+                "design": "对比实验",
+                "summary": "涂覆提升润湿性与热稳定性。",
+                "samples": [
+                    {
+                        "sample_id": "s_multi",
+                        "name": "PE-SiO2-Multi",
+                        "role": "实验组",
+                        "composition": "PE + SiO2",
+                    }
+                ],
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "M01",
+                "unit_id": "u1",
+                "sample_id": "s_multi",
+                "metric": "离子电导率",
+                "value_text": "1.85e-3",
+                "value_num": 0.00185,
+                "unit": "S/cm",
+                "uncertainty": "±0.5",
+                "replicates": "n=3",
+                "conditions": "25°C",
+                "baseline_delta": "+40%",
+                "data_origin": "text_reported",
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "observations": [],
+        "findings": [
+            {
+                "finding_id": "f1",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "结论一：SiO2 涂层提升离子电导率。",
+                "conditions": "25°C",
+                "assessment": "supported",
+                "assessment_rationale": "由 M01 支撑",
+                "evidence_basis": "experimental",
+                "claim_type": "experimental_finding",
+                "evidence_quality": {
+                    "evidence_type": "F1电化学阻抗谱",
+                    "control_adequacy": "F1空白PE基膜对照",
+                    "repeatability": "F1三组平行样",
+                    "variable_control": "F1单变量涂覆厚度",
+                    "consistency": "F1多批次一致",
+                    "applicability": "F1液态电解液体系",
+                },
+                "measurement_ids": ["M01"],
+                "locator_ids": ["loc1"],
+            },
+            {
+                "finding_id": "f2",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "结论二：SiO2 涂层抑制高温热收缩。",
+                "conditions": "150°C, 30 min",
+                "assessment": "supported",
+                "assessment_rationale": "高温尺寸稳定性显著提升",
+                "evidence_basis": "experimental",
+                "claim_type": "mechanism_hypothesis",
+                "evidence_quality": {
+                    "evidence_type": "F2热收缩烘箱测试",
+                    "control_adequacy": "F2未涂覆基膜对照",
+                    "repeatability": "F2初始重复性待修改",
+                    "variable_control": "F2固定烘烤温度",
+                    "consistency": "F2正反面收缩一致",
+                    "applicability": "F2高温安全工况",
+                },
+                "measurement_ids": ["M01"],
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "locators": [
+            {
+                "locator_id": "loc1",
+                "page": 1,
+                "section": "3.1",
+                "quote": "Conductivity 1.85e-3 ±0.5 S/cm; shrinkage suppressed at 150C.",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=draft["title"],
+            source_uri="",
+            file_name="pw-multi-findings.pdf",
+            file_sha256="sha-pw-multi-findings-e2e",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 1\n\nConductivity 1.85e-3 ±0.5 S/cm.",
+            created_by="researcher",
+            status="confirmed",
+            confirmed_by="researcher",
+            three_layer_draft=draft,
+        )
+        mid = mat["material_id"]
+        conn.commit()
+
+    errors: list[str] = []
+    with sync_playwright() as p:
+        exe = _find_chromium_executable(p.chromium.executable_path)
+        launch_kwargs = {"headless": True}
+        if exe:
+            launch_kwargs["executable_path"] = exe
+        browser = p.chromium.launch(**launch_kwargs)
+        try:
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"console: {msg.text}") if msg.type == "error" else None,
+            )
+            page.on(
+                "response",
+                lambda res: (
+                    errors.append(f"5xx: {res.status} {res.url}") if res.status >= 500 else None
+                ),
+            )
+
+            page.goto(f"{live_server}/login", wait_until="networkidle")
+            page.fill('input[name="username"]', "researcher")
+            page.fill('input[name="password"]', "pw-test")
+            page.get_by_role("button", name="进入工作台").click()
+            page.wait_for_url(f"{live_server}/sources")
+
+            page.goto(f"{live_server}/sources/{mid}?mode=edit", wait_until="networkidle")
+            page.fill('input[name="find_1_eq_repeatability"]', "F2五组平行样（已修订）")
+            page.get_by_role("button", name="保存修改并更新入库").click()
+            page.wait_for_url(f"{live_server}/sources/{mid}?msg=confirmed")
+
+            # Tab 2: uncertainty rendered as ±0.5 without duplicate prefix
+            page.locator('button[data-detail-tab="detail-tab-measurements"]').click()
+            meas_text = page.locator("#detail-tab-measurements").inner_text()
+            assert "±0.5" in meas_text
+            assert "± ±0.5" not in meas_text
+
+            # Tab 3: all 12 evidence_quality values across both findings preserved
+            page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            find_text = page.locator("#detail-tab-findings").inner_text()
+            expected_dims = [
+                "F1电化学阻抗谱",
+                "F1空白PE基膜对照",
+                "F1三组平行样",
+                "F1单变量涂覆厚度",
+                "F1多批次一致",
+                "F1液态电解液体系",
+                "F2热收缩烘箱测试",
+                "F2未涂覆基膜对照",
+                "F2五组平行样（已修订）",
+                "F2固定烘烤温度",
+                "F2正反面收缩一致",
+                "F2高温安全工况",
+            ]
+            for dim_val in expected_dims:
+                assert dim_val in find_text, f"Missing dimension value after save: {dim_val}"
+        finally:
+            browser.close()
+
+    assert errors == [], f"Unexpected browser/server errors: {errors}"

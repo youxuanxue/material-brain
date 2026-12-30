@@ -101,7 +101,9 @@
           {% if row.measurement_basis %}<br><span class="meta">口径：{{ row.measurement_basis }}</span>{% endif %}
         </td>
         <td>
-          <span class="val-num">{{ row.value_text }} {{ row.unit }}</span>
+          <span class="val-num">{% if row.is_approx %}<span class="badge badge-approx" title="约值/估算">≈ 约</span> {% endif %}{{ row.value_text }} {{ row.unit }}</span>
+          {% if row.uncertainty %}<span class="meta mono">{{ row.uncertainty if row.uncertainty.startswith('±') else '± ' ~ row.uncertainty }}</span>{% endif %}
+          {% if row.replicates %}<span class="badge badge-rep">{{ row.replicates }}</span>{% endif %}
           {% if row.data_origin %}<span class="badge badge-origin-{{ row.data_origin }}">{{ data_origin_labels.get(row.data_origin, row.data_origin) }}</span>{% endif %}
           {% if row.baseline_delta %}<br><span class="delta-tag">{{ row.baseline_delta }}</span>{% endif %}
         </td>
@@ -173,7 +175,7 @@
           {% if row.assessment_rationale %}<br><span class="meta">{{ row.assessment_rationale }}</span>{% endif %}
         </td>
         <td>
-          <span class="badge">{{ row.domain_name }} · 关联 {{ row.measurement_count }} 条实测</span>
+          <span class="badge">{{ row.domain_name }} · {% if row.measurement_count or not row.observation_count %}关联 {{ row.measurement_count }} 条实测{% endif %}{% if row.measurement_count and row.observation_count %} · {% endif %}{% if row.observation_count %}关联 {{ row.observation_count }} 条表征观察{% endif %}</span>
           {% for dn in row.domain_names or [] %}
             {% if dn != row.domain_name %}
             <span class="badge badge-linked-domain">+ {{ dn }}</span>

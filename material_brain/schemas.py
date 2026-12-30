@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 ASSESSMENT_VALUES = (
@@ -74,6 +75,8 @@ INGREDIENT_ROLE_SUGGESTIONS = (
 
 DATA_ORIGIN_VALUES = (
     "table_measured",
+    "text_reported",
+    "vendor_spec",
     "plot_estimated",
     "model_predicted",
     "derived",
@@ -81,6 +84,8 @@ DATA_ORIGIN_VALUES = (
 
 DATA_ORIGIN_LABELS = {
     "table_measured": "表格实测",
+    "text_reported": "正文报告",
+    "vendor_spec": "厂商/材料规格",
     "plot_estimated": "图表估读",
     "model_predicted": "模型预测",
     "derived": "推导计算",
@@ -268,8 +273,9 @@ CLAIM_TYPE_LABELS = {
 }
 
 _INGREDIENT_KEYS = frozenset(
-    {"name", "role", "grade", "specs", "amount_text", "unit", "is_variable"}
+    {"name", "role", "grade", "specs", "amount_text", "unit", "is_variable", "properties"}
 )
+_INGREDIENT_PROP_KEYS = frozenset({"prop", "value_text", "unit", "value_num"})
 _PROCESS_PARAM_KEYS = frozenset({"stage", "param", "value_text", "unit"})
 _TEST_SYSTEM_KEYS = frozenset(
     {
@@ -281,6 +287,28 @@ _TEST_SYSTEM_KEYS = frozenset(
         "electrolyte",
         "test_conditions",
         "missing_info",
+    }
+)
+EVIDENCE_QUALITY_KEYS = (
+    "evidence_type",
+    "control_adequacy",
+    "repeatability",
+    "variable_control",
+    "consistency",
+    "applicability",
+)
+_EVIDENCE_QUALITY_KEY_SET = frozenset(EVIDENCE_QUALITY_KEYS)
+_OBSERVATION_KEYS = frozenset(
+    {
+        "observation_id",
+        "unit_id",
+        "sample_ids",
+        "method",
+        "observation_object",
+        "summary",
+        "conditions",
+        "test_system_id",
+        "locator_ids",
     }
 )
 
@@ -313,6 +341,19 @@ _DERIVED_HINTS = (
     "衍生计算",
 )
 
+_VENDOR_SPEC_HINTS = (
+    "厂商规格",
+    "商用规格",
+    "供应商规格",
+    "vendor_spec",
+)
+
+_TEXT_REPORTED_HINTS = (
+    "正文报告",
+    "正文说明",
+    "text_reported",
+)
+
 
 def infer_data_origin(measurement: dict) -> str:
     """Return explicit data_origin or infer a sensible default for legacy measurements."""
@@ -328,6 +369,10 @@ def infer_data_origin(measurement: dict) -> str:
         return "plot_estimated"
     if any(tok in cond_low for tok in _DERIVED_HINTS):
         return "derived"
+    if any(tok in cond_low for tok in _VENDOR_SPEC_HINTS):
+        return "vendor_spec"
+    if any(tok in cond_low for tok in _TEXT_REPORTED_HINTS):
+        return "text_reported"
     return "table_measured"
 
 
@@ -619,10 +664,73 @@ def infer_metric_direction(metric: str) -> str:
     return "neutral"
 
 
+_APPROX_PREFIX_RE = re.compile(r"^\s*(约|≈|~|approx\.?|circa)\s*(.+)$", re.IGNORECASE)
+_NUM_SCI_RE = re.compile(
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:[×xX*]\s*10\s*\^?\s*([+-]?\d+)|[eE]([+-]?\d+))?\s*$"
+)
+
+
+def parse_numeric_value(value_text: str) -> tuple[float | None, bool]:
+    """Parse a scalar or scientific-notation string, returning (float_or_none, has_approx_prefix)."""
+    raw = (value_text or "").strip().replace("−", "-").replace(",", "")
+    if not raw:
+        return None, False
+    is_approx = False
+    m_approx = _APPROX_PREFIX_RE.match(raw)
+    if m_approx:
+        is_approx = True
+        raw = m_approx.group(2).strip()
+    m = _NUM_SCI_RE.match(raw)
+    if not m:
+        return None, is_approx
+    base = float(m.group(1))
+    exp_str = m.group(2) if m.group(2) is not None else m.group(3)
+    if exp_str is not None:
+        try:
+            val = base * (10.0 ** int(exp_str))
+        except OverflowError:
+            return None, is_approx
+        if not math.isfinite(val):
+            return None, is_approx
+        return val, is_approx
+    if not math.isfinite(base):
+        return None, is_approx
+    return base, is_approx
+
+
 def sanitize_three_layer_metrics(doc: object) -> object:
-    """Deterministically strip unit parens from measurement metrics and fill missing unit/data_origin/metric_direction."""
+    """Deterministically normalize measurement metrics, origins, directions, and numeric fields."""
     if not isinstance(doc, dict):
         return doc
+    units = doc.get("study_units")
+    if isinstance(units, list):
+        for unit in units:
+            if not isinstance(unit, dict):
+                continue
+            samples = unit.get("samples")
+            if not isinstance(samples, list):
+                continue
+            for sample in samples:
+                if not isinstance(sample, dict):
+                    continue
+                ings = sample.get("ingredients")
+                if not isinstance(ings, list):
+                    continue
+                for ing in ings:
+                    if not isinstance(ing, dict):
+                        continue
+                    props = ing.get("properties")
+                    if not isinstance(props, list):
+                        continue
+                    for prop_item in props:
+                        if not isinstance(prop_item, dict):
+                            continue
+                        if prop_item.get("value_num") is None:
+                            parsed_num, _ = parse_numeric_value(
+                                str(prop_item.get("value_text") or "")
+                            )
+                            if parsed_num is not None:
+                                prop_item["value_num"] = parsed_num
     measurements = doc.get("measurements")
     if not isinstance(measurements, list):
         return doc
@@ -641,6 +749,11 @@ def sanitize_three_layer_metrics(doc: object) -> object:
         cur_dir = str(meas.get("metric_direction") or "").strip()
         if cur_dir not in METRIC_DIRECTION_VALUES:
             meas["metric_direction"] = infer_metric_direction(str(meas.get("metric") or ""))
+        parsed_num, has_approx = parse_numeric_value(str(meas.get("value_text") or ""))
+        if has_approx:
+            meas["is_approx"] = True
+        if meas.get("value_num") is None and parsed_num is not None:
+            meas["value_num"] = parsed_num
     return doc
 
 
@@ -649,7 +762,7 @@ def infer_evidence_basis(finding: dict, *, material_type: str = "") -> str:
     raw = str(finding.get("evidence_basis") or "").strip()
     if raw in EVIDENCE_BASIS_VALUES:
         return raw
-    if finding.get("measurement_ids"):
+    if finding.get("measurement_ids") or finding.get("observation_ids"):
         return "experimental"
     if material_type == "expert_note":
         return "mechanistic_prior"
@@ -765,6 +878,25 @@ THREE_LAYER_SCHEMA: dict = {
                                             "role": {"type": "string"},
                                             "grade": {"type": "string"},
                                             "specs": {"type": "string"},
+                                            "properties": {
+                                                "type": "array",
+                                                "items": {
+                                                    "type": "object",
+                                                    "additionalProperties": False,
+                                                    "required": ["prop", "value_text", "unit"],
+                                                    "properties": {
+                                                        "prop": {"type": "string", "minLength": 1},
+                                                        "value_text": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                        },
+                                                        "unit": {"type": "string"},
+                                                        "value_num": {
+                                                            "type": ["number", "null"],
+                                                        },
+                                                    },
+                                                },
+                                            },
                                             "amount_text": {"type": "string"},
                                             "unit": {"type": "string"},
                                             "is_variable": {"type": "boolean"},
@@ -822,6 +954,10 @@ THREE_LAYER_SCHEMA: dict = {
                     "sample_id": {"type": "string", "minLength": 1},
                     "metric": {"type": "string", "minLength": 1},
                     "value_text": {"type": "string", "minLength": 1},
+                    "value_num": {"type": ["number", "null"]},
+                    "is_approx": {"type": "boolean"},
+                    "uncertainty": {"type": "string"},
+                    "replicates": {"type": "string"},
                     "unit": {"type": "string"},
                     "conditions": {"type": "string"},
                     "baseline_delta": {"type": "string"},
@@ -837,6 +973,42 @@ THREE_LAYER_SCHEMA: dict = {
                         "enum": list(METRIC_DIRECTION_VALUES),
                     },
                     "locator_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                },
+            },
+        },
+        "observations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "observation_id",
+                    "unit_id",
+                    "sample_ids",
+                    "method",
+                    "summary",
+                    "locator_ids",
+                ],
+                "properties": {
+                    "observation_id": {"type": "string", "minLength": 1},
+                    "unit_id": {"type": "string", "minLength": 1},
+                    "sample_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "method": {"type": "string", "minLength": 1},
+                    "observation_object": {
+                        "type": "string",
+                        "enum": list(MEASUREMENT_OBJECT_VALUES),
+                    },
+                    "summary": {"type": "string", "minLength": 1},
+                    "conditions": {"type": "string"},
+                    "test_system_id": {"type": "string"},
+                    "locator_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "string"},
+                    },
                 },
             },
         },
@@ -867,11 +1039,25 @@ THREE_LAYER_SCHEMA: dict = {
                     "conditions": {"type": "string"},
                     "assessment": {"type": "string", "enum": list(ASSESSMENT_VALUES)},
                     "assessment_rationale": {"type": "string"},
+                    "evidence_quality": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": list(EVIDENCE_QUALITY_KEYS),
+                        "properties": {
+                            "evidence_type": {"type": "string"},
+                            "control_adequacy": {"type": "string"},
+                            "repeatability": {"type": "string"},
+                            "variable_control": {"type": "string"},
+                            "consistency": {"type": "string"},
+                            "applicability": {"type": "string"},
+                        },
+                    },
                     "evidence_basis": {"type": "string", "enum": list(EVIDENCE_BASIS_VALUES)},
                     "claim_type": {"type": "string", "enum": list(CLAIM_TYPE_VALUES)},
                     "applicable_scope": {"type": "string"},
                     "confounder_note": {"type": "string"},
                     "measurement_ids": {"type": "array", "items": {"type": "string"}},
+                    "observation_ids": {"type": "array", "items": {"type": "string"}},
                     "locator_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                 },
             },
@@ -1194,6 +1380,59 @@ def validate_three_layer(doc: object) -> list[str]:
                             errors.append(
                                 f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].is_variable 必须是布尔值"
                             )
+                        if "properties" in ing and ing.get("properties") is not None:
+                            props = ing.get("properties")
+                            if not isinstance(props, list):
+                                errors.append(
+                                    f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].properties 必须是数组"
+                                )
+                            else:
+                                for p_idx, prop_item in enumerate(props):
+                                    if not isinstance(prop_item, dict):
+                                        errors.append(
+                                            f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].properties[{p_idx}] 必须是对象"
+                                        )
+                                        continue
+                                    extra_prop = set(prop_item.keys()) - _INGREDIENT_PROP_KEYS
+                                    if extra_prop:
+                                        errors.append(
+                                            f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].properties[{p_idx}] 包含未知字段: {', '.join(sorted(extra_prop))}"
+                                        )
+                                    if (
+                                        not isinstance(prop_item.get("prop"), str)
+                                        or not prop_item["prop"].strip()
+                                    ):
+                                        errors.append(
+                                            f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].properties[{p_idx}] 缺少有效的 prop"
+                                        )
+                                    if (
+                                        not isinstance(prop_item.get("value_text"), str)
+                                        or not prop_item["value_text"].strip()
+                                    ):
+                                        errors.append(
+                                            f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].properties[{p_idx}] 缺少有效的 value_text"
+                                        )
+                                    if (
+                                        "unit" in prop_item
+                                        and prop_item.get("unit") is not None
+                                        and not isinstance(prop_item.get("unit"), str)
+                                    ):
+                                        errors.append(
+                                            f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].properties[{p_idx}].unit 必须是字符串"
+                                        )
+                                    if (
+                                        "value_num" in prop_item
+                                        and prop_item.get("value_num") is not None
+                                    ):
+                                        vnum = prop_item.get("value_num")
+                                        if (
+                                            not isinstance(vnum, (int, float))
+                                            or isinstance(vnum, bool)
+                                            or not math.isfinite(vnum)
+                                        ):
+                                            errors.append(
+                                                f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].properties[{p_idx}].value_num 必须是有限数值或 null"
+                                            )
             if "process_params" in sample and sample.get("process_params") is not None:
                 pps = sample.get("process_params")
                 if not isinstance(pps, list):
@@ -1229,7 +1468,9 @@ def validate_three_layer(doc: object) -> list[str]:
         unit_samples[uid] = sample_ids
         fig = unit.get("figure")
         if fig is not None and (
-            not isinstance(fig, dict) or fig.get("locator_id") not in locator_ids
+            not isinstance(fig, dict)
+            or not isinstance(fig.get("locator_id"), str)
+            or fig.get("locator_id") not in locator_ids
         ):
             errors.append(f"study_units[{idx}].figure.locator_id 未指向有效的 L3 locator")
 
@@ -1250,13 +1491,34 @@ def validate_three_layer(doc: object) -> list[str]:
         else:
             measurement_ids.add(mid)
         uid = meas.get("unit_id")
-        if uid not in unit_samples:
+        if not isinstance(uid, str) or uid not in unit_samples:
             errors.append(f"measurements[{idx}] unit_id {uid!r} 未指向有效的 L1 study_unit")
-        elif meas.get("sample_id") not in unit_samples[uid]:
+        elif (
+            not isinstance(meas.get("sample_id"), str)
+            or meas.get("sample_id") not in unit_samples[uid]
+        ):
             errors.append(f"measurements[{idx}] sample_id {meas.get('sample_id')!r} 不属于 {uid}")
         for req in ("metric", "value_text"):
             if not isinstance(meas.get(req), str) or not meas[req].strip():
                 errors.append(f"measurements[{idx}] 缺少 {req}")
+        if "value_num" in meas and meas.get("value_num") is not None:
+            vnum = meas.get("value_num")
+            if (
+                not isinstance(vnum, (int, float))
+                or isinstance(vnum, bool)
+                or not math.isfinite(vnum)
+            ):
+                errors.append(f"measurements[{idx}].value_num 必须是有限数值或 null")
+        if "is_approx" in meas and meas.get("is_approx") is not None:
+            if not isinstance(meas.get("is_approx"), bool):
+                errors.append(f"measurements[{idx}].is_approx 必须是布尔值")
+        for str_key in ("uncertainty", "replicates"):
+            if (
+                str_key in meas
+                and meas.get(str_key) is not None
+                and not isinstance(meas.get(str_key), str)
+            ):
+                errors.append(f"measurements[{idx}].{str_key} 必须是字符串")
         if "data_origin" in meas and meas.get("data_origin") is not None:
             origin = meas.get("data_origin")
             if not isinstance(origin, str) or origin not in DATA_ORIGIN_VALUES:
@@ -1285,8 +1547,70 @@ def validate_three_layer(doc: object) -> list[str]:
             errors.append(f"measurements[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
         else:
             for lid in lids:
-                if lid not in locator_ids:
+                if not isinstance(lid, str) or lid not in locator_ids:
                     errors.append(f"measurements[{idx}] locator_id {lid!r} 未指向有效的 L3 locator")
+
+    observation_ids: set[str] = set()
+    observations = doc.get("observations")
+    if observations is not None:
+        if not isinstance(observations, list):
+            errors.append("observations 必须是数组")
+        else:
+            for idx, obs in enumerate(observations):
+                if not isinstance(obs, dict):
+                    errors.append(f"observations[{idx}] 必须是对象")
+                    continue
+                extra_obs = set(obs.keys()) - _OBSERVATION_KEYS
+                if extra_obs:
+                    errors.append(
+                        f"observations[{idx}] 包含未知字段: {', '.join(sorted(extra_obs))}"
+                    )
+                oid = obs.get("observation_id")
+                if not isinstance(oid, str) or not oid.strip():
+                    errors.append(f"observations[{idx}] 缺少 observation_id")
+                elif oid in observation_ids:
+                    errors.append(f"observation_id 重复: {oid}")
+                else:
+                    observation_ids.add(oid)
+                uid = obs.get("unit_id")
+                if not isinstance(uid, str) or uid not in unit_samples:
+                    errors.append(f"observations[{idx}] unit_id {uid!r} 未指向有效的 L1 study_unit")
+                sids = obs.get("sample_ids")
+                if not isinstance(sids, list):
+                    errors.append(f"observations[{idx}].sample_ids 必须是数组")
+                elif isinstance(uid, str) and uid in unit_samples:
+                    for sid in sids:
+                        if not isinstance(sid, str) or sid not in unit_samples[uid]:
+                            errors.append(f"observations[{idx}] sample_id {sid!r} 不属于 {uid}")
+                for req in ("method", "summary"):
+                    if not isinstance(obs.get(req), str) or not obs[req].strip():
+                        errors.append(f"observations[{idx}] 缺少 {req}")
+                if "observation_object" in obs and obs.get("observation_object") is not None:
+                    o_obj = obs.get("observation_object")
+                    if not isinstance(o_obj, str) or o_obj not in MEASUREMENT_OBJECT_VALUES:
+                        errors.append(
+                            f"observations[{idx}] observation_object {o_obj!r} 不在允许词表中"
+                        )
+                if "conditions" in obs and obs.get("conditions") is not None:
+                    if not isinstance(obs.get("conditions"), str):
+                        errors.append(f"observations[{idx}].conditions 必须是字符串")
+                if "test_system_id" in obs and obs.get("test_system_id") is not None:
+                    ts_id = obs.get("test_system_id")
+                    if not isinstance(ts_id, str):
+                        errors.append(f"observations[{idx}].test_system_id 必须是字符串")
+                    elif ts_id.strip() and ts_id not in test_system_ids:
+                        errors.append(
+                            f"observations[{idx}] test_system_id {ts_id!r} 未指向已声明的 test_systems[].system_id"
+                        )
+                lids = obs.get("locator_ids")
+                if not isinstance(lids, list) or not lids:
+                    errors.append(f"observations[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
+                else:
+                    for lid in lids:
+                        if not isinstance(lid, str) or lid not in locator_ids:
+                            errors.append(
+                                f"observations[{idx}] locator_id {lid!r} 未指向有效的 L3 locator"
+                            )
 
     findings = doc.get("findings")
     if not isinstance(findings, list):
@@ -1305,7 +1629,7 @@ def validate_three_layer(doc: object) -> list[str]:
         else:
             finding_ids.add(fid)
         uid = fnd.get("unit_id")
-        if uid not in unit_samples:
+        if not isinstance(uid, str) or uid not in unit_samples:
             errors.append(f"findings[{idx}] unit_id {uid!r} 未指向有效的 L1 study_unit")
         if fnd.get("relation_to_l1") not in RELATION_LABELS:
             errors.append(f"findings[{idx}] relation_to_l1 无效")
@@ -1328,19 +1652,40 @@ def validate_three_layer(doc: object) -> list[str]:
                 errors.append(f"findings[{idx}].{str_key} 必须是字符串")
         if not isinstance(fnd.get("statement"), str) or not fnd["statement"].strip():
             errors.append(f"findings[{idx}] 缺少 statement")
+        if "evidence_quality" in fnd and fnd.get("evidence_quality") is not None:
+            eq = fnd.get("evidence_quality")
+            if not isinstance(eq, dict):
+                errors.append(f"findings[{idx}].evidence_quality 必须是对象")
+            else:
+                extra_eq = set(eq.keys()) - _EVIDENCE_QUALITY_KEY_SET
+                if extra_eq:
+                    errors.append(
+                        f"findings[{idx}].evidence_quality 包含未知字段: {', '.join(sorted(extra_eq))}"
+                    )
+                for eq_k, eq_v in eq.items():
+                    if eq_k in _EVIDENCE_QUALITY_KEY_SET and not isinstance(eq_v, str):
+                        errors.append(f"findings[{idx}].evidence_quality.{eq_k} 必须是字符串")
         mids = fnd.get("measurement_ids")
         if not isinstance(mids, list):
             errors.append(f"findings[{idx}].measurement_ids 必须是数组")
         else:
             for mid in mids:
-                if mid not in measurement_ids:
+                if not isinstance(mid, str) or mid not in measurement_ids:
                     errors.append(f"findings[{idx}] measurement_id {mid!r} 不存在")
+        if "observation_ids" in fnd and fnd.get("observation_ids") is not None:
+            oids = fnd.get("observation_ids")
+            if not isinstance(oids, list):
+                errors.append(f"findings[{idx}].observation_ids 必须是数组")
+            else:
+                for oid in oids:
+                    if not isinstance(oid, str) or oid not in observation_ids:
+                        errors.append(f"findings[{idx}] observation_id {oid!r} 不存在")
         lids = fnd.get("locator_ids")
         if not isinstance(lids, list) or not lids:
             errors.append(f"findings[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
         else:
             for lid in lids:
-                if lid not in locator_ids:
+                if not isinstance(lid, str) or lid not in locator_ids:
                     errors.append(f"findings[{idx}] locator_id {lid!r} 未指向有效的 L3 locator")
     return errors
 
@@ -1359,18 +1704,32 @@ def diagnose_step_a_quality(doc: object) -> dict:
     test_systems = doc.get("test_systems") if isinstance(doc.get("test_systems"), list) else []
     units = doc.get("study_units") if isinstance(doc.get("study_units"), list) else []
     measurements = doc.get("measurements") if isinstance(doc.get("measurements"), list) else []
+    observations = doc.get("observations") if isinstance(doc.get("observations"), list) else []
     findings = doc.get("findings") if isinstance(doc.get("findings"), list) else []
 
-    samples_count = sum(
-        len(u.get("samples") or [])
-        for u in units
-        if isinstance(u, dict) and isinstance(u.get("samples"), list)
-    )
+    samples_count = 0
+    ingredient_properties_count = 0
+    for u in units:
+        if not isinstance(u, dict) or not isinstance(u.get("samples"), list):
+            continue
+        samples_count += len(u["samples"])
+        for s in u["samples"]:
+            if not isinstance(s, dict) or not isinstance(s.get("ingredients"), list):
+                continue
+            for ing in s["ingredients"]:
+                if isinstance(ing, dict) and isinstance(ing.get("properties"), list):
+                    ingredient_properties_count += sum(
+                        1 for p in ing["properties"] if isinstance(p, dict)
+                    )
+
     m_obj_cnt = 0
     m_basis_cnt = 0
     m_dir_cnt = 0
     m_ts_cnt = 0
+    m_num_cnt = 0
     f_claim_cnt = 0
+    f_eq_cnt = 0
+    speculation_overrated_count = 0
     warnings: list[str] = []
 
     for idx, meas in enumerate(measurements):
@@ -1383,6 +1742,7 @@ def diagnose_step_a_quality(doc: object) -> dict:
         m_basis = str(meas.get("measurement_basis") or "").strip()
         m_dir = str(meas.get("metric_direction") or "").strip()
         ts_id = str(meas.get("test_system_id") or "").strip()
+        vnum = meas.get("value_num")
 
         if m_obj in MEASUREMENT_OBJECT_VALUES:
             m_obj_cnt += 1
@@ -1392,6 +1752,8 @@ def diagnose_step_a_quality(doc: object) -> dict:
             m_dir_cnt += 1
         if ts_id:
             m_ts_cnt += 1
+        if isinstance(vnum, (int, float)) and not isinstance(vnum, bool):
+            m_num_cnt += 1
 
         if ("热收缩" in metric_zh or "shrinkage" in metric.lower()) and not m_basis:
             warnings.append(
@@ -1416,14 +1778,23 @@ def diagnose_step_a_quality(doc: object) -> dict:
         ct = str(fnd.get("claim_type") or "").strip()
         eb = str(fnd.get("evidence_basis") or "").strip()
         assess = str(fnd.get("assessment") or "").strip()
+        eq = fnd.get("evidence_quality")
         mids = fnd.get("measurement_ids") if isinstance(fnd.get("measurement_ids"), list) else []
+        oids = fnd.get("observation_ids") if isinstance(fnd.get("observation_ids"), list) else []
 
         if ct in CLAIM_TYPE_VALUES:
             f_claim_cnt += 1
-        if eb == "experimental" and not mids:
-            warnings.append(f"{fid} 标注为 experimental 但未绑定任何 measurement_ids")
-        if ct == "author_speculation" and assess == "supported":
-            warnings.append(f"{fid} claim_type 为 author_speculation，不应标注为 supported")
+        if isinstance(eq, dict) and any(
+            isinstance(eq.get(k), str) and eq.get(k).strip() for k in EVIDENCE_QUALITY_KEYS
+        ):
+            f_eq_cnt += 1
+        if eb == "experimental" and not mids and not oids:
+            warnings.append(
+                f"{fid} 标注为 experimental 但未绑定任何 measurement_ids 或 observation_ids"
+            )
+        if ct == "author_speculation" and assess in ("supported", "supported_limited"):
+            speculation_overrated_count += 1
+            warnings.append(f"{fid} claim_type 为 author_speculation，不应标注为 {assess}")
 
     return {
         "ok": len(warnings) == 0,
@@ -1433,12 +1804,19 @@ def diagnose_step_a_quality(doc: object) -> dict:
             "study_units_count": len(units),
             "samples_count": samples_count,
             "measurements_count": len(measurements),
+            "observations_count": len(observations),
             "findings_count": len(findings),
             "measurements_with_object": m_obj_cnt,
             "measurements_with_basis": m_basis_cnt,
             "measurements_with_direction": m_dir_cnt,
             "measurements_with_test_system": m_ts_cnt,
             "findings_with_claim_type": f_claim_cnt,
+            "ingredient_properties_count": ingredient_properties_count,
+            "numeric_value_coverage": round(m_num_cnt / len(measurements), 4)
+            if measurements
+            else 0.0,
+            "evidence_quality_coverage": round(f_eq_cnt / len(findings), 4) if findings else 0.0,
+            "speculation_overrated_count": speculation_overrated_count,
         },
     }
 
