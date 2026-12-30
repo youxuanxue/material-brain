@@ -525,7 +525,8 @@ def test_structured_hitl_editing_positive_and_negative(temp_pg):
     body = res_ok.get_data(as_text=True)
     assert ">4.2</textarea>" in body
     assert 'value="3"' in body
-    assert "跳至第" not in body  # non-PDF source shows no PDF jump button
+    assert 'onclick="jumpPdf(' not in body  # non-PDF source shows no PDF jump button
+    assert "jumpPdfEvidence" not in body
     assert 'name="draft_json"' not in body
     assert "直接编辑原始三层 JSON" not in body
 
@@ -2611,7 +2612,8 @@ def test_confirmed_source_detail_tabbed_reading_and_on_demand_edit(temp_pg):
     first_page = draft["locators"][0]["page"]
     assert 'class="page-jump-chip mono"' in read_html
     assert "data-quote=" in read_html
-    assert f"跳至第 {first_page} 页" in read_html
+    assert f">P{first_page}<" in read_html
+    assert "jumpPdfEvidence(this)" in read_html
     assert 'name="meas_0_value_text"' not in read_html
     assert f"/sources/{pdf_id}?mode=edit" in read_html
 
@@ -2620,10 +2622,10 @@ def test_confirmed_source_detail_tabbed_reading_and_on_demand_edit(temp_pg):
     assert 'id="src-confirmed-hitl-direct"' in edit_html
     assert 'name="meas_0_value_text"' in edit_html
 
-    # Non-PDF source shows page badges without "跳至第"
+    # Non-PDF source shows page badges without PDF jump button
     txt_html = client.get(f"/sources/{txt_id}").get_data(as_text=True)
-    assert "跳至第" not in txt_html
-    assert f"第 {first_page} 页" in txt_html
+    assert "jumpPdfEvidence" not in txt_html
+    assert f">P{first_page}<" in txt_html
 
 
 def test_neutralize_pdf_open_action_and_page_labels():
