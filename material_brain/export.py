@@ -223,7 +223,7 @@ def build_library_wide_table(
     route_filter = process_route.strip()
     target_metric = schemas.humanize_metric(metric) if metric.strip() else ""
 
-    metric_counts: Counter[str] = Counter()
+    metric_objects: dict[str, set[str]] = {}
     ing_col_counts: Counter[str] = Counter()
     pp_col_counts: Counter[str] = Counter()
     sample_records: list[dict] = []
@@ -231,6 +231,11 @@ def build_library_wide_table(
     for row in rows:
         draft = row["three_layer_draft"] or {}
         source_meta = draft.get("source_meta") or {}
+        test_systems = {
+            str(ts.get("system_id") or "").strip(): ts
+            for ts in draft.get("test_systems", [])
+            if isinstance(ts, dict) and str(ts.get("system_id") or "").strip()
+        }
         locators = {
             loc["locator_id"]: loc
             for loc in draft.get("locators", [])
@@ -355,6 +360,9 @@ def build_library_wide_table(
                 for m in sample_meas:
                     clean_m, _ = schemas.strip_metric_unit_parens(str(m.get("metric", "")))
                     origin = schemas.infer_data_origin(m)
+                    m_obj_raw = str(m.get("measurement_object") or "").strip()
+                    ts_id = str(m.get("test_system_id") or "").strip()
+                    ts_info = test_systems.get(ts_id) or {}
                     haystack_parts.extend(
                         [
                             schemas.humanize_metric(clean_m),
@@ -362,12 +370,15 @@ def build_library_wide_table(
                             str(m.get("unit", "")),
                             schemas.humanize_conditions(str(m.get("conditions", ""))),
                             schemas.DATA_ORIGIN_LABELS.get(origin, ""),
+                            schemas.MEASUREMENT_OBJECT_LABELS.get(m_obj_raw, ""),
+                            str(m.get("measurement_basis") or ""),
+                            str(ts_info.get("name") or ""),
                         ]
                     )
                 if q not in " ".join(haystack_parts).lower():
                     continue
 
-            cells: dict[str, list[str]] = {}
+            raw_cells: dict[tuple[str, str], list[str]] = {}
             pages: set[int] = set()
             for m in sample_meas:
                 clean_m, extracted_u = schemas.strip_metric_unit_parens(
@@ -376,7 +387,11 @@ def build_library_wide_table(
                 m_name = schemas.humanize_metric(clean_m)
                 if not m_name:
                     continue
-                metric_counts[m_name] += 1
+                m_obj = str(m.get("measurement_object") or "").strip()
+                if m_obj not in schemas.MEASUREMENT_OBJECT_LABELS:
+                    m_obj = ""
+                if m_obj:
+                    metric_objects.setdefault(m_name, set()).add(m_obj)
                 raw_val = str(m.get("value_text", "")).strip()
                 raw_unit = str(m.get("unit", "")).strip() or extracted_u
                 num_val, norm_u = normalize_numeric_value(raw_val, raw_unit)
@@ -399,9 +414,22 @@ def build_library_wide_table(
                     cell_text = f"{cell_text} [图表估读]"
                 elif origin == "derived" and "推导计算" not in cond_disp:
                     cell_text = f"{cell_text} [推导计算]"
+                basis = str(m.get("measurement_basis") or "").strip()
+                if basis and basis not in cond_disp:
+                    cell_text = f"{cell_text} [{basis}]"
+                ts_id = str(m.get("test_system_id") or "").strip()
+                if ts_id and ts_id in test_systems:
+                    ts = test_systems[ts_id]
+                    ts_short = str(
+                        ts.get("name")
+                        or schemas.TEST_SYSTEM_TYPE_LABELS.get(str(ts.get("system_type") or ""), "")
+                        or ts_id
+                    ).strip()
+                    if ts_short:
+                        cell_text = f"{cell_text} [{ts_short}]"
                 if cond_disp:
                     cell_text = f"{cell_text} [{cond_disp}]"
-                cells.setdefault(m_name, []).append(cell_text)
+                raw_cells.setdefault((m_name, m_obj), []).append(cell_text)
                 for lid in m.get("locator_ids", []):
                     if lid in locators:
                         pages.add(int(locators[lid]["page"]))
@@ -463,10 +491,24 @@ def build_library_wide_table(
                     "process_summary": "；".join(pp_summaries),
                     "ing_cols": {k: "；".join(v) for k, v in ing_cols.items()},
                     "pp_cols": {k: "；".join(v) for k, v in pp_cols.items()},
-                    "cells": {k: "；".join(v) for k, v in cells.items()},
+                    "raw_cells": raw_cells,
+                    "cells": {},
                     "pages": "、".join(str(p) for p in sorted(pages)),
                 }
             )
+
+    multi_object_metrics = {m for m, objs in metric_objects.items() if len(objs) >= 2}
+    metric_counts: Counter[str] = Counter()
+    for rec in sample_records:
+        resolved_cells: dict[str, list[str]] = {}
+        for (m_name, m_obj), vals in rec.pop("raw_cells").items():
+            if m_name in multi_object_metrics and m_obj in schemas.MEASUREMENT_OBJECT_LABELS:
+                col_name = f"{m_name}({schemas.MEASUREMENT_OBJECT_LABELS[m_obj]})"
+            else:
+                col_name = m_name
+            metric_counts[col_name] += len(vals)
+            resolved_cells.setdefault(col_name, []).extend(vals)
+        rec["cells"] = {k: "；".join(v) for k, v in resolved_cells.items()}
 
     structured_count = sum(1 for rec in sample_records if rec["ing_cols"] or rec["pp_cols"])
     has_any_process = any(rec["process_summary"] for rec in sample_records)
