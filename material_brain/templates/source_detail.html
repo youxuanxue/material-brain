@@ -52,6 +52,12 @@
         <label>适用边界
           <textarea data-autosize class="plan-prose-input" name="unit_{{ u_idx }}_limit_text" rows="2">{{ unit.limit_text or '' }}</textarea>
         </label>
+        <label>混杂变量警示（confounders）
+          <textarea data-autosize class="plan-prose-input" name="unit_{{ u_idx }}_confounders" rows="1" placeholder="选填，记录潜在混杂因素">{{ unit.confounders or '' }}</textarea>
+        </label>
+        <label>未报告关键参数（missing_params，逗号分隔）
+          <input type="text" name="unit_{{ u_idx }}_missing_params" value="{{ (unit.missing_params or [])|join(', ') }}" placeholder="例如：孔隙率, 涂覆厚度">
+        </label>
       </div>
       {% if unit.samples %}
       <datalist id="mb-ing-role-list">
@@ -87,6 +93,9 @@
             <label>材料体系
               <input type="text" class="inline-table-input" name="{{ sp }}material_family" value="{{ s.material_family or '' }}" placeholder="选填">
             </label>
+            <label>改性标签（逗号分隔）
+              <input type="text" class="inline-table-input" name="{{ sp }}modification_tags" value="{{ (s.modification_tags or [])|join(', ') }}" placeholder="选填">
+            </label>
           </div>
           <label style="margin:8px 0 6px;">配方与体系总览（composition）
             <textarea data-autosize class="cell-textarea" rows="1" name="{{ sp }}composition">{{ s.composition or '' }}</textarea>
@@ -101,13 +110,14 @@
               <table class="sub-table plan-edit-table" data-ing-table="{{ sp }}" data-next-idx="{{ (s.ingredients or [])|length }}">
                 <thead>
                   <tr>
-                    <th style="width:16%;">角色</th>
-                    <th style="width:24%;">组分名称</th>
-                    <th style="width:18%;">牌号 / 规格</th>
-                    <th style="width:14%;">用量</th>
-                    <th style="width:12%;">单位</th>
-                    <th style="width:8%;">变量</th>
-                    <th style="width:8%;">操作</th>
+                    <th style="width:14%;">角色</th>
+                    <th style="width:20%;">组分名称</th>
+                    <th style="width:15%;">牌号</th>
+                    <th style="width:17%;">物性规格 (specs)</th>
+                    <th style="width:12%;">用量</th>
+                    <th style="width:10%;">单位</th>
+                    <th style="width:6%;">变量</th>
+                    <th style="width:6%;">操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -117,6 +127,7 @@
                     <td><input type="text" class="inline-table-input" list="mb-ing-role-list" name="{{ sp }}ing_{{ k }}_role" value="{{ ing.role or '' }}" placeholder="补强填料"></td>
                     <td><input type="text" class="inline-table-input" name="{{ sp }}ing_{{ k }}_name" value="{{ ing.name or '' }}" placeholder="炭黑 N330"></td>
                     <td><input type="text" class="inline-table-input" name="{{ sp }}ing_{{ k }}_grade" value="{{ ing.grade or '' }}" placeholder="选填"></td>
+                    <td><input type="text" class="inline-table-input" name="{{ sp }}ing_{{ k }}_specs" value="{{ ing.specs or '' }}" placeholder="D50 / BET / Mw"></td>
                     <td><input type="text" class="inline-table-input" name="{{ sp }}ing_{{ k }}_amount_text" value="{{ ing.amount_text or '' }}" placeholder="50"></td>
                     <td><input type="text" class="inline-table-input" name="{{ sp }}ing_{{ k }}_unit" value="{{ ing.unit or '' }}" placeholder="phr"></td>
                     <td style="text-align:center;"><input type="checkbox" name="{{ sp }}ing_{{ k }}_is_variable" value="1" {% if ing.is_variable %}checked{% endif %} aria-label="是否受控变量"></td>
@@ -166,28 +177,84 @@
     </div>
     {% endfor %}
 
+    {% set ts_list = mat.three_layer_draft.get('test_systems') or [] %}
+    {% if ts_list %}
+    <div class="panel" style="background:var(--surface-sub);margin-bottom:12px;padding:14px 16px;">
+      <input type="hidden" name="has_ts_editor" value="1">
+      <h3 style="margin-top:0;">测试体系 / 电池配置（{{ ts_list|length }} 个）</h3>
+      {% for ts in ts_list %}
+      {% set ts_idx = loop.index0 %}
+      <div class="sample-edit-card" style="margin-bottom:8px;">
+        <div class="sample-edit-head">
+          <span class="badge mono">{{ ts.system_id }}</span>
+          <input type="hidden" name="ts_{{ ts_idx }}_system_id" value="{{ ts.system_id }}">
+          <label>体系名称
+            <input type="text" class="inline-table-input" name="ts_{{ ts_idx }}_name" value="{{ ts.name }}" required>
+          </label>
+          <label>体系类型
+            <select class="inline-table-input" name="ts_{{ ts_idx }}_system_type">
+              {% for tsk, tslabel in test_system_type_labels.items() %}
+              <option value="{{ tsk }}" {% if ts.system_type == tsk %}selected{% endif %}>{{ tslabel }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>正极
+            <input type="text" class="inline-table-input" name="ts_{{ ts_idx }}_cathode" value="{{ ts.cathode or '' }}" placeholder="选填">
+          </label>
+          <label>负极
+            <input type="text" class="inline-table-input" name="ts_{{ ts_idx }}_anode" value="{{ ts.anode or '' }}" placeholder="选填">
+          </label>
+        </div>
+        <div class="form-grid-3" style="gap:10px;margin-top:6px;">
+          <label style="margin-bottom:0;">电解液<input type="text" class="inline-table-input" name="ts_{{ ts_idx }}_electrolyte" value="{{ ts.electrolyte or '' }}" placeholder="选填"></label>
+          <label style="margin-bottom:0;">测试工况<input type="text" class="inline-table-input" name="ts_{{ ts_idx }}_test_conditions" value="{{ ts.test_conditions or '' }}" placeholder="选填"></label>
+          <label style="margin-bottom:0;">缺失信息<input type="text" class="inline-table-input" name="ts_{{ ts_idx }}_missing_info" value="{{ ts.missing_info or '' }}" placeholder="选填"></label>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
     {% if mat.three_layer_draft.measurements %}
     <h3>实验测试数据（{{ mat.three_layer_draft.measurements|length }} 条）</h3>
     <div class="table-wrap" style="margin-bottom:14px;">
       <table class="plan-edit-table">
         <thead>
           <tr>
-            <th style="width:6%;">序号</th>
-            <th style="width:17%;">指标</th>
-            <th style="width:11%;">实测值</th>
-            <th style="width:9%;">单位</th>
-            <th style="width:13%;">数据来源</th>
-            <th style="width:14%;">对照差值</th>
-            <th style="width:14%;">样品</th>
+            <th style="width:5%;">序号</th>
+            <th style="width:14%;">指标与方向</th>
+            <th style="width:12%;">测量对象 / 口径</th>
+            <th style="width:9%;">实测值</th>
+            <th style="width:8%;">单位</th>
+            <th style="width:11%;">数据来源</th>
+            <th style="width:12%;">对照差值</th>
+            <th style="width:13%;">样品 / 测试体系</th>
             <th style="width:16%;">测试条件</th>
           </tr>
         </thead>
         <tbody>
           {% for m in mat.three_layer_draft.measurements %}
           {% set m_origin = infer_data_origin(m) %}
+          {% set m_dir = m.get('metric_direction') or infer_metric_direction(m.metric) %}
           <tr>
             <td class="mono meta">#{{ loop.index }}</td>
-            <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_metric" required>{{ m.metric }}</textarea></td>
+            <td>
+              <textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_metric" required>{{ m.metric }}</textarea>
+              <select class="inline-table-input" style="margin-top:4px;" name="meas_{{ loop.index0 }}_metric_direction" aria-label="指标优化方向">
+                {% for mdk, mdlabel in metric_direction_labels.items() %}
+                <option value="{{ mdk }}" {% if m_dir == mdk %}selected{% endif %}>{{ mdlabel }}</option>
+                {% endfor %}
+              </select>
+            </td>
+            <td>
+              <select class="inline-table-input" name="meas_{{ loop.index0 }}_measurement_object" aria-label="测量对象">
+                <option value="">（未指定对象）</option>
+                {% for mok, molabel in measurement_object_labels.items() %}
+                <option value="{{ mok }}" {% if m.get('measurement_object') == mok %}selected{% endif %}>{{ molabel }}</option>
+                {% endfor %}
+              </select>
+              <input type="text" class="inline-table-input" style="margin-top:4px;" name="meas_{{ loop.index0 }}_measurement_basis" value="{{ m.get('measurement_basis') or '' }}" placeholder="口径（如 复合膜总厚）">
+            </td>
             <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_value_text" required>{{ m.value_text }}</textarea></td>
             <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_unit">{{ m.unit }}</textarea></td>
             <td>
@@ -198,7 +265,15 @@
               </select>
             </td>
             <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_baseline_delta">{{ m.baseline_delta or '' }}</textarea></td>
-            <td class="meta">{{ sample_names.get(m.sample_id, m.sample_id) }}</td>
+            <td class="meta">
+              {{ sample_names.get(m.sample_id, m.sample_id) }}
+              <select class="inline-table-input" style="margin-top:4px;" name="meas_{{ loop.index0 }}_test_system_id" aria-label="关联测试体系">
+                <option value="">（无绑定体系）</option>
+                {% for ts in ts_list %}
+                <option value="{{ ts.system_id }}" {% if m.get('test_system_id') == ts.system_id %}selected{% endif %}>{{ ts.name }}</option>
+                {% endfor %}
+              </select>
+            </td>
             <td><textarea data-autosize class="cell-textarea" rows="1" name="meas_{{ loop.index0 }}_conditions">{{ m.conditions or '' }}</textarea></td>
           </tr>
           {% endfor %}
@@ -213,13 +288,13 @@
       <table class="plan-edit-table">
         <thead>
           <tr>
-            <th style="width:6%;">序号</th>
-            <th style="width:10%;">论证关系</th>
-            <th style="width:28%;">结论陈述</th>
-            <th style="width:14%;">适用条件</th>
-            <th style="width:12%;">证据性质</th>
-            <th style="width:12%;">证据评价</th>
-            <th style="width:18%;">评价依据</th>
+            <th style="width:5%;">序号</th>
+            <th style="width:12%;">论证关系 / 类型</th>
+            <th style="width:24%;">结论陈述</th>
+            <th style="width:16%;">适用条件与范围</th>
+            <th style="width:11%;">证据性质</th>
+            <th style="width:11%;">证据评价</th>
+            <th style="width:21%;">评价依据与混杂提示</th>
           </tr>
         </thead>
         <tbody>
@@ -233,9 +308,18 @@
                 <option value="{{ rk }}" {% if f.relation_to_l1 == rk %}selected{% endif %}>{{ rlabel }}</option>
                 {% endfor %}
               </select>
+              <select class="inline-table-input" style="margin-top:4px;" name="find_{{ loop.index0 }}_claim_type" aria-label="结论类型">
+                <option value="">（未分类结论）</option>
+                {% for ctk, ctlabel in claim_type_labels.items() %}
+                <option value="{{ ctk }}" {% if f.get('claim_type') == ctk %}selected{% endif %}>{{ ctlabel }}</option>
+                {% endfor %}
+              </select>
             </td>
             <td><textarea data-autosize class="cell-textarea" rows="2" name="find_{{ loop.index0 }}_statement" required>{{ f.statement }}</textarea></td>
-            <td><textarea data-autosize class="cell-textarea" rows="2" name="find_{{ loop.index0 }}_conditions">{{ f.conditions or '' }}</textarea></td>
+            <td>
+              <textarea data-autosize class="cell-textarea" rows="1" name="find_{{ loop.index0 }}_conditions" placeholder="适用条件">{{ f.conditions or '' }}</textarea>
+              <textarea data-autosize class="cell-textarea" style="margin-top:4px;" rows="1" name="find_{{ loop.index0 }}_applicable_scope" placeholder="适用范围（选填）">{{ f.get('applicable_scope') or '' }}</textarea>
+            </td>
             <td>
               <select class="inline-table-input" name="find_{{ loop.index0 }}_evidence_basis">
                 {% for ek, elabel in evidence_basis_labels.items() %}
@@ -250,7 +334,10 @@
                 {% endfor %}
               </select>
             </td>
-            <td><textarea data-autosize class="cell-textarea" rows="2" name="find_{{ loop.index0 }}_assessment_rationale">{{ f.assessment_rationale or '' }}</textarea></td>
+            <td>
+              <textarea data-autosize class="cell-textarea" rows="1" name="find_{{ loop.index0 }}_assessment_rationale" placeholder="评价依据">{{ f.assessment_rationale or '' }}</textarea>
+              <textarea data-autosize class="cell-textarea" style="margin-top:4px;" rows="1" name="find_{{ loop.index0 }}_confounder_note" placeholder="混杂因素提示（选填）">{{ f.get('confounder_note') or '' }}</textarea>
+            </td>
           </tr>
           {% endfor %}
         </tbody>
@@ -537,9 +624,41 @@
         <div class="detail-stats" style="margin-bottom:10px;">
           <span class="badge">研究单元 <strong class="mono">{{ unit_list|length }}</strong></span>
           <span class="badge">样品体系 <strong class="mono">{{ sample_names|length }}</strong></span>
+          {% if mat.three_layer_draft.get('test_systems') %}
+          <span class="badge">测试体系 <strong class="mono">{{ mat.three_layer_draft.test_systems|length }}</strong></span>
+          {% endif %}
           <span class="badge">定量实测 <strong class="mono">{{ meas_list|length }}</strong></span>
           <span class="badge">科学结论 <strong class="mono">{{ find_list|length }}</strong></span>
         </div>
+
+        {% if mat.three_layer_draft.get('test_systems') %}
+        <div class="l1-unit-card" style="margin-bottom:12px;">
+          <h3 style="margin-top:0;">测试体系 / 电池配置（test_systems）</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>体系名称</th><th>类型</th><th>正极 / 负极</th><th>电解液与测试工况</th></tr></thead>
+              <tbody>
+                {% for ts in mat.three_layer_draft.test_systems %}
+                <tr>
+                  <td><strong>{{ ts.name }}</strong> <span class="badge mono">{{ ts.system_id }}</span></td>
+                  <td><span class="badge">{{ test_system_type_labels.get(ts.system_type, ts.system_type) }}</span></td>
+                  <td>
+                    {% if ts.cathode %}<div>正极：{{ ts.cathode }}</div>{% endif %}
+                    {% if ts.anode %}<div>负极：{{ ts.anode }}</div>{% endif %}
+                    {% if not ts.cathode and not ts.anode %}<span class="meta">-</span>{% endif %}
+                  </td>
+                  <td>
+                    {% if ts.electrolyte %}<div>电解液：{{ ts.electrolyte }}</div>{% endif %}
+                    {% if ts.test_conditions %}<div class="meta">工况：{{ ts.test_conditions }}</div>{% endif %}
+                    {% if ts.missing_info %}<div class="meta" style="color:var(--warn);">缺失：{{ ts.missing_info }}</div>{% endif %}
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {% endif %}
 
         {% for unit in unit_list %}
         <div class="l1-unit-card">
@@ -547,6 +666,12 @@
           <p style="margin:6px 0;"><strong>实验设计：</strong>{{ unit.design }}</p>
           <p style="margin:6px 0;"><strong>结论归纳：</strong>{{ unit.summary }}</p>
           {% if unit.limit_text %}<p class="meta" style="margin:4px 0 0;"><strong>适用边界：</strong>{{ unit.limit_text }}</p>{% endif %}
+          {% if unit.get('confounders') %}<p class="meta" style="margin:4px 0 0;color:var(--warn);"><strong>混杂变量警示：</strong>{{ unit.confounders }}</p>{% endif %}
+          {% if unit.get('missing_params') %}
+          <p class="meta" style="margin:4px 0 0;"><strong>未报告参数：</strong>
+            {% for mp in unit.missing_params %}<span class="badge">{{ mp }}</span>{% endfor %}
+          </p>
+          {% endif %}
           {% if unit.samples %}
           <div class="table-wrap" style="margin-top:8px;">
             <table>
@@ -559,18 +684,20 @@
                     {% if s.sample_type and s.sample_type != 'formulation' %}<br><span class="badge">{{ sample_type_labels.get(s.sample_type, s.sample_type) }}</span>{% endif %}
                     {% if s.process_route %}<br><span class="badge">{{ s.process_route }}</span>{% endif %}
                     {% if s.material_family %}<span class="badge">{{ s.material_family }}</span>{% endif %}
+                    {% for mtag in s.get('modification_tags') or [] %}<span class="badge">{{ mtag }}</span>{% endfor %}
                   </td>
                   <td>{{ s.role }}</td>
                   <td>
                     {% if s.ingredients %}
                     <table class="sub-table sub-table-readonly">
-                      <thead><tr><th>角色</th><th>组分</th><th>牌号</th><th>用量</th></tr></thead>
+                      <thead><tr><th>角色</th><th>组分</th><th>牌号</th><th>物性规格</th><th>用量</th></tr></thead>
                       <tbody>
                         {% for ing in s.ingredients %}
                         <tr>
                           <td>{{ ing.role or '-' }}</td>
                           <td><strong>{{ ing.name }}</strong>{% if ing.is_variable %} <span class="badge badge-var">变量</span>{% endif %}</td>
                           <td class="meta">{{ ing.grade or '-' }}</td>
+                          <td class="meta">{{ ing.get('specs') or '-' }}</td>
                           <td class="mono">{{ ing.amount_text }}{% if ing.unit and ing.unit not in (ing.amount_text or '') %} {{ ing.unit }}{% endif %}</td>
                         </tr>
                         {% endfor %}
@@ -625,19 +752,30 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>指标</th><th>实测值与对照变化</th><th>样品</th><th>测试条件</th><th>原文依据 (L3)</th></tr></thead>
+            <thead><tr><th>指标</th><th>实测值与对照变化</th><th>样品与测试体系</th><th>测试条件</th><th>原文依据 (L3)</th></tr></thead>
             <tbody id="meas-table-body">
               {% for m in meas_list %}
               {% set s_label = sample_names.get(m.sample_id, m.sample_id) %}
               {% set m_origin = infer_data_origin(m) %}
-              <tr data-metric="{{ m.metric }}" data-sample="{{ s_label }}" data-search="{{ (m.metric ~ ' ' ~ m.value_text ~ ' ' ~ m.unit ~ ' ' ~ (m.baseline_delta or '') ~ ' ' ~ s_label ~ ' ' ~ (m.conditions or '') ~ ' ' ~ data_origin_labels.get(m_origin, ''))|lower }}">
-                <td><strong>{{ m.metric }}</strong></td>
+              {% set m_dir = m.get('metric_direction') or infer_metric_direction(m.metric) %}
+              {% set m_obj = m.get('measurement_object') or '' %}
+              {% set ts_label = test_system_names.get(m.get('test_system_id') or '', m.get('test_system_id') or '') %}
+              <tr data-metric="{{ m.metric }}" data-sample="{{ s_label }}" data-search="{{ (m.metric ~ ' ' ~ m.value_text ~ ' ' ~ m.unit ~ ' ' ~ (m.baseline_delta or '') ~ ' ' ~ s_label ~ ' ' ~ (m.conditions or '') ~ ' ' ~ data_origin_labels.get(m_origin, '') ~ ' ' ~ measurement_object_labels.get(m_obj, '') ~ ' ' ~ ts_label)|lower }}">
+                <td>
+                  <strong>{{ m.metric }}</strong>
+                  <span class="badge mono" title="{{ metric_direction_labels.get(m_dir, m_dir) }}">{% if m_dir == 'higher_is_better' %}↑{% elif m_dir == 'lower_is_better' %}↓{% else %}◎{% endif %}</span>
+                  {% if m_obj %}<br><span class="badge">{{ measurement_object_labels.get(m_obj, m_obj) }}</span>{% endif %}
+                  {% if m.get('measurement_basis') %}<br><span class="meta">口径：{{ m.measurement_basis }}</span>{% endif %}
+                </td>
                 <td>
                   <span class="val-num">{{ m.value_text }} {{ m.unit }}</span>
                   <span class="badge badge-origin-{{ m_origin }}">{{ data_origin_labels.get(m_origin, m_origin) }}</span>
                   {% if m.baseline_delta %}<br><span class="delta-tag">{{ m.baseline_delta }}</span>{% endif %}
                 </td>
-                <td>{{ s_label }}</td>
+                <td>
+                  {{ s_label }}
+                  {% if ts_label %}<br><span class="badge">{{ ts_label }}</span>{% endif %}
+                </td>
                 <td>{{ m.conditions }}</td>
                 <td>{{ render_page_chips(m.locator_ids, locator_map, is_pdf) }}</td>
               </tr>
@@ -657,8 +795,16 @@
               {% for f in find_list %}
               {% set f_eb = infer_evidence_basis(f, material_type=mat.material_type) %}
               <tr>
-                <td><span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span></td>
-                <td>{{ f.statement }}{% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}</td>
+                <td>
+                  <span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span>
+                  {% if f.get('claim_type') %}<br><span class="badge">{{ claim_type_labels.get(f.claim_type, f.claim_type) }}</span>{% endif %}
+                </td>
+                <td>
+                  {{ f.statement }}
+                  {% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}
+                  {% if f.get('applicable_scope') %}<br><span class="meta">适用范围：{{ f.applicable_scope }}</span>{% endif %}
+                  {% if f.get('confounder_note') %}<br><span class="meta" style="color:var(--warn);">混杂提示：{{ f.confounder_note }}</span>{% endif %}
+                </td>
                 <td>
                   <span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>
                   <span class="badge">{{ evidence_basis_labels.get(f_eb, f_eb) }}</span>
@@ -666,7 +812,13 @@
                 </td>
                 <td>
                   {{ render_page_chips(f.locator_ids, locator_map, is_pdf) }}
-                  <span class="meta" style="font-size:12px;">关联 {{ f.measurement_ids|length }} 条实测</span>
+                  {% if f.measurement_ids %}
+                  <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;">
+                    {% for mid in f.measurement_ids %}<span class="badge mono">{{ mid }}</span>{% endfor %}
+                  </div>
+                  {% else %}
+                  <span class="meta" style="font-size:12px;">关联 0 条实测</span>
+                  {% endif %}
                 </td>
               </tr>
               {% else %}
@@ -944,6 +1096,7 @@
           '<td><input type="text" class="inline-table-input" list="mb-ing-role-list" name="' + prefix + 'ing_' + idx + '_role" placeholder="补强填料"></td>' +
           '<td><input type="text" class="inline-table-input" name="' + prefix + 'ing_' + idx + '_name" placeholder="组分名称"></td>' +
           '<td><input type="text" class="inline-table-input" name="' + prefix + 'ing_' + idx + '_grade" placeholder="选填"></td>' +
+          '<td><input type="text" class="inline-table-input" name="' + prefix + 'ing_' + idx + '_specs" placeholder="D50 / BET / Mw"></td>' +
           '<td><input type="text" class="inline-table-input" name="' + prefix + 'ing_' + idx + '_amount_text" placeholder="用量"></td>' +
           '<td><input type="text" class="inline-table-input" name="' + prefix + 'ing_' + idx + '_unit" placeholder="phr"></td>' +
           '<td style="text-align:center;"><input type="checkbox" name="' + prefix + 'ing_' + idx + '_is_variable" value="1" aria-label="是否受控变量"></td>' +
