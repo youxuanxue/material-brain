@@ -898,11 +898,11 @@ def test_refusion_quality_metrics_and_origin_kind_sync(
         {
             "name": "PVDF",
             "role": "粘结剂",
-            "properties": [{"metric": "Mw", "value_text": "500k"}],
+            "properties": [
+                {"prop": "Mw", "value_text": "500k", "unit": ""},
+                {"prop": "D50", "value_text": "20", "unit": "nm"},
+            ],
         }
-    ]
-    rich_draft["study_units"][0]["samples"][0]["ingredient_properties"] = [
-        {"name": "SiO2", "metric": "D50", "value_text": "20 nm"}
     ]
     rich_draft["measurements"][0]["data_origin"] = "vendor_spec"
     rich_draft["measurements"][0]["value_kind"] = "numeric"

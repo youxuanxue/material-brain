@@ -101,7 +101,9 @@
           {% if row.measurement_basis %}<br><span class="meta">口径：{{ row.measurement_basis }}</span>{% endif %}
         </td>
         <td>
-          <span class="val-num">{{ row.value_text }} {{ row.unit }}</span>
+          <span class="val-num">{% if row.is_approx %}<span class="badge badge-approx" title="约值/估算">≈ 约</span> {% endif %}{{ row.value_text }} {{ row.unit }}</span>
+          {% if row.uncertainty %}<span class="meta mono">± {{ row.uncertainty }}</span>{% endif %}
+          {% if row.replicates %}<span class="badge badge-rep">{{ row.replicates }}</span>{% endif %}
           {% if row.data_origin %}<span class="badge badge-origin-{{ row.data_origin }}">{{ data_origin_labels.get(row.data_origin, row.data_origin) }}</span>{% endif %}
           {% if row.baseline_delta %}<br><span class="delta-tag">{{ row.baseline_delta }}</span>{% endif %}
         </td>

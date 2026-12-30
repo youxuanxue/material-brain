@@ -24,12 +24,13 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 ## 3. 正交三层契约与确定性校验
 所有抽取、自动修复、回流生成与人工直编均必须通过 `material_brain/schemas.py` 的 `validate_three_layer`（及落盘前 `sanitize_three_layer_metrics` 去指标尾部单位括号清洗与 `metric_direction` 补全）：
 - **测试体系（`test_systems[]`）**：结构化电池/测试池配置（`system_id`、`name`、`system_type`、`cathode`、`anode`、`electrolyte`、`test_conditions`、`missing_info`）。
-- **L1（`study_units[]`）**：研究单元与所属样品字典 `samples[]`（`unit_id`、`sample_id` 全局唯一；支持 `confounders` 混杂变量警示、`missing_params[]` 未报告参数、可选 `sample_type`、`modification_tags[]`、`ingredients[]` 结构化组分含 `specs` 物性规格、`process_params[]` 结构化工艺参数，向后兼容存量 `composition`）；`expert_note` 专家笔记允许 `samples=[]` 与 `measurements=[]`。
-- **L2-A（`measurements[]`）**：定量实测与内联对照差值 `baseline_delta`，支持 `data_origin`（`table_measured` / `plot_estimated` / `model_predicted` / `derived`）、`measurement_object`、`measurement_basis`、`test_system_id`、`metric_direction`（`higher_is_better` / `lower_is_better` / `target_range` / `neutral`），必须绑定有效的 `unit_id`、`sample_id` 与至少一个 `locator_id`。
-- **L2-B（`findings[]`）**：科学判断，必须绑定有效的 `unit_id`、`relation_to_l1`、`assessment`（严格枚举）、可选 `evidence_basis`（`experimental` / `mechanistic_prior` / `literature_review`）、`claim_type`（`experimental_finding` / `mechanistic_explanation` / `author_speculation` / `design_guideline`）、`applicable_scope`、`confounder_note`、有效 `measurement_ids[]` 与至少一个 `locator_id`。
+- **L1（`study_units[]`）**：研究单元与所属样品字典 `samples[]`（`unit_id`、`sample_id` 全局唯一；支持 `confounders` 混杂变量警示、`missing_params[]` 未报告参数、可选 `sample_type`、`modification_tags[]`、`ingredients[]` 结构化组分含 `specs` 物性规格与 `properties[]` 结构化数值物性、`process_params[]` 结构化工艺参数，向后兼容存量 `composition`）；`expert_note` 专家笔记允许 `samples=[]` 与 `measurements=[]`。
+- **L2-A（`measurements[]`）**：定量实测与内联对照差值 `baseline_delta`，支持 `value_num`、`is_approx`、`uncertainty`、`replicates`、`data_origin`（`table_measured` / `text_reported` / `vendor_spec` / `plot_estimated` / `model_predicted` / `derived`）、`measurement_object`、`measurement_basis`、`test_system_id`、`metric_direction`（`higher_is_better` / `lower_is_better` / `target_range` / `neutral`），必须绑定有效的 `unit_id`、`sample_id` 与至少一个 `locator_id`。
+- **表征观察（`observations[]`）**：独立定性/微观表征观察实体（`observation_id`、`unit_id`、`sample_ids[]`、`method`、`observation_object`、`summary`、`conditions`、`test_system_id`、`locator_ids[]`）。
+- **L2-B（`findings[]`）**：科学判断，必须绑定有效的 `unit_id`、`relation_to_l1`、`assessment`（严格枚举）、可选 `evidence_basis`（`experimental` / `mechanistic_prior` / `literature_review`）、`claim_type`（`experimental_finding` / `mechanistic_explanation` / `author_speculation` / `design_guideline`）、`evidence_quality`（6 维结构化证据质量）、`applicable_scope`、`confounder_note`、有效 `measurement_ids[]` / `observation_ids[]` 与至少一个 `locator_id`。
 - **L3（`locators[]`）**：原文证据定位（正整数 `page`、`section`、`quote`、`evidence_role`）。
 
-注：双源重融工具链 `material_brain/curated_fusion.py` 提供 `refusion-audit` / `refusion-run` / `refusion-apply` CLI 子命令；Step B/L3 与 Step C/L4 暂缓，待 Step A 数据复盘后再定。
+注：Step A+（`R1–R10`）已完成前端全宽卡片布局（`.sample-card`）、实测零裁切（`.meas-table`）、`properties[]` / `is_approx` / `uncertainty` / `replicates` / `text_reported` / `vendor_spec` / `observations[]` / 6 维 `evidence_quality` 渲染与直编持久化以及跨 Tab 溯源跳转高亮；双源重融工具链 `material_brain/curated_fusion.py` 提供 `refusion-audit` / `refusion-run` / `refusion-apply` CLI 子命令；Step B/L3 与 Step C/L4 暂缓，待 Step A 数据复盘后再定。
 
 ## 4. 状态机与运行时自愈
 - **乐观版本栅栏（Revision Fencing）**：Worker 抢单时记录 `expected_revision`，提交结果时带 `WHERE revision = expected_revision`；若期间人工已先修改，则拒绝覆盖并将该次后台 run 标记为 `STALE_REVISION` 失败。

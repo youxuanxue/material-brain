@@ -45,7 +45,8 @@
 - **结论**：`samples[]` 扩展领域无关的可选 `ingredients[]` + `process_params[]` + `sample_type`，`measurements[]` 增加 `data_origin` 与去单位括号清洗，`export.py` 升级为 `X（配方+工艺）+ Y（性能）` 建模宽表；解耦 PDF `render_images` 与 `fast` 模式，并在 `fast` 模式检出有效 `flagged_items` 时触发 1 轮定点轻修。
 - **结论**：新增 `expert_note` 素材类型与 `findings[].evidence_basis`（`experimental` / `mechanistic_prior` / `literature_review`），DOCX 解析保留 `word/styles.xml` 标题与列表层级，统一走素材库三层抽取与 HITL 确认闭环。
 
-## 12. Step A 认知与结构增强及双源重融工具链
+## 12. Step A / Step A+ 认知与结构增强及双源重融工具链
 - **结论**：Step A 在 `schemas.py` / `agent.py` / `export.py` / `web.py` 全链路落地独立测试体系 `test_systems[]`、研究单元 `confounders` / `missing_params[]`、样品 `modification_tags[]` 与 `ingredients[].specs`、实测分层对象 `measurement_object` / `measurement_basis` / `test_system_id` / `metric_direction`（↑/↓/◎）以及结论 `claim_type` / `applicable_scope` / `confounder_note`，并在宽表导出与素材详情/科学库视图完整呈现与直编持久化。
+- **结论**：Step A+（`R1–R10`）进一步完善 `ingredients[].properties[]` 结构化数值物性、`data_origin` 细分为 `text_reported`（正文报告）与 `vendor_spec`（厂商/材料规格）、`measurements[]` 的 `value_num` / `is_approx` / `uncertainty` / `replicates`、独立 `observations[]` 表征观察实体以及 `findings[].evidence_quality` 6 维证据质量；前端素材详情页重构 Tab 1 为全宽 `.sample-card`、优化 `.meas-table` 消灭 1440×900 视口右侧裁切、新增 Tab 3 → Tab 2 `Mxx`/`OBSxx` 一键跨 Tab 跳转高亮，并保证编辑保存零字段丢失。
 - **结论**：新增 `material_brain/curated_fusion.py` 与 CLI 子命令 `refusion-audit` / `refusion-run` / `refusion-apply`，支持精修 Excel 与 PDF/SI 双源重融审计、批量对比与 SHA256 校验幂等回写。
 - **结论**：Step B/L3 与 Step C/L4 暂缓，待 Step A 数据复盘后再定。

@@ -65,6 +65,15 @@ GOAL_ACHIEVED_LABELS = {
     "not_achieved": "未达成目标",
 }
 
+EVIDENCE_QUALITY_LABELS = {
+    "evidence_type": "证据类型",
+    "control_adequacy": "对照充分性",
+    "repeatability": "重复性",
+    "variable_control": "变量控制",
+    "consistency": "一致性",
+    "applicability": "适用范围",
+}
+
 VAR_LABELS = {
     "{domain_name}": "领域名称",
     "{domain_description}": "领域简介",
@@ -218,6 +227,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             metric_direction_labels=schemas.METRIC_DIRECTION_LABELS,
             claim_type_labels=schemas.CLAIM_TYPE_LABELS,
             test_system_type_labels=schemas.TEST_SYSTEM_TYPE_LABELS,
+            evidence_quality_keys=schemas.EVIDENCE_QUALITY_KEYS,
+            evidence_quality_labels=EVIDENCE_QUALITY_LABELS,
             infer_metric_direction=schemas.infer_metric_direction,
             **ctx,
         )
@@ -894,7 +905,40 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                             i_var = form.get(
                                 f"{sp}ing_{k_idx}_is_variable", ""
                             ).strip().lower() in ("1", "true", "on", "yes")
-                            if not any((i_name, i_role, i_grade, i_specs, i_amt, i_unit)):
+                            raw_props_json = form.get(f"{sp}ing_{k_idx}_properties_json")
+                            i_props: list[dict] = []
+                            if raw_props_json is not None:
+                                stripped_props = raw_props_json.strip()
+                                if stripped_props:
+                                    try:
+                                        parsed_props = json.loads(stripped_props)
+                                    except json.JSONDecodeError as exc:
+                                        raise ValueError(
+                                            f"组分 {i_name or k_idx} 物性参数 JSON 格式错误: {exc}"
+                                        ) from None
+                                    if isinstance(parsed_props, list):
+                                        for p_item in parsed_props:
+                                            if not isinstance(p_item, dict):
+                                                continue
+                                            p_name = str(p_item.get("prop") or "").strip()
+                                            p_val = str(p_item.get("value_text") or "").strip()
+                                            p_unit = str(p_item.get("unit") or "").strip()
+                                            if not (p_name and p_val):
+                                                continue
+                                            p_num = p_item.get("value_num")
+                                            if p_num is None:
+                                                p_num, _ = schemas.parse_numeric_value(p_val)
+                                            prop_obj: dict[str, object] = {
+                                                "prop": p_name,
+                                                "value_text": p_val,
+                                                "unit": p_unit,
+                                            }
+                                            if p_num is not None:
+                                                prop_obj["value_num"] = p_num
+                                            i_props.append(prop_obj)
+                            elif isinstance(prev_ing.get("properties"), list):
+                                i_props = list(prev_ing["properties"])
+                            if not any((i_name, i_role, i_grade, i_specs, i_amt, i_unit, i_props)):
                                 continue
                             ing_obj: dict[str, object] = {
                                 "name": i_name,
@@ -906,6 +950,8 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                             }
                             if i_specs:
                                 ing_obj["specs"] = i_specs
+                            if i_props:
+                                ing_obj["properties"] = i_props
                             parsed_ings.append(ing_obj)
                         if parsed_ings:
                             sample["ingredients"] = parsed_ings
@@ -938,6 +984,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                         else:
                             sample.pop("process_params", None)
             for i, meas in enumerate(edited.get("measurements", [])):
+                prev_value_text = str(meas.get("value_text") or "").strip()
                 meas["metric"] = form.get(f"meas_{i}_metric", meas.get("metric", "")).strip()
                 meas["value_text"] = form.get(
                     f"meas_{i}_value_text", meas.get("value_text", "")
@@ -949,6 +996,32 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 meas["conditions"] = form.get(
                     f"meas_{i}_conditions", meas.get("conditions", "")
                 ).strip()
+                parsed_num, has_approx = schemas.parse_numeric_value(meas["value_text"])
+                if parsed_num is not None:
+                    meas["value_num"] = parsed_num
+                elif meas["value_text"] != prev_value_text:
+                    meas.pop("value_num", None)
+                if f"meas_{i}_is_approx" in form or "has_meas_approx_editor" in form:
+                    approx_checked = form.get(f"meas_{i}_is_approx", "").strip().lower() in (
+                        "1",
+                        "true",
+                        "on",
+                        "yes",
+                    )
+                    if approx_checked or has_approx:
+                        meas["is_approx"] = True
+                    else:
+                        meas.pop("is_approx", None)
+                elif has_approx:
+                    meas["is_approx"] = True
+                for m_opt_key in ("uncertainty", "replicates"):
+                    raw_opt = form.get(f"meas_{i}_{m_opt_key}")
+                    if raw_opt is not None:
+                        cleaned_opt = raw_opt.strip()
+                        if cleaned_opt:
+                            meas[m_opt_key] = cleaned_opt
+                        else:
+                            meas.pop(m_opt_key, None)
                 raw_origin = form.get(f"meas_{i}_data_origin")
                 if raw_origin is not None:
                     origin_val = raw_origin.strip()
@@ -969,6 +1042,21 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                             meas[m_key] = cleaned_val
                         else:
                             meas.pop(m_key, None)
+            for i, obs in enumerate(edited.get("observations") or []):
+                if not isinstance(obs, dict):
+                    continue
+                if f"obs_{i}_method" in form:
+                    obs["method"] = form.get(f"obs_{i}_method", "").strip()
+                if f"obs_{i}_summary" in form:
+                    obs["summary"] = form.get(f"obs_{i}_summary", "").strip()
+                for o_key in ("observation_object", "conditions", "test_system_id"):
+                    raw_val = form.get(f"obs_{i}_{o_key}")
+                    if raw_val is not None:
+                        cleaned_val = raw_val.strip()
+                        if cleaned_val:
+                            obs[o_key] = cleaned_val
+                        else:
+                            obs.pop(o_key, None)
             for i, finding in enumerate(edited.get("findings", [])):
                 finding["relation_to_l1"] = form.get(
                     f"find_{i}_relation_to_l1", finding.get("relation_to_l1", "supports")
@@ -1000,6 +1088,24 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                             finding[f_key] = cleaned_val
                         else:
                             finding.pop(f_key, None)
+                if any(f"find_{i}_eq_{eq_k}" in form for eq_k in schemas.EVIDENCE_QUALITY_KEYS):
+                    eq_obj = {
+                        eq_k: form.get(f"find_{i}_eq_{eq_k}", "").strip()
+                        for eq_k in schemas.EVIDENCE_QUALITY_KEYS
+                    }
+                    if any(eq_obj.values()):
+                        finding["evidence_quality"] = eq_obj
+                    else:
+                        finding.pop("evidence_quality", None)
+                raw_obs_ids = form.get(f"find_{i}_observation_ids")
+                if raw_obs_ids is not None:
+                    obs_id_list = [
+                        x.strip() for x in re.split(r"[,，\s]+", raw_obs_ids) if x.strip()
+                    ]
+                    if obs_id_list:
+                        finding["observation_ids"] = obs_id_list
+                    else:
+                        finding.pop("observation_ids", None)
             for i, loc in enumerate(edited.get("locators", [])):
                 raw_page = form.get(f"loc_{i}_page", str(loc.get("page", 1))).strip()
                 try:
@@ -1181,6 +1287,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                     row["metric_direction"] = m.get(
                         "metric_direction"
                     ) or schemas.infer_metric_direction(str(row.get("metric") or ""))
+                if m.get("is_approx") is not None:
+                    row["is_approx"] = bool(m.get("is_approx"))
+                if m.get("uncertainty"):
+                    row["uncertainty"] = m["uncertainty"]
+                if m.get("replicates"):
+                    row["replicates"] = m["replicates"]
             for row in proj["findings"]:
                 f = find_meta.get((row["material_id"], str(row.get("finding_id") or "")), {})
                 if not row.get("claim_type") and f.get("claim_type"):
