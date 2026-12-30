@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import sys
 from pathlib import Path
 
-from . import db, parser, schemas, seed
+from . import curated_fusion, db, parser, schemas, seed
 
 
 def main() -> None:
@@ -29,6 +30,29 @@ def main() -> None:
     serve = commands.add_parser("serve", help="启动 MB Web 服务与后台 Agent Worker")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8768)
+
+    ref_audit = commands.add_parser(
+        "refusion-audit", help="自检 curated Excel 与库内双源融合覆盖度"
+    )
+    ref_audit.add_argument("--excel", required=True, dest="excel_path")
+    ref_audit.add_argument("--domain", default="separator-coating", dest="domain_code")
+    ref_audit.add_argument("--json", action="store_true", dest="as_json")
+
+    ref_run = commands.add_parser("refusion-run", help="批量执行双源重融并记录前后对比指标")
+    ref_run.add_argument("--excel", required=True, dest="excel_path")
+    ref_run.add_argument("--domain", default="separator-coating", dest="domain_code")
+    ref_run.add_argument("--si-dir", default=None, dest="si_dir")
+    ref_run.add_argument("--material-id", action="append", default=None, dest="material_ids")
+    ref_run.add_argument("--all-matched", action="store_true", dest="all_matched")
+    ref_run.add_argument("--mode", default="fast", choices=["fast", "thorough"], dest="refine_mode")
+    ref_run.add_argument("--concurrency", type=int, default=3)
+    ref_run.add_argument("--export-bundle", default=None, dest="export_bundle")
+    ref_run.add_argument("--dry-run", action="store_true", dest="dry_run")
+
+    ref_apply = commands.add_parser("refusion-apply", help="校验 SHA256 并幂等回写双源重融 JSON 包")
+    ref_apply.add_argument("--bundle", required=True, dest="bundle_path")
+    ref_apply.add_argument("--actor", default="system-refusion")
+
     args = parser.parse_args()
 
     if args.command == "init":
@@ -65,6 +89,45 @@ def main() -> None:
             run_waitress(create_app(), host=args.host, port=args.port)
         finally:
             worker.stop()
+    elif args.command == "refusion-audit":
+        with db.connect() as conn:
+            report = curated_fusion.audit_fusion_coverage(
+                conn,
+                Path(args.excel_path).expanduser(),
+                domain_code=args.domain_code,
+            )
+        if args.as_json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"refusion-audit({report['domain_code']}): excel_papers={report['excel_papers']}, "
+                f"healthy={report['healthy_fused_count']}, "
+                f"unfused={len(report['unfused_materials'])}, "
+                f"warnings={len(report['fused_with_warnings'])}, "
+                f"unmatched={len(report['unmatched_in_excel'])}"
+            )
+    elif args.command == "refusion-run":
+        result = curated_fusion.run_refusion_batch(
+            db.connect,
+            Path(args.excel_path).expanduser(),
+            domain_code=args.domain_code,
+            si_dir=Path(args.si_dir).expanduser() if args.si_dir else None,
+            material_ids=args.material_ids,
+            only_unfused=not args.all_matched,
+            refine_mode=args.refine_mode,
+            concurrency=args.concurrency,
+            export_bundle=Path(args.export_bundle).expanduser() if args.export_bundle else None,
+            dry_run=args.dry_run,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == "refusion-apply":
+        with db.connect() as conn:
+            stats = curated_fusion.apply_refusion_bundle(
+                conn,
+                Path(args.bundle_path).expanduser(),
+                actor=args.actor,
+            )
+        print(json.dumps(stats, ensure_ascii=False, indent=2))
 
 
 def _run_batch_import(args) -> dict[str, int]:
