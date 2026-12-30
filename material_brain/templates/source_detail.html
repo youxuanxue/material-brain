@@ -432,7 +432,7 @@
             <td class="mono meta">
               出处 #{{ loop.index }}
               {% if is_pdf %}
-              <br><button type="button" class="btn btn-secondary btn-sm" style="margin-top:4px;padding:2px 8px;" onclick="jumpPdf({{ loc.page }})">跳至第 {{ loc.page }} 页</button>
+              <br><button type="button" class="btn btn-secondary btn-sm" style="margin-top:4px;padding:2px 8px;" title="跳至第 {{ loc.page }} 页" onclick="jumpPdf({{ loc.page }})">P{{ loc.page }}</button>
               {% endif %}
             </td>
             <td><input class="inline-table-input" type="number" min="1" name="loc_{{ loop.index0 }}_page" value="{{ loc.page }}" required></td>
@@ -491,6 +491,7 @@
     </div>
     <div class="row-actions">
       <a class="btn btn-secondary btn-sm" href="/sources">返回素材库</a>
+      <button type="button" id="btn-toggle-preview" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="pdf-preview-pane">原文对照预览</button>
       {% if is_pdf %}
       <a class="btn btn-secondary btn-sm" href="/sources/{{ mat.material_id }}/file" target="_blank">新窗口打开 PDF</a>
       {% endif %}
@@ -599,11 +600,11 @@
           data-page="{{ loc.page }}"
           data-section="{{ loc.section }}"
           data-quote="{{ loc.quote }}"
-          title="{{ loc.quote }}"
+          title="跳至第 {{ loc.page }} 页{% if loc.section %}（{{ loc.section }}）{% endif %}：{{ loc.quote }}"
           onclick="jumpPdfEvidence(this)"
-        >跳至第 {{ loc.page }} 页</button>
+        >P{{ loc.page }}</button>
         {% else %}
-        <span class="badge mono" title="{{ loc.quote }}">第 {{ loc.page }} 页</span>
+        <span class="badge mono" title="{{ loc.quote }}">P{{ loc.page }}</span>
         {% endif %}
       {% endfor %}
     </div>
@@ -612,7 +613,7 @@
   {% endif %}
 {% endmacro %}
 
-<div class="split-view {% if not is_pdf %}split-view-text{% endif %}">
+<div class="split-view is-preview-collapsed{% if not is_pdf %} split-view-text{% endif %}">
   <div>
     {% if mat.audit_report %}
     <details class="panel audit-fold" {% if mat.status == 'waiting_human' and audit_has_issues %}open{% endif %}>
@@ -629,7 +630,7 @@
           <span class="badge badge-confirmed">自主修复 {{ mat.audit_report.auto_refined_rounds }} 轮</span>
           {% endif %}
           {% if mat.audit_report.flagged_items %}
-          <span class="badge badge-waiting_human">存疑 {{ mat.audit_report.flagged_items|length }}</span>
+          <span class="badge badge-waiting_human">{% if mat.audit_report.fast_flag_repaired %}轻修前存疑 {{ mat.audit_report.flagged_items|length }}（已定点修订）{% else %}存疑 {{ mat.audit_report.flagged_items|length }}{% endif %}</span>
           {% endif %}
           {% if mat.audit_report.missed_candidates %}
           <span class="badge badge-waiting_human">遗漏 {{ mat.audit_report.missed_candidates|length }}</span>
@@ -639,7 +640,7 @@
       <div class="audit-fold-body">
         <p style="margin-top:10px;">{{ mat.audit_report.summary }}</p>
         {% if mat.audit_report.flagged_items %}
-        <h3>存疑待核对项（{{ mat.audit_report.flagged_items|length }}）</h3>
+        <h3>{% if mat.audit_report.fast_flag_repaired %}轻修前存疑项（{{ mat.audit_report.flagged_items|length }}，已定点修订）{% else %}存疑待核对项（{{ mat.audit_report.flagged_items|length }}）{% endif %}</h3>
         <ul>
           {% for item in mat.audit_report.flagged_items %}
           <li>第 {{ item.page }} 页：{{ item.issue }} — <span class="meta">建议：{{ item.suggested_fix }}</span></li>
@@ -780,13 +781,12 @@
                       <td class="meta">{{ ing.grade or '-' }}</td>
                       <td>
                         {% if ing.get('properties') %}
-                        <div class="ing-props">
+                        <div class="ing-props"{% if ing.get('specs') %} title="{{ ing.specs }}"{% endif %}>
                           {% for prop in ing.properties %}
                           <span class="badge ing-prop-badge">{{ prop.prop }} {{ prop.value_text }}{% if prop.unit and prop.unit not in (prop.value_text or '') %} {{ prop.unit }}{% endif %}</span>
                           {% endfor %}
                         </div>
-                        {% endif %}
-                        {% if ing.get('specs') %}<div class="meta">{{ ing.specs }}</div>{% elif not ing.get('properties') %}<span class="meta">-</span>{% endif %}
+                        {% elif ing.get('specs') %}<div class="meta">{{ ing.specs }}</div>{% else %}<span class="meta">-</span>{% endif %}
                       </td>
                       <td class="mono">{{ ing.amount_text }}{% if ing.unit and ing.unit not in (ing.amount_text or '') %} {{ ing.unit }}{% endif %}</td>
                     </tr>
@@ -826,6 +826,11 @@
       </section>
 
       <section id="detail-tab-measurements" class="detail-tab-panel" role="tabpanel" hidden>
+        {% set meas_stat = namespace(unc=0, rep=0) %}
+        {% for m in meas_list %}
+          {% if m.get('uncertainty') %}{% set meas_stat.unc = meas_stat.unc + 1 %}{% endif %}
+          {% if m.get('replicates') %}{% set meas_stat.rep = meas_stat.rep + 1 %}{% endif %}
+        {% endfor %}
         <div class="meas-filter-bar">
           <select id="meas-filter-metric" aria-label="按指标过滤">
             <option value="">全部指标（{{ measurement_metrics|length }}）</option>
@@ -842,15 +847,16 @@
           <input type="text" id="meas-filter-q" placeholder="搜索指标、数值、样品或测试条件…">
           <button type="button" id="meas-filter-reset" class="btn btn-secondary btn-sm">重置</button>
           <span id="meas-filter-count" class="meta mono">显示 {{ meas_list|length }} / {{ meas_list|length }} 条</span>
+          <span id="meas-quality-stat" class="meta mono">含误差 {{ meas_stat.unc }} · 含平行样 {{ meas_stat.rep }}</span>
         </div>
         <div class="table-wrap">
           <table class="meas-table">
             <colgroup>
               <col style="width:22%;">
               <col style="width:22%;">
-              <col style="width:18%;">
-              <col style="width:23%;">
-              <col style="width:15%;">
+              <col style="width:20%;">
+              <col style="width:25%;">
+              <col style="width:11%;">
             </colgroup>
             <thead><tr><th>编号与指标</th><th>实测值与对照变化</th><th>样品与测试体系</th><th>测试条件</th><th>原文依据 (L3)</th></tr></thead>
             <tbody id="meas-table-body">
@@ -877,7 +883,7 @@
                 </td>
                 <td>
                   {{ s_label }}
-                  {% if ts_label %}<br><span class="badge">{{ ts_label }}</span>{% endif %}
+                  {% if ts_label %}<br><span class="badge badge-ts">{{ ts_label }}</span>{% endif %}
                 </td>
                 <td>{{ m.conditions }}</td>
                 <td>{{ render_page_chips(m.locator_ids, locator_map, is_pdf) }}</td>
@@ -897,10 +903,10 @@
             <table class="meas-table obs-table">
               <colgroup>
                 <col style="width:18%;">
-                <col style="width:18%;">
+                <col style="width:20%;">
                 <col style="width:32%;">
-                <col style="width:17%;">
-                <col style="width:15%;">
+                <col style="width:19%;">
+                <col style="width:11%;">
               </colgroup>
               <thead><tr><th>编号与方法</th><th>对象与关联样品</th><th>观察内容</th><th>测试条件</th><th>原文依据 (L3)</th></tr></thead>
               <tbody>
@@ -917,7 +923,7 @@
                     {% for sid in obs.sample_ids or [] %}
                     <div>{{ sample_names.get(sid, sid) }}</div>
                     {% endfor %}
-                    {% if o_ts %}<span class="badge">{{ o_ts }}</span>{% endif %}
+                    {% if o_ts %}<span class="badge badge-ts">{{ o_ts }}</span>{% endif %}
                   </td>
                   <td>{{ obs.summary }}</td>
                   <td>{{ obs.conditions or '-' }}</td>
@@ -934,12 +940,13 @@
       <section id="detail-tab-findings" class="detail-tab-panel" role="tabpanel" hidden>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>论证关系</th><th>结论陈述与条件</th><th>证据评价</th><th>原文依据 (L3)</th></tr></thead>
+            <thead><tr><th>编号与关系</th><th>结论陈述与条件</th><th>证据评价</th><th>原文依据 (L3)</th></tr></thead>
             <tbody>
               {% for f in find_list %}
               {% set f_eb = infer_evidence_basis(f, material_type=mat.material_type) %}
-              <tr>
+              <tr id="find-row-{{ f.finding_id }}">
                 <td>
+                  <span class="badge badge-id mono">{{ f.finding_id }}</span><br>
                   <span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span>
                   {% if f.get('claim_type') %}<br><span class="badge">{{ claim_type_labels.get(f.claim_type, f.claim_type) }}</span>{% endif %}
                 </td>
@@ -996,18 +1003,20 @@
     {% endif %}
   </div>
 
-  <aside class="panel" style="position:sticky;top:16px;">
+  <div id="split-resizer" class="split-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整左右分栏宽度" tabindex="0" hidden></div>
+
+  <aside id="pdf-preview-pane" class="panel" style="position:sticky;top:16px;" hidden>
     <div class="row-actions" style="justify-content:space-between;margin-bottom:8px;">
       <h2 style="margin:0;">原文对照预览</h2>
-      {% if is_pdf %}
       <div class="row-actions">
+        {% if is_pdf %}
         <button type="button" id="btn-load-pdf" class="btn btn-sm">加载原版 PDF</button>
-        <button type="button" id="btn-toggle-wide-pdf" class="btn btn-secondary btn-sm">⇔ 宽屏阅读</button>
+        {% endif %}
+        <button type="button" id="btn-collapse-preview" class="btn btn-secondary btn-sm">收起</button>
       </div>
-      {% endif %}
     </div>
     {% if is_pdf %}
-    <p id="pdf-lazy-hint" class="meta" style="margin:4px 0 0;">原版 PDF（{{ mat.file_name or 'document.pdf' }}）按需加载；点击右上角「加载原版 PDF」或左侧「跳至第 N 页」即可显示。</p>
+    <p id="pdf-lazy-hint" class="meta" style="margin:4px 0 0;">原版 PDF（{{ mat.file_name or 'document.pdf' }}）按需加载；点击右上角「原文对照预览」或左侧「P1 / P2 …」即可显示。</p>
     <div id="pdf-evidence-banner" class="pdf-evidence-banner" hidden>
       <div class="row-actions" style="justify-content:space-between;gap:6px;">
         <div class="row-actions" style="gap:6px;">
@@ -1105,6 +1114,7 @@
 
         window.jumpPdf = function (page, section, quote) {
           const targetPage = Math.max(1, parseInt(page || '1', 10) || 1);
+          if (window.openPreviewPane) window.openPreviewPane(false);
           loadPdfPage(targetPage);
           if (banner && quote) {
             document.getElementById('pdf-evidence-page').textContent = '第 ' + targetPage + ' 页';
@@ -1153,14 +1163,6 @@
             }
           });
         }
-        const btn = document.getElementById('btn-toggle-wide-pdf');
-        const grid = document.querySelector('.split-view');
-        if (btn && grid) {
-          btn.addEventListener('click', () => {
-            const wide = grid.classList.toggle('split-view-wide-pdf');
-            btn.textContent = wide ? '⇔ 恢复分栏' : '⇔ 宽屏阅读';
-          });
-        }
       })();
     </script>
     {% else %}
@@ -1169,6 +1171,128 @@
     {% endif %}
   </aside>
 </div>
+
+<script>
+  (function () {
+    const grid = document.querySelector('.split-view');
+    const previewPane = document.getElementById('pdf-preview-pane');
+    const resizer = document.getElementById('split-resizer');
+    const toggleBtn = document.getElementById('btn-toggle-preview');
+    const collapseBtn = document.getElementById('btn-collapse-preview');
+    const STORAGE_KEY = 'mb.detail.previewWidth';
+    const DEFAULT_PCT = grid && grid.classList.contains('split-view-text') ? 36 : 42;
+    const MIN_PCT = 24;
+    const MAX_PCT = 68;
+
+    function maxAllowedPct() {
+      if (!grid) return MAX_PCT;
+      const w = grid.getBoundingClientRect().width;
+      if (w <= 0) return MAX_PCT;
+      return Math.max(MIN_PCT, Math.min(MAX_PCT, ((w - 370) / w) * 100));
+    }
+
+    function clampPct(val) {
+      return Math.min(maxAllowedPct(), Math.max(MIN_PCT, val));
+    }
+
+    function applyPreviewWidth(pct, persist) {
+      if (!grid) return;
+      const clamped = clampPct(pct);
+      grid.style.setProperty('--preview-width', clamped.toFixed(2) + '%');
+      if (persist) {
+        try { localStorage.setItem(STORAGE_KEY, clamped.toFixed(2)); } catch (_) {}
+      }
+    }
+
+    try {
+      const saved = parseFloat(localStorage.getItem(STORAGE_KEY) || '');
+      if (!Number.isNaN(saved) && saved >= MIN_PCT && saved <= MAX_PCT) {
+        applyPreviewWidth(saved, false);
+      }
+    } catch (_) {}
+
+    window.openPreviewPane = function (autoLoadFirst) {
+      if (!grid || !previewPane) return;
+      grid.classList.remove('is-preview-collapsed');
+      previewPane.hidden = false;
+      if (resizer) resizer.hidden = false;
+      if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'true');
+      if (autoLoadFirst) {
+        const viewer = document.getElementById('pdf-page-viewer');
+        if (viewer && viewer.hidden && window.jumpPdf) {
+          window.jumpPdf(1);
+        }
+      }
+    };
+
+    window.closePreviewPane = function () {
+      if (!grid || !previewPane) return;
+      grid.classList.add('is-preview-collapsed');
+      previewPane.hidden = true;
+      if (resizer) resizer.hidden = true;
+      if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+    };
+
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', () => {
+        if (previewPane && previewPane.hidden) {
+          window.openPreviewPane(true);
+        } else {
+          window.closePreviewPane();
+        }
+      });
+    }
+    if (collapseBtn) {
+      collapseBtn.addEventListener('click', () => window.closePreviewPane());
+    }
+
+    if (resizer && grid) {
+      let dragging = false;
+      resizer.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        dragging = true;
+        resizer.classList.add('is-dragging');
+        if (resizer.setPointerCapture) {
+          try { resizer.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+        e.preventDefault();
+      });
+      resizer.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const rect = grid.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const pct = ((rect.right - e.clientX) / rect.width) * 100;
+        applyPreviewWidth(pct, false);
+      });
+      const endDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        resizer.classList.remove('is-dragging');
+        if (resizer.releasePointerCapture && e && e.pointerId !== undefined) {
+          try { resizer.releasePointerCapture(e.pointerId); } catch (_) {}
+        }
+        const cur = parseFloat(grid.style.getPropertyValue('--preview-width') || String(DEFAULT_PCT));
+        if (!Number.isNaN(cur)) applyPreviewWidth(cur, true);
+      };
+      resizer.addEventListener('pointerup', endDrag);
+      resizer.addEventListener('pointercancel', endDrag);
+      resizer.addEventListener('lostpointercapture', endDrag);
+      resizer.addEventListener('dblclick', () => {
+        applyPreviewWidth(DEFAULT_PCT, true);
+      });
+      resizer.addEventListener('keydown', (e) => {
+        const cur = parseFloat(grid.style.getPropertyValue('--preview-width') || String(DEFAULT_PCT)) || DEFAULT_PCT;
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          applyPreviewWidth(cur + 2, true);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          applyPreviewWidth(cur - 2, true);
+        }
+      });
+    }
+  })();
+</script>
 
 <script>
   (function () {

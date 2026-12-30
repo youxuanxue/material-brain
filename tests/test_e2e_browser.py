@@ -798,7 +798,7 @@ def test_edit_mode_multi_findings_eq_and_uncertainty_e2e(live_server: str):
                 "assessment": "supported",
                 "assessment_rationale": "高温尺寸稳定性显著提升",
                 "evidence_basis": "experimental",
-                "claim_type": "mechanism_hypothesis",
+                "claim_type": "mechanistic_explanation",
                 "evidence_quality": {
                     "evidence_type": "F2热收缩烘箱测试",
                     "control_adequacy": "F2未涂覆基膜对照",
@@ -900,6 +900,333 @@ def test_edit_mode_multi_findings_eq_and_uncertainty_e2e(live_server: str):
             ]
             for dim_val in expected_dims:
                 assert dim_val in find_text, f"Missing dimension value after save: {dim_val}"
+        finally:
+            browser.close()
+
+    assert errors == [], f"Unexpected browser/server errors: {errors}"
+
+
+def test_ux_preview_drawer_resizer_and_r1_r4_e2e(live_server: str):
+    """1440x900 Playwright E2E: collapsed preview drawer, P1/P2 auto-open, resizer drag, R1-R4."""
+    import io
+
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument.new()
+    doc.new_page(300, 400)
+    doc.new_page(300, 400)
+    buf = io.BytesIO()
+    doc.save(buf)
+    pdf_bytes = buf.getvalue()
+    doc.close()
+
+    long_ts_name = (
+        "LiFePO4/Graphite Full-Cell Assembly with 1.0M LiPF6 EC/DEC/EMC (1:1:1 v/v) "
+        "+ 2wt% FEC + 1wt% VC High-Voltage Electrolyte Test System"
+    )
+    draft = {
+        "schema_version": "1.0",
+        "title": "UX Preview Drawer & R1-R4 E2E 文献",
+        "abstract_zh": "验证默认全宽阅读、原文预览抽屉按需展开与拖拽、以及 R1-R4 收口。",
+        "test_systems": [
+            {
+                "system_id": "ts_long",
+                "name": long_ts_name,
+                "system_type": "full_cell",
+                "electrolyte": "1.0M LiPF6 EC/DEC/EMC",
+                "test_conditions": "0.5C, 25°C",
+            }
+        ],
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "PVDF-HFP 涂层对复合隔膜界面稳定性的影响",
+                "design": "对比裸 PE 基膜与 PVDF-HFP/Al2O3 涂覆隔膜",
+                "summary": "涂层提升电解液润湿性与循环稳定性。",
+                "samples": [
+                    {
+                        "sample_id": "s1",
+                        "name": "PE-Al2O3-1",
+                        "role": "实验组",
+                        "ingredients": [
+                            {
+                                "name": "氧化铝纳米粉体",
+                                "role": "陶瓷填料",
+                                "grade": "AKP-50",
+                                "specs": "D50=200nm, 高纯 α-Al2O3（仅悬停不重复）",
+                                "properties": [
+                                    {
+                                        "prop": "D50",
+                                        "value_text": "200",
+                                        "unit": "nm",
+                                        "value_num": 200.0,
+                                    }
+                                ],
+                                "amount_text": "15",
+                                "unit": "wt%",
+                                "is_variable": True,
+                            },
+                            {
+                                "name": "PVDF-HFP",
+                                "role": "粘结剂",
+                                "grade": "Kynar 2801",
+                                "specs": "仅规格文本（无 properties 时照旧显示）",
+                                "amount_text": "5",
+                                "unit": "wt%",
+                                "is_variable": False,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "M01",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "离子电导率",
+                "value_text": "1.42",
+                "value_num": 1.42,
+                "uncertainty": "±0.08",
+                "replicates": "n=3",
+                "unit": "mS/cm",
+                "conditions": "25°C, 不锈钢对称电池",
+                "baseline_delta": "+32%",
+                "data_origin": "table_measured",
+                "measurement_object": "composite_separator",
+                "test_system_id": "ts_long",
+                "metric_direction": "higher_is_better",
+                "locator_ids": ["loc1", "loc2"],
+            },
+            {
+                "measurement_id": "M02",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "孔隙率",
+                "value_text": "45",
+                "value_num": 45,
+                "uncertainty": "±1.5",
+                "unit": "%",
+                "conditions": "25°C",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "measurement_object": "composite_separator",
+                "metric_direction": "target_range",
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "observations": [
+            {
+                "observation_id": "OBS01",
+                "unit_id": "u1",
+                "sample_ids": ["s1"],
+                "method": "FE-SEM",
+                "observation_object": "coating_layer",
+                "summary": "氧化铝颗粒均匀致密覆盖于基膜表面。",
+                "conditions": "5 kV",
+                "test_system_id": "ts_long",
+                "locator_ids": ["loc2"],
+            }
+        ],
+        "findings": [
+            {
+                "finding_id": "F01",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "均匀陶瓷涂层提升离子电导率。",
+                "conditions": "25°C",
+                "assessment": "supported",
+                "assessment_rationale": "由 M01 与 OBS01 支撑",
+                "evidence_basis": "experimental",
+                "claim_type": "experimental_finding",
+                "measurement_ids": ["M01"],
+                "observation_ids": ["OBS01"],
+                "locator_ids": ["loc1"],
+            },
+            {
+                "finding_id": "F02",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "孔隙网络促进锂离子传输。",
+                "conditions": "25°C",
+                "assessment": "supported",
+                "assessment_rationale": "机理解释",
+                "evidence_basis": "mechanistic_prior",
+                "claim_type": "mechanistic_explanation",
+                "measurement_ids": ["M01"],
+                "locator_ids": ["loc2"],
+            },
+        ],
+        "locators": [
+            {
+                "locator_id": "loc1",
+                "page": 1,
+                "section": "3.1",
+                "quote": "Page 1 evidence text for MaterialBrain E2E.",
+                "evidence_role": "supports",
+            },
+            {
+                "locator_id": "loc2",
+                "page": 2,
+                "section": "3.2",
+                "quote": "Page 2 evidence text for MaterialBrain E2E.",
+                "evidence_role": "supports",
+            },
+        ],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=draft["title"],
+            source_uri="",
+            file_name="pw-ux-polish.pdf",
+            file_sha256="sha-pw-ux-polish-e2e",
+            file_bytes=pdf_bytes,
+            parsed_markdown="## Page 1\n\nEvidence 1\n\n## Page 2\n\nEvidence 2",
+            created_by="researcher",
+            status="confirmed",
+            confirmed_by="researcher",
+            three_layer_draft=draft,
+            audit_report={
+                "schema_valid": True,
+                "precision_rate": 0.95,
+                "recall_rate": 0.95,
+                "summary": "轻修完成",
+                "fast_flag_repaired": True,
+                "flagged_items": [
+                    {"page": 1, "issue": "初始单位格式待核", "suggested_fix": "已定点修订"}
+                ],
+                "missed_candidates": [],
+            },
+        )
+        mid = mat["material_id"]
+        conn.commit()
+
+    errors: list[str] = []
+    with sync_playwright() as p:
+        exe = _find_chromium_executable(p.chromium.executable_path)
+        launch_kwargs = {"headless": True}
+        if exe:
+            launch_kwargs["executable_path"] = exe
+        browser = p.chromium.launch(**launch_kwargs)
+        try:
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"console: {msg.text}") if msg.type == "error" else None,
+            )
+            page.on(
+                "response",
+                lambda res: (
+                    errors.append(f"5xx: {res.status} {res.url}") if res.status >= 500 else None
+                ),
+            )
+
+            page.goto(f"{live_server}/login", wait_until="networkidle")
+            page.fill('input[name="username"]', "researcher")
+            page.fill('input[name="password"]', "pw-test")
+            page.get_by_role("button", name="进入工作台").click()
+            page.wait_for_url(f"{live_server}/sources")
+
+            page.goto(f"{live_server}/sources/{mid}", wait_until="networkidle")
+
+            # Default state: #pdf-preview-pane is hidden, no #btn-toggle-wide-pdf
+            assert page.locator("#btn-toggle-wide-pdf").count() == 0
+            assert page.locator("#pdf-preview-pane").is_hidden()
+            assert page.locator("#btn-toggle-preview").get_attribute("aria-expanded") == "false"
+            assert "is-preview-collapsed" in (
+                page.locator(".split-view").get_attribute("class") or ""
+            )
+
+            # R4: fast_flag_repaired audit label (both summary badge and expanded heading)
+            audit_text = page.locator(".audit-fold-summary").inner_text()
+            assert "轻修前存疑 1（已定点修订）" in audit_text
+            page.locator(".audit-fold-summary").click()
+            assert "轻修前存疑项" in page.locator(".audit-fold-body").inner_text()
+
+            # First click on #btn-toggle-preview triggers autoLoadFirst (loads page 1) & aria-expanded=true
+            page.locator("#btn-toggle-preview").click()
+            assert page.locator("#pdf-preview-pane").is_visible()
+            assert page.locator("#btn-toggle-preview").get_attribute("aria-expanded") == "true"
+            page.wait_for_function("() => document.getElementById('pdf-page-input')?.value === '1'")
+            page.locator("#btn-collapse-preview").click()
+            assert page.locator("#pdf-preview-pane").is_hidden()
+            assert page.locator("#btn-toggle-preview").get_attribute("aria-expanded") == "false"
+
+            # R3: specs deduplication in Tab 1 when properties[] is present
+            l1_text = page.locator("#detail-tab-l1").inner_text()
+            assert "D50=200nm, 高纯 α-Al2O3（仅悬停不重复）" not in l1_text
+            assert "仅规格文本（无 properties 时照旧显示）" in l1_text
+            assert (
+                page.locator("#detail-tab-l1 .ing-props").get_attribute("title")
+                == "D50=200nm, 高纯 α-Al2O3（仅悬停不重复）"
+            )
+
+            # Tab 2: R1 light stats (2 with uncertainty, 1 with replicates) & R2 badge containment
+            page.locator('button[data-detail-tab="detail-tab-measurements"]').click()
+            assert "含误差 2 · 含平行样 1" in page.locator("#meas-quality-stat").inner_text()
+            badge_overflow = page.evaluate(
+                """() => {
+                    const tab = document.getElementById('detail-tab-measurements');
+                    const bad = [];
+                    tab.querySelectorAll('td .badge').forEach((b) => {
+                        const td = b.closest('td');
+                        if (!td) return;
+                        const bRect = b.getBoundingClientRect();
+                        const tdRect = td.getBoundingClientRect();
+                        if (bRect.right > tdRect.right + 1.5) {
+                            bad.push({text: b.textContent, bRight: bRect.right, tdRight: tdRect.right});
+                        }
+                    });
+                    return bad;
+                }"""
+            )
+            assert badge_overflow == [], f"Tab 2 badge overflowed parent td: {badge_overflow}"
+
+            # Clicking P2 auto-expands #pdf-preview-pane and loads page 2
+            p2_btn = page.locator('#detail-tab-measurements .page-jump-chip:has-text("P2")').first
+            p2_btn.click()
+            assert page.locator("#pdf-preview-pane").is_visible()
+            assert page.locator("#split-resizer").is_visible()
+            page.wait_for_function("() => document.getElementById('pdf-page-input')?.value === '2'")
+
+            # Drag #split-resizer with real mouse to resize left/right panes (delta >= 30px)
+            before_box = page.locator("#pdf-preview-pane").bounding_box()
+            resizer_box = page.locator("#split-resizer").bounding_box()
+            assert before_box is not None and resizer_box is not None
+            start_x = resizer_box["x"] + resizer_box["width"] / 2
+            start_y = resizer_box["y"] + 80
+            page.mouse.move(start_x, start_y)
+            page.mouse.down()
+            page.mouse.move(start_x - 140, start_y, steps=8)
+            page.mouse.up()
+            after_box = page.locator("#pdf-preview-pane").bounding_box()
+            assert after_box is not None
+            assert abs(after_box["width"] - before_box["width"]) >= 30
+
+            saved_pct = page.evaluate("() => localStorage.getItem('mb.detail.previewWidth')")
+            assert saved_pct is not None and float(saved_pct) > 45.0
+            page.reload(wait_until="networkidle")
+            page.locator("#btn-toggle-preview").click()
+            reloaded_box = page.locator("#pdf-preview-pane").bounding_box()
+            assert reloaded_box is not None
+            assert abs(reloaded_box["width"] - after_box["width"]) <= 4.0
+
+            # R4: Tab 3 shows F01 and F02 badges and row anchors
+            page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            assert page.locator("#find-row-F01").is_visible()
+            assert page.locator("#find-row-F02").is_visible()
+            find_text = page.locator("#detail-tab-findings").inner_text()
+            assert "F01" in find_text
+            assert "F02" in find_text
         finally:
             browser.close()
 
