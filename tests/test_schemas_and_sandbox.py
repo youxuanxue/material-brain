@@ -1392,3 +1392,272 @@ def test_rd_plan_compact_card_preserves_ingredients_process_params_and_data_orig
     assert captured["card"]["measurements"][0]["data_origin"] == "model_predicted"
     assert "data_origin" in captured["meas_tsv"].splitlines()[0]
     assert "\tmodel_predicted" in captured["meas_tsv"]
+
+
+def test_step_a_schema_additional_properties_and_vocabularies():
+    def _check_objects(node, path="root"):
+        if isinstance(node, dict):
+            node_type = node.get("type")
+            is_obj = node_type == "object" or (
+                isinstance(node_type, list) and "object" in node_type
+            )
+            if is_obj and "properties" in node:
+                assert node.get("additionalProperties") is False, (
+                    f"{path} missing additionalProperties: False"
+                )
+            for k, v in node.items():
+                _check_objects(v, f"{path}.{k}")
+        elif isinstance(node, list):
+            for i, item in enumerate(node):
+                _check_objects(item, f"{path}[{i}]")
+
+    _check_objects(schemas.THREE_LAYER_SCHEMA)
+    assert set(schemas.MEASUREMENT_OBJECT_VALUES) == set(schemas.MEASUREMENT_OBJECT_LABELS)
+    assert set(schemas.TEST_SYSTEM_TYPES) == set(schemas.TEST_SYSTEM_TYPE_LABELS)
+    assert set(schemas.METRIC_DIRECTION_VALUES) == set(schemas.METRIC_DIRECTION_LABELS)
+    assert set(schemas.CLAIM_TYPE_VALUES) == set(schemas.CLAIM_TYPE_LABELS)
+
+
+def test_step_a_validation_and_referential_closure():
+    # Legacy doc without any Step A fields must still pass
+    legacy = sample_three_layer("存量兼容测试")
+    assert schemas.validate_three_layer(legacy) == []
+
+    # Full Step A doc
+    doc = sample_three_layer("Step A 全字段测试")
+    doc["test_systems"] = [
+        {
+            "system_id": "TS1",
+            "name": "LFP/Li 半电池",
+            "system_type": "half_cell",
+            "cathode": "LiFePO4/Al",
+            "anode": "Li metal",
+            "electrolyte": "1M LiPF6 EC/DMC",
+            "test_conditions": "0.5C, 25°C, 2.5-4.0V",
+            "missing_info": "未说明电解液注入量",
+        }
+    ]
+    doc["study_units"][0]["confounders"] = "涂层厚度与负载量同步变化"
+    doc["study_units"][0]["missing_params"] = ["涂覆层孔隙率", "热收缩保温时长"]
+    doc["study_units"][0]["samples"][0]["modification_tags"] = ["陶瓷涂覆", "单面改性"]
+    doc["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "Al2O3",
+            "role": "功能填料",
+            "grade": "AKP-30",
+            "specs": "D50=300 nm, BET=7 m2/g",
+            "amount_text": "80",
+            "unit": "wt%",
+            "is_variable": True,
+        }
+    ]
+    doc["measurements"][0]["measurement_object"] = "composite_separator"
+    doc["measurements"][0]["measurement_basis"] = "MD, 150°C 1h"
+    doc["measurements"][0]["test_system_id"] = "TS1"
+    doc["measurements"][0]["metric_direction"] = "lower_is_better"
+    doc["findings"][0]["claim_type"] = "experimental_finding"
+    doc["findings"][0]["applicable_scope"] = "150°C 以下常规锂电体系"
+    doc["findings"][0]["confounder_note"] = "需控制涂覆厚度一致"
+    assert schemas.validate_three_layer(doc) == []
+
+    # Invalid test_system_id reference
+    bad_ref = copy.deepcopy(doc)
+    bad_ref["measurements"][0]["test_system_id"] = "TS_MISSING"
+    errs = schemas.validate_three_layer(bad_ref)
+    assert any("test_system_id" in e and "TS_MISSING" in e for e in errs)
+
+    # Invalid enums and field types
+    bad_enum = copy.deepcopy(doc)
+    bad_enum["measurements"][0]["measurement_object"] = "unknown_obj"
+    bad_enum["measurements"][0]["metric_direction"] = "sideways"
+    bad_enum["findings"][0]["claim_type"] = "guess"
+    bad_enum["study_units"][0]["missing_params"] = "not-a-list"
+    errs2 = schemas.validate_three_layer(bad_enum)
+    assert any("measurement_object" in e for e in errs2)
+    assert any("metric_direction" in e for e in errs2)
+    assert any("claim_type" in e for e in errs2)
+    assert any("missing_params" in e for e in errs2)
+
+
+def test_step_a_metric_direction_inference_and_quality_diagnostics():
+    assert schemas.infer_metric_direction("热收缩率 (%)") == "lower_is_better"
+    assert schemas.infer_metric_direction("ionic_conductivity") == "higher_is_better"
+    assert schemas.infer_metric_direction("porosity") == "target_range"
+
+    doc = sample_three_layer("质量诊断测试")
+    doc["measurements"] = [
+        {
+            "measurement_id": "M1",
+            "unit_id": "U1",
+            "sample_id": "S1",
+            "metric": "thermal_shrinkage",
+            "value_text": "2.5",
+            "unit": "%",
+            "conditions": "150°C",
+            "baseline_delta": "",
+            "locator_ids": ["L1"],
+        },
+        {
+            "measurement_id": "M2",
+            "unit_id": "U1",
+            "sample_id": "S1",
+            "metric": "capacity_retention",
+            "value_text": "92",
+            "unit": "%",
+            "conditions": "1C 200次循环",
+            "baseline_delta": "",
+            "metric_direction": "neutral",
+            "locator_ids": ["L1"],
+        },
+    ]
+    doc["findings"] = [
+        {
+            "finding_id": "F1",
+            "unit_id": "U1",
+            "relation_to_l1": "supports",
+            "statement": "推测涂层抑制了热收缩",
+            "conditions": "150°C",
+            "assessment": "supported",
+            "assessment_rationale": "作者推测",
+            "evidence_basis": "experimental",
+            "claim_type": "author_speculation",
+            "measurement_ids": [],
+            "locator_ids": ["L1"],
+        }
+    ]
+    schemas.sanitize_three_layer_metrics(doc)
+    # Missing metric_direction filled; existing valid metric_direction preserved
+    assert doc["measurements"][0]["metric_direction"] == "lower_is_better"
+    assert doc["measurements"][1]["metric_direction"] == "neutral"
+
+    diag = schemas.diagnose_step_a_quality(doc)
+    assert diag["ok"] is False
+    assert diag["stats"]["measurements_count"] == 2
+    assert any("measurement_basis" in w for w in diag["warnings"])
+    assert any("test_system_id" in w for w in diag["warnings"])
+    assert any("measurement_ids" in w for w in diag["warnings"])
+    assert any("author_speculation" in w for w in diag["warnings"])
+
+
+def test_step_a_agent_prompts_and_db_defaults():
+    ext_tpl = agent.DEFAULT_AGENT_PROFILES["material_extract"]["default_prompt_template"]
+    assert "未独立核实默认 unassessed" not in ext_tpl
+    for kw in (
+        "test_systems",
+        "measurement_object",
+        "measurement_basis",
+        "metric_direction",
+        "claim_type",
+        "author_speculation",
+        "specs",
+        "derived",
+    ):
+        assert kw in ext_tpl
+
+    audit_tpl = agent.DEFAULT_AGENT_PROFILES["material_audit"]["default_prompt_template"]
+    assert "measurement_object" in audit_tpl
+    assert "test_system_id" in audit_tpl
+    assert "author_speculation" in audit_tpl
+
+    plan_tpl = agent.DEFAULT_AGENT_PROFILES["rd_plan"]["default_prompt_template"]
+    assert "test_systems" in plan_tpl
+    assert "measurement_basis" in plan_tpl
+    assert "author_speculation" in plan_tpl
+
+    db_src = Path(db.__file__).read_text(encoding="utf-8")
+    assert "SET 自熄时间" in db_src
+    assert "剥离强度" in db_src
+    assert "涂层负载量" in db_src
+    assert "test_systems[]" in db_src
+
+
+def test_export_splits_multi_object_metrics_and_annotates_basis_and_test_system(monkeypatch):
+    from material_brain import export
+
+    doc = sample_three_layer("多对象导出测试")
+    doc["test_systems"] = [
+        {
+            "system_id": "TS1",
+            "name": "LCO/Li半电池",
+            "system_type": "half_cell",
+        }
+    ]
+    doc["measurements"] = [
+        {
+            "measurement_id": "M1",
+            "unit_id": "u1",
+            "sample_id": "s1",
+            "metric": "porosity",
+            "value_text": "40",
+            "unit": "%",
+            "conditions": "",
+            "baseline_delta": "",
+            "measurement_object": "substrate",
+            "locator_ids": ["l1"],
+        },
+        {
+            "measurement_id": "M2",
+            "unit_id": "u1",
+            "sample_id": "s1",
+            "metric": "porosity",
+            "value_text": "52",
+            "unit": "%",
+            "conditions": "",
+            "baseline_delta": "",
+            "measurement_object": "composite_separator",
+            "locator_ids": ["l1"],
+        },
+        {
+            "measurement_id": "M3",
+            "unit_id": "u1",
+            "sample_id": "s1",
+            "metric": "thermal_shrinkage",
+            "value_text": "2.1",
+            "unit": "%",
+            "conditions": "150°C",
+            "baseline_delta": "",
+            "measurement_object": "composite_separator",
+            "measurement_basis": "MD, 1h",
+            "locator_ids": ["l1"],
+        },
+        {
+            "measurement_id": "M4",
+            "unit_id": "u1",
+            "sample_id": "s1",
+            "metric": "capacity_retention",
+            "value_text": "91.5",
+            "unit": "%",
+            "conditions": "1C",
+            "baseline_delta": "",
+            "test_system_id": "TS1",
+            "locator_ids": ["l1"],
+        },
+    ]
+
+    monkeypatch.setattr(
+        db,
+        "_confirmed_materials",
+        lambda conn, domain_code="", material_type="": [
+            {
+                "material_id": "MAT-EXP-1",
+                "domain_name": "电池隔膜",
+                "domain_names": ["电池隔膜"],
+                "material_type": "paper",
+                "title": "多对象测试论文",
+                "three_layer_draft": doc,
+            }
+        ],
+    )
+    headers, rows = export.build_library_wide_table(None)
+    assert "孔隙率(基膜/基底)" in headers
+    assert "孔隙率(复合隔膜)" in headers
+    assert "孔隙率" not in headers
+    # Single-object metrics keep original name
+    assert "热收缩率" in headers
+    assert "容量保持率" in headers
+
+    row0 = dict(zip(headers, rows[0], strict=True))
+    assert row0["孔隙率(基膜/基底)"] == "40 %"
+    assert row0["孔隙率(复合隔膜)"] == "52 %"
+    assert "[MD, 1h]" in row0["热收缩率"]
+    assert "[LCO/Li半电池]" in row0["容量保持率"]

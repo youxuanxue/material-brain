@@ -214,6 +214,11 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             infer_data_origin=schemas.infer_data_origin,
             sample_type_labels=schemas.SAMPLE_TYPE_LABELS,
             ingredient_role_suggestions=schemas.INGREDIENT_ROLE_SUGGESTIONS,
+            measurement_object_labels=schemas.MEASUREMENT_OBJECT_LABELS,
+            metric_direction_labels=schemas.METRIC_DIRECTION_LABELS,
+            claim_type_labels=schemas.CLAIM_TYPE_LABELS,
+            test_system_type_labels=schemas.TEST_SYSTEM_TYPE_LABELS,
+            infer_metric_direction=schemas.infer_metric_direction,
             **ctx,
         )
 
@@ -537,6 +542,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         for u in draft.get("study_units", []):
             for s in u.get("samples", []):
                 sample_names[s["sample_id"]] = s["name"]
+        test_system_names: dict[str, str] = {}
+        for ts in draft.get("test_systems", []):
+            if isinstance(ts, dict) and ts.get("system_id"):
+                test_system_names[str(ts["system_id"])] = str(ts.get("name") or ts["system_id"])
         locator_map: dict[str, dict[str, object]] = {}
         for loc in draft.get("locators", []):
             if isinstance(loc, dict) and loc.get("locator_id") and loc.get("page"):
@@ -585,6 +594,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             run=run,
             is_pdf=is_pdf,
             sample_names=sample_names,
+            test_system_names=test_system_names,
             locator_map=locator_map,
             measurement_metrics=measurement_metrics,
             measurement_samples=measurement_samples,
@@ -767,6 +777,46 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                     "year": form.get("meta_year", prev_meta.get("year", "")).strip(),
                     "venue": form.get("meta_venue", prev_meta.get("venue", "")).strip(),
                 }
+            ts_re = re.compile(r"^ts_(\d+)_")
+            ts_indices = sorted({int(m.group(1)) for k in form.keys() if (m := ts_re.match(k))})
+            if ts_indices or "has_ts_editor" in form:
+                parsed_ts: list[dict] = []
+                existing_ts_list = edited.get("test_systems") or []
+                for k_idx in ts_indices:
+                    ts_id = form.get(f"ts_{k_idx}_system_id", "").strip()
+                    ts_name = form.get(f"ts_{k_idx}_name", "").strip()
+                    ts_type = form.get(f"ts_{k_idx}_system_type", "").strip()
+                    if not any((ts_id, ts_name, ts_type)):
+                        continue
+                    prev_ts = (
+                        existing_ts_list[k_idx]
+                        if k_idx < len(existing_ts_list)
+                        and isinstance(existing_ts_list[k_idx], dict)
+                        else {}
+                    )
+                    ts_obj: dict[str, object] = {
+                        "system_id": ts_id or prev_ts.get("system_id") or f"ts_{k_idx + 1}",
+                        "name": ts_name,
+                        "system_type": ts_type or prev_ts.get("system_type") or "other",
+                    }
+                    for opt_k in (
+                        "cathode",
+                        "anode",
+                        "electrolyte",
+                        "test_conditions",
+                        "missing_info",
+                    ):
+                        if f"ts_{k_idx}_{opt_k}" in form:
+                            v = form.get(f"ts_{k_idx}_{opt_k}", "").strip()
+                            if v:
+                                ts_obj[opt_k] = v
+                        elif prev_ts.get(opt_k):
+                            ts_obj[opt_k] = prev_ts[opt_k]
+                    parsed_ts.append(ts_obj)
+                if parsed_ts:
+                    edited["test_systems"] = parsed_ts
+                elif "has_ts_editor" in form and not ts_indices:
+                    edited.pop("test_systems", None)
             for i, unit in enumerate(edited.get("study_units", [])):
                 unit["question"] = form.get(f"unit_{i}_question", unit.get("question", "")).strip()
                 unit["design"] = form.get(f"unit_{i}_design", unit.get("design", "")).strip()
@@ -774,6 +824,19 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 unit["limit_text"] = form.get(
                     f"unit_{i}_limit_text", unit.get("limit_text", "")
                 ).strip()
+                if f"unit_{i}_confounders" in form:
+                    cf_val = form.get(f"unit_{i}_confounders", "").strip()
+                    if cf_val:
+                        unit["confounders"] = cf_val
+                    else:
+                        unit.pop("confounders", None)
+                if f"unit_{i}_missing_params" in form:
+                    raw_mp = form.get(f"unit_{i}_missing_params", "").strip()
+                    mp_list = [x.strip() for x in re.split(r"[,，、;\n]+", raw_mp) if x.strip()]
+                    if mp_list:
+                        unit["missing_params"] = mp_list
+                    else:
+                        unit.pop("missing_params", None)
                 for s_idx, sample in enumerate(unit.get("samples", [])):
                     sp = f"unit_{i}_sample_{s_idx}_"
                     if f"{sp}name" in form:
@@ -796,34 +859,54 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                             sample["sample_type"] = st_val
                         else:
                             sample.pop("sample_type", None)
+                    if f"{sp}modification_tags" in form:
+                        raw_tags = form.get(f"{sp}modification_tags", "").strip()
+                        tag_list = [
+                            x.strip() for x in re.split(r"[,，、;\n]+", raw_tags) if x.strip()
+                        ]
+                        if tag_list:
+                            sample["modification_tags"] = tag_list
+                        else:
+                            sample.pop("modification_tags", None)
 
                     ing_re = re.compile(rf"^{re.escape(sp)}ing_(\d+)_")
                     ing_indices = sorted(
                         {int(m.group(1)) for k in form.keys() if (m := ing_re.match(k))}
                     )
                     if ing_indices or f"{sp}has_ing_editor" in form:
+                        prev_ings = sample.get("ingredients") or []
                         parsed_ings: list[dict] = []
                         for k_idx in ing_indices:
                             i_name = form.get(f"{sp}ing_{k_idx}_name", "").strip()
                             i_role = form.get(f"{sp}ing_{k_idx}_role", "").strip()
                             i_grade = form.get(f"{sp}ing_{k_idx}_grade", "").strip()
+                            prev_ing = (
+                                prev_ings[k_idx]
+                                if k_idx < len(prev_ings) and isinstance(prev_ings[k_idx], dict)
+                                else {}
+                            )
+                            if f"{sp}ing_{k_idx}_specs" in form:
+                                i_specs = form.get(f"{sp}ing_{k_idx}_specs", "").strip()
+                            else:
+                                i_specs = str(prev_ing.get("specs") or "").strip()
                             i_amt = form.get(f"{sp}ing_{k_idx}_amount_text", "").strip()
                             i_unit = form.get(f"{sp}ing_{k_idx}_unit", "").strip()
                             i_var = form.get(
                                 f"{sp}ing_{k_idx}_is_variable", ""
                             ).strip().lower() in ("1", "true", "on", "yes")
-                            if not any((i_name, i_role, i_grade, i_amt, i_unit)):
+                            if not any((i_name, i_role, i_grade, i_specs, i_amt, i_unit)):
                                 continue
-                            parsed_ings.append(
-                                {
-                                    "name": i_name,
-                                    "role": i_role,
-                                    "grade": i_grade,
-                                    "amount_text": i_amt,
-                                    "unit": i_unit,
-                                    "is_variable": i_var,
-                                }
-                            )
+                            ing_obj: dict[str, object] = {
+                                "name": i_name,
+                                "role": i_role,
+                                "grade": i_grade,
+                                "amount_text": i_amt,
+                                "unit": i_unit,
+                                "is_variable": i_var,
+                            }
+                            if i_specs:
+                                ing_obj["specs"] = i_specs
+                            parsed_ings.append(ing_obj)
                         if parsed_ings:
                             sample["ingredients"] = parsed_ings
                         else:
@@ -873,6 +956,19 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                         meas["data_origin"] = origin_val
                     else:
                         meas.pop("data_origin", None)
+                for m_key in (
+                    "measurement_object",
+                    "measurement_basis",
+                    "test_system_id",
+                    "metric_direction",
+                ):
+                    raw_val = form.get(f"meas_{i}_{m_key}")
+                    if raw_val is not None:
+                        cleaned_val = raw_val.strip()
+                        if cleaned_val:
+                            meas[m_key] = cleaned_val
+                        else:
+                            meas.pop(m_key, None)
             for i, finding in enumerate(edited.get("findings", [])):
                 finding["relation_to_l1"] = form.get(
                     f"find_{i}_relation_to_l1", finding.get("relation_to_l1", "supports")
@@ -896,6 +992,14 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                         finding["evidence_basis"] = eb_val
                     else:
                         finding.pop("evidence_basis", None)
+                for f_key in ("claim_type", "applicable_scope", "confounder_note"):
+                    raw_val = form.get(f"find_{i}_{f_key}")
+                    if raw_val is not None:
+                        cleaned_val = raw_val.strip()
+                        if cleaned_val:
+                            finding[f_key] = cleaned_val
+                        else:
+                            finding.pop(f_key, None)
             for i, loc in enumerate(edited.get("locators", [])):
                 raw_page = form.get(f"loc_{i}_page", str(loc.get("page", 1))).strip()
                 try:
@@ -1045,6 +1149,42 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             page=page,
             per_page=per_page,
         )
+        proj["measurements"] = [dict(r) for r in proj["measurements"]]
+        proj["findings"] = [dict(r) for r in proj["findings"]]
+        mat_ids = sorted(
+            {r["material_id"] for r in proj["measurements"]}
+            | {r["material_id"] for r in proj["findings"]}
+        )
+        if mat_ids:
+            draft_rows = c.execute(
+                "SELECT material_id, three_layer_draft FROM materials WHERE material_id = ANY(%s)",
+                (mat_ids,),
+            ).fetchall()
+            meas_meta: dict[tuple[str, str], dict] = {}
+            find_meta: dict[tuple[str, str], dict] = {}
+            for dr in draft_rows:
+                d = dr.get("three_layer_draft") or {}
+                mid_mat = dr["material_id"]
+                for m in d.get("measurements") or []:
+                    if isinstance(m, dict) and m.get("measurement_id"):
+                        meas_meta[(mid_mat, str(m["measurement_id"]))] = m
+                for f in d.get("findings") or []:
+                    if isinstance(f, dict) and f.get("finding_id"):
+                        find_meta[(mid_mat, str(f["finding_id"]))] = f
+            for row in proj["measurements"]:
+                m = meas_meta.get((row["material_id"], str(row.get("measurement_id") or "")), {})
+                if not row.get("measurement_object") and m.get("measurement_object"):
+                    row["measurement_object"] = m["measurement_object"]
+                if not row.get("measurement_basis") and m.get("measurement_basis"):
+                    row["measurement_basis"] = m["measurement_basis"]
+                if not row.get("metric_direction"):
+                    row["metric_direction"] = m.get(
+                        "metric_direction"
+                    ) or schemas.infer_metric_direction(str(row.get("metric") or ""))
+            for row in proj["findings"]:
+                f = find_meta.get((row["material_id"], str(row.get("finding_id") or "")), {})
+                if not row.get("claim_type") and f.get("claim_type"):
+                    row["claim_type"] = f["claim_type"]
         filtered_total = (
             proj["filtered_findings"] if view == "findings" else proj["filtered_measurements"]
         )

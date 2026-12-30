@@ -3998,3 +3998,316 @@ def test_worker_ignores_deleted_reference_domains_and_trigger_syncs_primary_upda
         updated_task = db.get_rd_task(conn, task["task_id"])
         assert updated_task["plan_status"] == "waiting_human"
         assert updated_task["title"] == "容错失效参考领域方案"
+
+
+def test_step_a_web_edit_roundtrip_and_wide_export(temp_pg):
+    """Step A fields survive structured edit -> confirm -> legacy re-save -> library -> wide export."""
+    app = web.create_app()
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+
+    step_a_draft = {
+        "schema_version": "1.0",
+        "title": "Step A 隔膜多层测试文献",
+        "abstract_zh": "研究 Al2O3 涂覆隔膜在不同测试体系下的厚度与电化学性能。",
+        "test_systems": [
+            {
+                "system_id": "ts_1",
+                "name": "NCM811/石墨全电池",
+                "system_type": "full_cell",
+                "cathode": "NCM811",
+                "anode": "人造石墨",
+                "electrolyte": "1M LiPF6 EC/DMC",
+                "test_conditions": "1C, 25°C",
+            }
+        ],
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "Al2O3 涂覆对复合隔膜厚度与倍率性能的影响",
+                "design": "对比未涂覆 PE 基膜与 Al2O3 复合隔膜",
+                "summary": "涂覆后复合隔膜厚度增加，全电池倍率性能提升。",
+                "limit_text": "仅在 1C 倍率下测试",
+                "confounders": "涂覆后孔隙率同步变化",
+                "missing_params": ["涂布面密度", "浆料固含量"],
+                "samples": [
+                    {
+                        "sample_id": "s_base",
+                        "name": "PE-Base",
+                        "role": "对照组",
+                        "composition": "12 μm PE 微孔基膜",
+                        "sample_type": "formulation",
+                        "modification_tags": ["未改性基膜"],
+                        "ingredients": [
+                            {
+                                "name": "PE 基膜",
+                                "role": "基膜",
+                                "grade": "E12",
+                                "specs": "孔隙率 42%",
+                                "amount_text": "12",
+                                "unit": "μm",
+                                "is_variable": False,
+                            }
+                        ],
+                    },
+                    {
+                        "sample_id": "s_coat",
+                        "name": "PE-Al2O3",
+                        "role": "实验组",
+                        "composition": "PE + 2 μm Al2O3 涂层",
+                        "sample_type": "formulation",
+                        "modification_tags": ["无机陶瓷涂覆"],
+                        "ingredients": [
+                            {
+                                "name": "纳米 Al2O3",
+                                "role": "功能填料",
+                                "grade": "AKP-50",
+                                "specs": "D50=200nm, BET=10m2/g",
+                                "amount_text": "90",
+                                "unit": "wt%",
+                                "is_variable": True,
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "m1",
+                "unit_id": "u1",
+                "sample_id": "s_base",
+                "metric": "厚度",
+                "value_text": "12",
+                "unit": "μm",
+                "conditions": "25°C",
+                "baseline_delta": "-",
+                "data_origin": "table_measured",
+                "measurement_object": "substrate",
+                "measurement_basis": "基膜干态实测",
+                "metric_direction": "neutral",
+                "locator_ids": ["loc1"],
+            },
+            {
+                "measurement_id": "m2",
+                "unit_id": "u1",
+                "sample_id": "s_coat",
+                "metric": "厚度",
+                "value_text": "14",
+                "unit": "μm",
+                "conditions": "25°C",
+                "baseline_delta": "+2 μm",
+                "data_origin": "table_measured",
+                "measurement_object": "composite_separator",
+                "measurement_basis": "复合隔膜总厚",
+                "test_system_id": "ts_1",
+                "metric_direction": "lower_is_better",
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "findings": [
+            {
+                "finding_id": "f1",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "Al2O3 涂覆仅增加 2 μm 厚度即可显著改善耐热性。",
+                "conditions": "1C, 25°C",
+                "assessment": "supported",
+                "assessment_rationale": "有 m1/m2 实测支撑",
+                "evidence_basis": "experimental",
+                "claim_type": "experimental_finding",
+                "applicable_scope": "高镍三元全电池体系",
+                "confounder_note": "未剥离孔隙率变化影响",
+                "measurement_ids": ["m1", "m2"],
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "locators": [
+            {
+                "locator_id": "loc1",
+                "page": 1,
+                "section": "3.1",
+                "quote": "The coated separator thickness is 14 um.",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=step_a_draft["title"],
+            source_uri="",
+            file_name="step-a.pdf",
+            file_sha256="sha-step-a-roundtrip",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 1\n\nThe coated separator thickness is 14 um.",
+            created_by="researcher",
+            status="waiting_human",
+            three_layer_draft=step_a_draft,
+        )
+        mid = mat["material_id"]
+        conn.commit()
+
+    # 1. Structured edit & confirm saving Step A fields
+    csrf = _csrf(client.get(f"/sources/{mid}").get_data(as_text=True))
+    resp = client.post(
+        f"/sources/{mid}/confirm",
+        data={
+            "_csrf": csrf,
+            "edit_mode": "structured",
+            "title": "Step A 隔膜多层测试文献（已修订）",
+            "abstract_zh": step_a_draft["abstract_zh"],
+            "has_ts_editor": "1",
+            "ts_0_system_id": "ts_1",
+            "ts_0_name": "NCM811/石墨全电池（修订）",
+            "ts_0_system_type": "full_cell",
+            "ts_0_cathode": "NCM811",
+            "ts_0_anode": "人造石墨",
+            "ts_0_electrolyte": "1M LiPF6 EC/DMC",
+            "ts_0_test_conditions": "1C, 25°C",
+            "unit_0_question": step_a_draft["study_units"][0]["question"],
+            "unit_0_design": step_a_draft["study_units"][0]["design"],
+            "unit_0_summary": step_a_draft["study_units"][0]["summary"],
+            "unit_0_limit_text": step_a_draft["study_units"][0]["limit_text"],
+            "unit_0_confounders": "涂覆后孔隙率与面密度同步变化",
+            "unit_0_missing_params": "涂布面密度, 浆料固含量, 剥离强度",
+            "unit_0_sample_0_name": "PE-Base",
+            "unit_0_sample_0_role": "对照组",
+            "unit_0_sample_0_composition": "12 μm PE 微孔基膜",
+            "unit_0_sample_0_modification_tags": "未改性基膜, 基准对照",
+            "unit_0_sample_0_has_ing_editor": "1",
+            "unit_0_sample_0_ing_0_role": "基膜",
+            "unit_0_sample_0_ing_0_name": "PE 基膜",
+            "unit_0_sample_0_ing_0_grade": "E12",
+            "unit_0_sample_0_ing_0_specs": "孔隙率 42%, 透气 180s",
+            "unit_0_sample_0_ing_0_amount_text": "12",
+            "unit_0_sample_0_ing_0_unit": "μm",
+            "unit_0_sample_1_name": "PE-Al2O3",
+            "unit_0_sample_1_role": "实验组",
+            "unit_0_sample_1_composition": "PE + 2 μm Al2O3 涂层",
+            "unit_0_sample_1_modification_tags": "无机陶瓷涂覆",
+            "unit_0_sample_1_has_ing_editor": "1",
+            "unit_0_sample_1_ing_0_role": "功能填料",
+            "unit_0_sample_1_ing_0_name": "纳米 Al2O3",
+            "unit_0_sample_1_ing_0_grade": "AKP-50",
+            "unit_0_sample_1_ing_0_specs": "D50=200nm, BET=10m2/g",
+            "unit_0_sample_1_ing_0_amount_text": "90",
+            "unit_0_sample_1_ing_0_unit": "wt%",
+            "unit_0_sample_1_ing_0_is_variable": "1",
+            "meas_0_metric": "厚度",
+            "meas_0_value_text": "12",
+            "meas_0_unit": "μm",
+            "meas_0_data_origin": "table_measured",
+            "meas_0_measurement_object": "substrate",
+            "meas_0_measurement_basis": "基膜干态实测",
+            "meas_0_test_system_id": "",
+            "meas_0_metric_direction": "neutral",
+            "meas_0_conditions": "25°C",
+            "meas_1_metric": "厚度",
+            "meas_1_value_text": "14",
+            "meas_1_unit": "μm",
+            "meas_1_data_origin": "table_measured",
+            "meas_1_baseline_delta": "+2 μm",
+            "meas_1_measurement_object": "composite_separator",
+            "meas_1_measurement_basis": "复合隔膜总厚",
+            "meas_1_test_system_id": "ts_1",
+            "meas_1_metric_direction": "lower_is_better",
+            "meas_1_conditions": "25°C",
+            "find_0_relation_to_l1": "supports",
+            "find_0_claim_type": "design_guideline",
+            "find_0_statement": step_a_draft["findings"][0]["statement"],
+            "find_0_conditions": "1C, 25°C",
+            "find_0_applicable_scope": "高镍三元全电池体系（更新）",
+            "find_0_evidence_basis": "experimental",
+            "find_0_assessment": "supported",
+            "find_0_assessment_rationale": "有 m1/m2 实测支撑",
+            "find_0_confounder_note": "未剥离孔隙率变化影响（更新）",
+            "loc_0_page": "1",
+            "loc_0_section": "3.1",
+            "loc_0_quote": "The coated separator thickness is 14 um.",
+        },
+    )
+    assert resp.status_code == 303
+
+    # 2. Legacy form re-save omitting Step A fields must NOT silently drop them
+    resp2 = client.post(
+        f"/sources/{mid}/confirm",
+        data={
+            "_csrf": csrf,
+            "edit_mode": "structured",
+            "title": "Step A 隔膜多层测试文献（二次保存）",
+            "abstract_zh": step_a_draft["abstract_zh"],
+            "unit_0_question": step_a_draft["study_units"][0]["question"],
+            "unit_0_design": step_a_draft["study_units"][0]["design"],
+            "unit_0_summary": step_a_draft["study_units"][0]["summary"],
+            "unit_0_limit_text": step_a_draft["study_units"][0]["limit_text"],
+            "meas_0_metric": "厚度",
+            "meas_0_value_text": "12",
+            "meas_0_unit": "μm",
+            "meas_1_metric": "厚度",
+            "meas_1_value_text": "14",
+            "meas_1_unit": "μm",
+            "find_0_relation_to_l1": "supports",
+            "find_0_statement": step_a_draft["findings"][0]["statement"],
+            "find_0_assessment": "supported",
+            "loc_0_page": "1",
+            "loc_0_section": "3.1",
+            "loc_0_quote": "The coated separator thickness is 14 um.",
+        },
+    )
+    assert resp2.status_code == 303
+
+    with db.connect() as conn:
+        saved = db.get_material(conn, mid)
+        d = saved["three_layer_draft"]
+        assert d["test_systems"][0]["name"] == "NCM811/石墨全电池（修订）"
+        assert d["study_units"][0]["confounders"] == "涂覆后孔隙率与面密度同步变化"
+        assert d["study_units"][0]["missing_params"] == ["涂布面密度", "浆料固含量", "剥离强度"]
+        assert d["study_units"][0]["samples"][0]["modification_tags"] == ["未改性基膜", "基准对照"]
+        assert (
+            d["study_units"][0]["samples"][0]["ingredients"][0]["specs"] == "孔隙率 42%, 透气 180s"
+        )
+        assert d["measurements"][0]["measurement_object"] == "substrate"
+        assert d["measurements"][1]["measurement_object"] == "composite_separator"
+        assert d["measurements"][1]["measurement_basis"] == "复合隔膜总厚"
+        assert d["measurements"][1]["test_system_id"] == "ts_1"
+        assert d["measurements"][1]["metric_direction"] == "lower_is_better"
+        assert d["findings"][0]["claim_type"] == "design_guideline"
+        assert d["findings"][0]["applicable_scope"] == "高镍三元全电池体系（更新）"
+        assert d["findings"][0]["confounder_note"] == "未剥离孔隙率变化影响（更新）"
+
+        # 3. Wide-table export splits metric by measurement_object
+        from material_brain import export as mb_export
+
+        headers, rows = mb_export.build_library_wide_table(
+            conn, domain_code="separator-coating", query="Step A 隔膜多层测试文献"
+        )
+        assert any("复合隔膜" in h for h in headers)
+        assert any("基膜/基底" in h for h in headers)
+        assert len(rows) == 2
+
+    # 4. Reading view & library views render Step A badges
+    detail_html = client.get(f"/sources/{mid}").get_data(as_text=True)
+    assert "NCM811/石墨全电池（修订）" in detail_html
+    assert "涂覆后孔隙率与面密度同步变化" in detail_html
+    assert "剥离强度" in detail_html
+    assert "孔隙率 42%, 透气 180s" in detail_html
+    assert "复合隔膜" in detail_html
+    assert "复合隔膜总厚" in detail_html
+    assert "设计准则/经验规律" in detail_html
+
+    lib_meas_html = client.get("/library?view=measurements&q=PE-Al2O3").get_data(as_text=True)
+    assert "复合隔膜" in lib_meas_html
+    assert "复合隔膜总厚" in lib_meas_html
+
+    lib_find_html = client.get("/library?view=findings").get_data(as_text=True)
+    assert "设计准则/经验规律" in lib_find_html

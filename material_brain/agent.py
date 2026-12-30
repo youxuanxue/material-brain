@@ -138,20 +138,22 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "领域推荐标准指标与单位：{standard_metrics}\n"
             "领域样品配方与体系要素：{formulation_slots}\n"
             "素材类型：{material_type}。\n"
-            "请抽取正交三层架构信息并严格满足 JSON Schema：\n"
+            "请抽取正交三层架构信息并严格满足 JSON Schema（区分「文献/实验记录双轨」：带配方/实测的文献或实验记录须完整抽取 `test_systems[]`、`study_units[]`、`samples[]`、`measurements[]`、`findings[]`、`locators[]`；纯定性机理经验 `expert_note` 则按章节组织 `study_units` 与 `findings`，不伪造样品或实测）：\n"
             "1. `source_meta`：若为论文或专利，提取 `original_title`（原文标题）、`doi`、`year`（发表年份）、`venue`（期刊或专利局），无则填空串。\n"
             "2. `abstract_zh`：仅客观概括原文的研究对象、方法、核心实测结果与结论，**严禁**将外部 `{focus_hints}` 中的未测目标温区或外部评价标准写入 `abstract_zh`。\n"
-            "3. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、samples（sample_id、name、role、composition，以及可选的 `process_route` 工艺路线分类、`material_family` 材料体系分类、`sample_type`、`ingredients[]`、`process_params[]`——优先对齐 `{formulation_slots}` 中列出的技术路线与材料体系类别；role 用中文如 对照组/实验组/参比组）。\n"
+            "3. `test_systems[]`（独立测试体系）：为每套电化学或服役测试体系建立独立条目（含 `system_id`、`name`、`system_type` 如 `half_cell`/`full_cell`/`symmetric_cell`/`ionic_conductivity_cell`/`lsv_cv_cell`/`pouch_cell`/`other`、`cathode`、`anode`、`electrolyte`、`test_conditions`、`missing_info`），并在对应电化学 `measurements[]` 中绑定 `test_system_id`。\n"
+            '4. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、可选 `confounders`（混杂变量说明，如电极面载量/电解液用量/厚度的非受控差异）与 `missing_params`（原文缺失的关键实验参数列表）、samples（sample_id、name、role、composition，以及可选的 `process_route`、`material_family`、`sample_type`、`modification_tags` 多标签如 `["陶瓷涂覆","单面改性"]`、`ingredients[]`、`process_params[]`——优先对齐 `{formulation_slots}`；role 用中文如 对照组/实验组/参比组）。\n'
             '   - **全对比样品建档与篇内 `sample_id` 归一化**：凡参与表格或曲线图对比的样品均须在对应单元 `samples` 中完整列出；**同一物理配方在全篇必须共享同一个 `sample_id`**，严禁因分属不同 `study_unit` 而拆成 `U1-S1`/`U2-S1` 导致 X→Y 断链；SEM/原位断口等表征复测直接复用原 `sample_id`，不得新造伪样品（仅确属原料/前驱体标 `sample_type="precursor"`，表征别名标 `"characterization_alias"`，默认配方样品标 `"formulation"`）；\n'
-            '   - **结构化 `ingredients[]` 配方拆解**：将样品本体配方逐组分拆入 `ingredients[]`（每项含 `name`、`role`、`grade`、`amount_text`、`unit`、`is_variable`）：多组分须独立拆分（如 ZnO 与硬脂酸分列），`role` 优先对齐常见槽位（`基体生胶`/`基膜`/`补强填料`/`功能填料`/`硫化剂`/`促进剂`/`活化剂`/`偶联剂`/`防老剂`/`操作油`/`粘结剂`/`溶剂`/`着色剂`/`其他助剂`），`unit` 兼容 `phr`/`wt%`/`vol%`/`g`/`μm`/`质量比`，受控实验变量标 `is_variable: true`、固定底配方标 `false`；严格保留原文具体化学名、牌号与比例（严禁颠倒）。**严禁把电池测试正负极/电解液塞入隔膜 `ingredients[]`**，测试器件与电解液信息归入 `conditions` 或 `process_params(stage="测试组装")`；同时保留可读摘要写入 `composition`。\n'
+            '   - **结构化 `ingredients[]` 配方拆解**：将样品本体配方逐组分拆入 `ingredients[]`（每项含 `name`、`role`、`grade`、`specs`、`amount_text`、`unit`、`is_variable`）：多组分须独立拆分（如 ZnO 与硬脂酸分列），`specs` 保留原料物性规格（如粒径 D50、BET 比表面积、分子量 Mw、粘度、孔径/克重等，严禁丢弃），`role` 优先对齐常见槽位（`基体生胶`/`基膜`/`补强填料`/`功能填料`/`硫化剂`/`促进剂`/`活化剂`/`偶联剂`/`防老剂`/`操作油`/`粘结剂`/`溶剂`/`着色剂`/`其他助剂`），`unit` 兼容 `phr`/`wt%`/`vol%`/`g`/`μm`/`质量比`，受控实验变量标 `is_variable: true`、固定底配方标 `false`；严格保留原文具体化学名、牌号与比例（严禁颠倒）。**严禁把电池测试正负极/电解液塞入隔膜 `ingredients[]`**，测试器件与电解液信息归入 `test_systems[]`、`conditions` 或 `process_params(stage="测试组装")`；同时保留可读摘要写入 `composition`。\n'
             "   - **结构化 `process_params[]` 工艺拆解**：将混炼、硫化、后硫化、涂覆、干燥、热压、测试组装等加工与设定条件拆入 `process_params[]`（每项含 `stage`、`param`、`value_text`、`unit`），支持多段箭头（如 `180 → 150`）与符号时间（如 `1.25 t90`、`t90 → 300`）。\n"
-            "4. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）、`data_origin` 和至少 1 个 locator_id。\n"
+            "5. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、unit、conditions、baseline_delta（同组对照差值，无则留空）、`data_origin`、`measurement_object`、`measurement_basis`、`test_system_id`（电化学指标必绑）、`metric_direction` 和至少 1 个 locator_id。\n"
             "   - **指标命名与单位分离**：metric 优先对齐 `{standard_metrics}` 中的标准中文名称，**严禁在 `metric` 名称尾部夹带括号单位**（例如写 `'撕裂强度'` 而非 `'撕裂强度 (N/mm)'`，单位一律填 `unit` 字段）；测试工况、循环圈数等写入 `conditions` 而非写进 `metric`，conditions 使用自然中文表述，严禁输出英文 snake_case 或 `key=value` 串；\n"
-            "   - **数据来源隔离（`data_origin`）**：明确标注 `data_origin` 为 `table_measured`（表格/正文实测）、`plot_estimated`（图表读数估算）、`model_predicted`（模型拟合/理论预测值）或 `derived`（推导计算值），严禁将模型预测值标为 `table_measured` 与实测混淆；\n"
+            "   - **测量对象与口径标注**：必须填写 `measurement_object`（严格区分 `substrate` 基膜、`coating_layer` 涂层、`composite_separator` 复合隔膜、`raw_material` 原料、`slurry` 浆料、`interface` 界面、`separator_electrolyte` 隔膜-电解液体系、`cell` 电池器件、`bulk_compound` 混炼胶/本体、`other`，严禁混淆基膜/涂层/复合膜的孔隙率与厚度）；必须填写 `measurement_basis`（**热收缩率必标 `MD`/`TD`/`area_based` 与保温时长**，如 `MD, 150°C 1h`）；必须填写 `metric_direction`（`higher_is_better` / `lower_is_better` / `target_range` / `neutral`）；\n"
+            "   - **数据来源隔离（`data_origin`）**：明确标注 `data_origin` 为 `table_measured`（表格/正文实测）、`plot_estimated`（图表读数估算）、`model_predicted`（模型拟合/理论预测值）或 `derived`（公式/差值推导计算，如总厚度减基膜厚度推算涂层厚度），严禁将模型预测值或推导值标为 `table_measured`；\n"
             "   - **配方/工艺与性能硬解耦**：`measurements` 仅保留可横向对比的物化/服役实测性能与关键几何尺寸（对齐 `{standard_metrics}`）；**严禁将硫化温度/时间/压力等工艺设定参数或纯配方配比/助剂比例塞入 `measurements`**，这些信息必须归入 `samples[].process_params[]` / `samples[].ingredients[]` 或 `conditions`；\n"
             "   - **按需精准读图（严禁逐页全读 PNG）**：若 `source/metadata.json` 的 `page_images` 存在图像，先通过 `source/fulltext.md` 定位含有关键性能对比曲线（如循环寿命终点、高倍率相对容量、多温度点热收缩）且正文与表格未给出全部样品逐点数值的具体页码，**仅对那 1–3 个关键图表页调用 `Read` 查看对应的 `source/page_images/page-001.png`（完整清单见 `source/metadata.json`）**，严禁把封面、纯文字页或参考文献页的 PNG 全部打开；从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
-            "5. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、assessment（未独立核实默认 unassessed）、可选 `evidence_basis`（`experimental` 实测支撑 / `mechanistic_prior` 机理经验先验 / `literature_review` 文献综述归纳）、measurement_ids 和至少 1 个 locator_id。\n"
-            "6. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值或图表所在页。\n"
+            '6. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、`claim_type`（`experimental_finding` 实验实测结论 / `mechanistic_explanation` 机理解释 / `author_speculation` 作者推测 / `design_guideline` 设计准则）、`evidence_basis`（`experimental` 实测支撑 / `mechanistic_prior` 机理经验先验 / `literature_review` 文献综述归纳）、`measurement_ids`、真实 `assessment` 与 `assessment_rationale`、`applicable_scope`（适用条件边界）、`confounder_note`（混杂因素备注）和至少 1 个 locator_id。**要求**：① `evidence_basis=="experimental"` 必绑全部相关 `measurement_ids`（严禁留空）；② **严禁把 `author_speculation` 标为 `supported`**；③ 必须依据对照完整性、重复性/误差棒与混杂变量给出真实客观的 `assessment`（`supported`/`supported_limited`/`mixed_evidence`/`refuted`/`insufficient_evidence`）及理由。\n'
+            "7. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值或图表所在页。\n"
             "严禁产生孤立 L2 记录或悬空 locator_id，严禁推断原文未说明的测试条件（如未说明室温则不得擅自添加）。"
         ),
     },
@@ -180,7 +182,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "请按 L0 / L1 / L2 三级轻量检索方式查阅已确认知识（严禁猜测或编造未检索到的数据）：\n"
             "1. **L0 全局目录**：先用 `Read` 读取 `source/fulltext.md`（研发目标）与 `source/00_catalog.md`（分区列出「主领域素材」与「跨领域参考素材」及高频指标）；\n"
             "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（含 `domain_code` 列的实测数据表）与 `source/findings.tsv`（含 `domain_code` 与 `evidence_basis` 列的科学结论表；引用 `mechanistic_prior` 机理先验时须注明待本轮实验验证，勿与实测基线混淆）按目标指标、聚合物或填料关键词检索匹配记录；\n"
-            "3. **L2 配方精读**：仅挑选最相关的 3–5 份素材，用 `Read` 读取 `source/materials/<material_id>.json` 核查结构化配方组分（`ingredients`）、加工工艺参数（`process_params`）、数据来源（`data_origin`，区分实测与模型预测/图表估读）、所属领域与反面/限定边界。\n"
+            "3. **L2 配方精读**：仅挑选最相关的 3–5 份素材，用 `Read` 读取 `source/materials/<material_id>.json` 核查结构化配方组分（`ingredients` 及原料物性 `specs`）、加工工艺参数（`process_params`）、独立测试体系（`test_systems`）、测量对象与口径（`measurement_object`、`measurement_basis`、`metric_direction`）、数据来源（`data_origin`，区分实测与模型预测/图表估读/推导计算）、研究单元混杂变量（`confounders`、`missing_params`）以及结论类型（`claim_type`、`applicable_scope`、`confounder_note`，严禁将 `author_speculation` 或存在未控混杂因素的结论直接当作已证实基线）。\n"
             "完成以下输出：\n"
             "1. 根据研发目标自动提炼简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
             "2. 提出明确科学/工程假设 `hypothesis`（可跨领域借鉴参考领域的配方思路与机理，并在 `evidence_citations` 中准确引用 `material_id` 与 `item_id`），严禁把文献特定条件下的数值直接外推为不同工况的预测值；\n"
@@ -223,8 +225,8 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_prompt_template": (
             "你是独立的材料科学审校员（领域：{domain_name}）。领域标准指标：{standard_metrics}；配方要素清单：{formulation_slots}。\n"
             "请对照原素材 `source/fulltext.md`（已包含按 `## Page N` 组织的完整全文，**无需再逐个读取 `source/pages/page-*.md`**，仅在按页定位局部核对时按需读单页）与抽取草稿 `source/extracted_draft.json`，逐条回源核验（**按需精准读图，严禁逐页全读 PNG**：仅当 `source/metadata.json` 的 `page_images` 非空且需要核验关键图表页时，先在 `fulltext.md` 定位页码，再仅对那 1–3 个关键图表页调用 `Read` 查看 `source/page_images/page-001.png` 等，严禁打开封面/纯文字/参考文献页 PNG）：\n"
-            '1. 评估 precision_rate（0~1）：核查测量数值、单位、条件、样品配方比例（含 `ingredients[]` 组分角色/用量有无颠倒、是否误将电池正负极/电解液塞入隔膜 `ingredients[]`）、`process_params[]` 是否误将硫化温度/时间/压力写入 `measurements[]`、同一物理配方是否跨单元分裂为不同 `sample_id` 或新造 SEM 伪样品、`metric` 是否夹带括号单位、`data_origin` 是否将模型预测值误标为实测、样品归属与判断忠实于原文的比例；检查 `abstract_zh` 是否混入了原文未提及的外部评价或未测温区（若有则写入 flagged_items）。对于 `conditions` 中明确标注 `（图表读数估算` 或 `data_origin="plot_estimated"` 的测量项，仅按需查看对应关键图表页的 `source/page_images/page-001.png` 核验其量级和曲线趋势是否合理吻合——**允许合理的目测读数误差，严禁仅因正文未印刷具体数字而误判为不忠实**。\n'
-            "2. 评估 recall_rate（0~1）：对照 `{standard_metrics}`、`{formulation_slots}` 与已定位的关键图表页（完整清单见 `source/metadata.json` 的 `page_images` 字段），检查是否遗漏了对比图中的样品清单、具体电极/基材牌号、配方要素（`ingredients[]`/`composition`）、工艺条件（`process_params[]`）或关键机理解释；**当核心对比曲线图（如循环对比终点、高倍率相对容量点、力学性能曲线）在正文无表格但图像坐标清晰可读时，若草稿未读取各样品的图表估算值，须列入 missed_candidates 要求补抽**。\n"
+            '1. 评估 precision_rate（0~1）：核查测量数值、单位、条件、样品配方比例（含 `ingredients[]` 组分角色/用量有无颠倒、`specs` 物性规格是否丢失、是否误将电池正负极/电解液塞入隔膜 `ingredients[]`）、`process_params[]` 是否误将硫化温度/时间/压力写入 `measurements[]`、同一物理配方是否跨单元分裂为不同 `sample_id` 或新造 SEM 伪样品、`metric` 是否夹带括号单位、`measurement_object`（是否混淆基膜/涂层/复合膜孔隙率与厚度）、`measurement_basis`（热收缩是否缺 MD/TD/area_based 与保温时长）、`test_system_id`（电化学实测是否绑定独立 `test_systems[]`）、`metric_direction`、`data_origin`（是否将模型预测或差值推导误标为实测）、`findings[]`（`evidence_basis=="experimental"` 是否绑定了相关 `measurement_ids`、是否误将 `author_speculation` 标为 `supported`、是否缺少真实 `assessment_rationale`/`applicable_scope`/`confounder_note`）与判断忠实于原文的比例；检查 `abstract_zh` 是否混入了原文未提及的外部评价或未测温区（若有则写入 flagged_items）。对于 `conditions` 中明确标注 `（图表读数估算` 或 `data_origin="plot_estimated"` 的测量项，仅按需查看对应关键图表页的 `source/page_images/page-001.png` 核验其量级和曲线趋势是否合理吻合——**允许合理的目测读数误差，严禁仅因正文未印刷具体数字而误判为不忠实**。\n'
+            "2. 评估 recall_rate（0~1）：对照 `{standard_metrics}`、`{formulation_slots}` 与已定位的关键图表页（完整清单见 `source/metadata.json` 的 `page_images` 字段），检查是否遗漏了对比图中的样品清单、独立 `test_systems[]` 配置、具体电极/基材牌号、配方要素（`ingredients[]`/`specs`/`composition`）、`study_units[].confounders`/`missing_params`、工艺条件（`process_params[]`）或关键机理解释；**当核心对比曲线图（如循环对比终点、高倍率相对容量点、力学性能曲线）在正文无表格但图像坐标清晰可读时，若草稿未读取各样品的图表估算值，须列入 missed_candidates 要求补抽**。\n"
             "3. 用中文给出简明 summary。"
         ),
     },
@@ -1246,10 +1248,10 @@ def run_material_pipeline(
     has_curated_ref = bool(ref_payload.get("curated_rows"))
     if has_curated_ref:
         base_prompt += (
-            "\n\n【双源融合抽取要求（PDF/SI 原文 + 离线人工参考表）】\n"
-            "1. 沙盒中已提供 `source/curated_reference.json`（含离线人工整理表的 `curated_meta`、`curated_rows` 及预检 `cleaning_warnings`），请将其作为辅助对齐清单；\n"
-            "2. **原文唯一真值原则**：原始 PDF 正文、附带 SI 补充材料页（`source/pages/page-*.md`）及页面图像（三位零填充路径如 `source/page_images/page-001.png`，完整列表见 `source/metadata.json` 的 `page_images` 字段）是唯一事实真值。若 `curated_reference.json` 中存在 `cleaning_warnings` 提示的 Excel 下拉递增错误、时间序列小数误解析、单位缺失/量级异常，或与 PDF 原文不一致之处，**必须以 PDF 原文为准进行修正**；\n"
-            "3. 必须补全离线表格缺失的完整 L2 `findings` 科学结论与机理解释，并为每条实测与结论绑定真实的原文页码 `locators`。"
+            "\n\n【双源融合抽取要求（PDF/SI 原文 + 离线人工参考表：取精华去糟粕）】\n"
+            "1. 沙盒中已提供 `source/curated_reference.json`（含离线人工整理表的 `curated_meta`、`curated_rows` 及预检 `cleaning_warnings`），请取其精华作为对齐清单：对齐 Excel 中的**配方配比、厚度、多温热收缩、电芯配置（正负极/电解液）**，并把电芯配置独立抽取到 `test_systems[]`；\n"
+            "2. **原文唯一真值原则（去糟粕）**：原始 PDF 正文、附带 SI 补充材料页（`source/pages/page-*.md`）及页面图像（三位零填充路径如 `source/page_images/page-001.png`，完整列表见 `source/metadata.json` 的 `page_images` 字段）是唯一事实真值。对照 PDF 与 `cleaning_warnings` 主动剔除 Excel 中的**下拉自增脏串（如 `6mol%`→`7mol%`、`Al2O4`/`Al2O5`）、时间序列小数误解析、单位/量级异常**，以及**涂层/复合膜 `measurement_object` 归属歧义与热收缩 `measurement_basis`（MD/TD/area_based 与保温时长）缺失**，一律以 PDF 原文为准进行修正与补全；\n"
+            "3. 必须补全离线表格缺失的完整 L2 `findings` 科学结论与机理解释（含 `claim_type`、`applicable_scope`、`confounder_note` 及 `measurement_ids` 绑定），并为每条实测与结论绑定真实的原文页码 `locators`。"
         )
     is_expert_note = material.get("material_type") == "expert_note"
     if is_expert_note:
@@ -1334,7 +1336,7 @@ def run_material_pipeline(
     if has_curated_ref:
         audit_prompt += (
             "\n\n【双源融合核验要求】请同时对照 `source/curated_reference.json`，核查 `source_meta` 是否完整、"
-            "是否存在参考表中提及但当前草稿遗漏的样品或实测指标（若参考表自身存在清洗告警或与 PDF 冲突，仍以 PDF 原文为准）。"
+            "是否已吸收参考表中的配方/厚度/多温收缩/电芯配置精华并正确映射到 `test_systems[]`，同时核查是否已对照 PDF 剔除 `cleaning_warnings` 提示的下拉自增/小数误解析脏串、以及涂层/复合膜 `measurement_object` 归属歧义与热收缩 `measurement_basis` 缺失（若参考表自身存在清洗告警或与 PDF 冲突，仍以 PDF 原文为准）。"
             "注意：`source_meta` 仅包含 `original_title`、`doi`、`year`、`venue` 四个固定字段（Schema 禁止写入 `file_name`，严禁将缺少 `file_name` 列为问题）。"
         )
     if is_expert_note:

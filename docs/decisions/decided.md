@@ -44,3 +44,8 @@
 - **结论**：`file_sha256` 升级为非删除态全局唯一（`idx_materials_active_sha256`），引入 `material_domains` 支持单素材 1 主域 + N 关联域（跨域同 SHA 零费用自动挂接），`rd_tasks.reference_domains` 支持跨领域检索参考（验收标准严格对齐主领域）。
 - **结论**：`samples[]` 扩展领域无关的可选 `ingredients[]` + `process_params[]` + `sample_type`，`measurements[]` 增加 `data_origin` 与去单位括号清洗，`export.py` 升级为 `X（配方+工艺）+ Y（性能）` 建模宽表；解耦 PDF `render_images` 与 `fast` 模式，并在 `fast` 模式检出有效 `flagged_items` 时触发 1 轮定点轻修。
 - **结论**：新增 `expert_note` 素材类型与 `findings[].evidence_basis`（`experimental` / `mechanistic_prior` / `literature_review`），DOCX 解析保留 `word/styles.xml` 标题与列表层级，统一走素材库三层抽取与 HITL 确认闭环。
+
+## 12. Step A 认知与结构增强及双源重融工具链
+- **结论**：Step A 在 `schemas.py` / `agent.py` / `export.py` / `web.py` 全链路落地独立测试体系 `test_systems[]`、研究单元 `confounders` / `missing_params[]`、样品 `modification_tags[]` 与 `ingredients[].specs`、实测分层对象 `measurement_object` / `measurement_basis` / `test_system_id` / `metric_direction`（↑/↓/◎）以及结论 `claim_type` / `applicable_scope` / `confounder_note`，并在宽表导出与素材详情/科学库视图完整呈现与直编持久化。
+- **结论**：新增 `material_brain/curated_fusion.py` 与 CLI 子命令 `refusion-audit` / `refusion-run` / `refusion-apply`，支持精修 Excel 与 PDF/SI 双源重融审计、批量对比与 SHA256 校验幂等回写。
+- **结论**：Step B/L3 与 Step C/L4 暂缓，待 Step A 数据复盘后再定。

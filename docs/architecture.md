@@ -2,9 +2,10 @@
 
 ## 1. 正交三层数据模型
 
-- **L1（`study_units[]`）**：研究/技术单元，承载研究问题 `question`、实验设计 `design`、归纳 `summary`、适用边界 `limit_text` 与样品字典 `samples[]`（支持可选正交维度 `process_route` 工艺路线与 `material_family` 材料体系，以及结构化 `sample_type`、`ingredients[]` 配方组分与 `process_params[]` 工艺参数，向后兼容 `composition`）；`expert_note` 专家笔记允许 `samples=[]`、`measurements=[]`。
-- **L2-A（`measurements[]`）**：定量实测记录，绑定 `unit_id`、`sample_id`、`metric`（经 `sanitize_three_layer_metrics` 自动剥离尾部单位括号）、`value_text`、`unit`、`conditions`、`baseline_delta`（同组对照差值，直接吸收传统单独的“样品对比”表）、`data_origin`（`table_measured | plot_estimated | model_predicted | derived`）与 `locator_ids[]`。
-- **L2-B（`findings[]`）**：科学结论与判断，绑定 `unit_id`、`relation_to_l1`、`statement`、`conditions`、`assessment`（`supported | supported_limited | mixed_evidence | refuted | insufficient_evidence | unassessed`）、`evidence_basis`（`experimental | mechanistic_prior | literature_review`）、`assessment_rationale`、`measurement_ids[]` 与 `locator_ids[]`。
+- **独立测试体系（`test_systems[]`）**：结构化记录半电池 / 全电池 / 对称电池 / 离子电导率测试池等配置（`system_id`、`name`、`system_type`、`cathode`、`anode`、`electrolyte`、`test_conditions`、`missing_info`），供 `measurements[].test_system_id` 显式引用。
+- **L1（`study_units[]`）**：研究/技术单元，承载研究问题 `question`、实验设计 `design`、归纳 `summary`、适用边界 `limit_text`、混杂变量警示 `confounders`、未报告关键参数 `missing_params[]` 与样品字典 `samples[]`（支持可选正交维度 `process_route` 工艺路线与 `material_family` 材料体系、`modification_tags[]` 改性标签，以及结构化 `sample_type`、`ingredients[]` 配方组分含 `specs` 物性规格与 `process_params[]` 工艺参数，向后兼容 `composition`）；`expert_note` 专家笔记允许 `samples=[]`、`measurements=[]`。
+- **L2-A（`measurements[]`）**：定量实测记录，绑定 `unit_id`、`sample_id`、`metric`（经 `sanitize_three_layer_metrics` 自动剥离尾部单位括号并回填 `metric_direction`）、`value_text`、`unit`、`conditions`、`baseline_delta`（同组对照差值，直接吸收传统单独的“样品对比”表）、`data_origin`（`table_measured | plot_estimated | model_predicted | derived`）、`measurement_object`（基膜/涂层/复合隔膜/界面/电池器件等分层测量对象）、`measurement_basis`（测量口径）、`test_system_id`（绑定测试体系）、`metric_direction`（`higher_is_better | lower_is_better | target_range | neutral`）与 `locator_ids[]`。
+- **L2-B（`findings[]`）**：科学结论与判断，绑定 `unit_id`、`relation_to_l1`、`statement`、`conditions`、`assessment`（`supported | supported_limited | mixed_evidence | refuted | insufficient_evidence | unassessed`）、`evidence_basis`（`experimental | mechanistic_prior | literature_review`）、`claim_type`（`experimental_finding | mechanistic_explanation | author_speculation | design_guideline`）、`applicable_scope`、`confounder_note`、`assessment_rationale`、`measurement_ids[]` 与 `locator_ids[]`。
 - **L3（`locators[]`）**：原文证据定位，绑定正整数 `page`、`section`、原文 `quote` 与 `evidence_role`。
 
 所有入库及人工编辑操作均强制经过 `material_brain/schemas.py` 中的 `validate_three_layer` 确定性引用闭合校验（零孤立 L2、零悬空 L3）。
@@ -42,6 +43,7 @@
 - **材料领域标准指标词表与配方要素清单（P1）**：`domains` 表扩展 `domain_group`、`authority_ref`、`standard_metrics` 与 `formulation_slots`（在【系统配置 → 材料领域】可热编辑），遵循**领域划分三原则**（同台竞技原则、`authority_ref` 产业组件锚定原则、`process_route`/`material_family` 正交双维原则），并通过 `check_domain_metric_overlap` 在对称指标重合度 ≥ 70% 时提示拦截重复建域（支持确认不同服役场景后显式放行）；随领域动态注入素材解析、核对与方案设计专家的上下文。
 - **`file_bytes` 按需 TOAST 加载与 `reference_payload`**：`materials` 表支持 `reference_payload` JSONB 字段；`db.get_material(..., include_bytes=False)` 默认不读取 `m.file_bytes` 大对象，仅在 SQL 层计算 `has_file` 与 `is_pdf`（避免 PostgreSQL TOAST 解压开销），仅在后台抽取（`worker.py` `material_extract`）与原文件预览（`web.py` `/sources/<id>/file`）显式传 `include_bytes=True`。
 - **费用清单与调用审计（`/settings?tab=costs`）**：基于 `agent_runs.provenance` 实时聚合各任务的模型调用次数、Input/Output/Cache-Read Token、耗时与 USD 费用（`summarize_cost_totals` / `list_cost_ledger`），支持按业务类型、任务状态、时间窗口与关键词筛选，并提供 `GET /settings/costs/export` 导出 UTF-8 BOM 审计 CSV（`material-brain-cost-ledger.csv`）。
+- **双源重融引擎（`material_brain/curated_fusion.py`）**：提供 `refusion-audit`、`refusion-run`、`refusion-apply` CLI 子命令，用于基于人工精修 Excel 与 PDF/SI 文献的双源融合审计、批量重融对比与 SHA256 校验幂等回写（Step B/L3 与 Step C/L4 暂缓，待 Step A 数据复盘后再定）。
 
 ## 6. 研发空间知识检索与海量科学库长期演进路线
 

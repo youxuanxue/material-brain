@@ -86,8 +86,203 @@ DATA_ORIGIN_LABELS = {
     "derived": "推导计算",
 }
 
-_INGREDIENT_KEYS = frozenset({"name", "role", "grade", "amount_text", "unit", "is_variable"})
+TEST_SYSTEM_TYPES = (
+    "half_cell",
+    "full_cell",
+    "symmetric_cell",
+    "ionic_conductivity_cell",
+    "lsv_cv_cell",
+    "pouch_cell",
+    "other",
+)
+
+TEST_SYSTEM_TYPE_LABELS = {
+    "half_cell": "半电池",
+    "full_cell": "全电池",
+    "symmetric_cell": "对称电池",
+    "ionic_conductivity_cell": "离子电导率测试池",
+    "lsv_cv_cell": "电化学窗口测试池",
+    "pouch_cell": "软包电池",
+    "other": "其他测试体系",
+}
+
+MEASUREMENT_OBJECT_VALUES = (
+    "substrate",
+    "raw_material",
+    "slurry",
+    "coating_layer",
+    "interface",
+    "composite_separator",
+    "separator_electrolyte",
+    "cell",
+    "bulk_compound",
+    "other",
+)
+
+MEASUREMENT_OBJECT_LABELS = {
+    "substrate": "基膜/基底",
+    "raw_material": "原料/填料",
+    "slurry": "浆料",
+    "coating_layer": "涂层/改性层",
+    "interface": "界面",
+    "composite_separator": "复合隔膜",
+    "separator_electrolyte": "隔膜-电解液体系",
+    "cell": "电池器件",
+    "bulk_compound": "混炼胶/本体材料",
+    "other": "其他对象",
+}
+
+METRIC_DIRECTION_VALUES = (
+    "higher_is_better",
+    "lower_is_better",
+    "target_range",
+    "neutral",
+)
+
+METRIC_DIRECTION_LABELS = {
+    "higher_is_better": "越高越好",
+    "lower_is_better": "越低越好",
+    "target_range": "目标区间",
+    "neutral": "中性/视工况",
+}
+
+METRIC_DIRECTION_MAP = {
+    "ionic_conductivity": "higher_is_better",
+    "离子电导率": "higher_is_better",
+    "total_ionic_conductance": "higher_is_better",
+    "总离子电导": "higher_is_better",
+    "lithium_transference_number": "higher_is_better",
+    "锂离子迁移数": "higher_is_better",
+    "electrolyte_uptake": "higher_is_better",
+    "吸液率": "higher_is_better",
+    "mole_percent_uptake": "higher_is_better",
+    "摩尔吸液率": "higher_is_better",
+    "puncture_strength": "higher_is_better",
+    "穿刺强度": "higher_is_better",
+    "puncture_force": "higher_is_better",
+    "穿刺力": "higher_is_better",
+    "thermal_puncture_strength": "higher_is_better",
+    "热穿刺强度": "higher_is_better",
+    "tensile_strength": "higher_is_better",
+    "拉伸强度": "higher_is_better",
+    "elongation_at_break": "higher_is_better",
+    "断裂伸长率": "higher_is_better",
+    "peel_strength": "higher_is_better",
+    "剥离强度": "higher_is_better",
+    "storage_modulus": "higher_is_better",
+    "储能模量": "higher_is_better",
+    "modulus": "higher_is_better",
+    "模量": "higher_is_better",
+    "resilience": "higher_is_better",
+    "回弹性": "higher_is_better",
+    "capacity": "higher_is_better",
+    "比容量": "higher_is_better",
+    "discharge_capacity": "higher_is_better",
+    "放电比容量": "higher_is_better",
+    "初始放电容量": "higher_is_better",
+    "capacity_retention": "higher_is_better",
+    "容量保持率": "higher_is_better",
+    "capacity_retention_lower_bound": "higher_is_better",
+    "coulombic_efficiency": "higher_is_better",
+    "库仑效率": "higher_is_better",
+    "initial_coulombic_efficiency": "higher_is_better",
+    "首次库仑效率": "higher_is_better",
+    "rate_capacity_ratio": "higher_is_better",
+    "高倍率相对容量": "higher_is_better",
+    "melting_temperature": "higher_is_better",
+    "熔融温度": "higher_is_better",
+    "onset_temperature": "higher_is_better",
+    "起始分解温度": "higher_is_better",
+    "decomposition_temperature": "higher_is_better",
+    "分解温度": "higher_is_better",
+    "melting_decomposition_temperature": "higher_is_better",
+    "熔融/分解温度": "higher_is_better",
+    "thermal_retention": "higher_is_better",
+    "热稳定保持率": "higher_is_better",
+    "thermal_shrinkage": "lower_is_better",
+    "热收缩率": "lower_is_better",
+    "contact_angle": "lower_is_better",
+    "接触角": "lower_is_better",
+    "gurley_number": "lower_is_better",
+    "透气度": "lower_is_better",
+    "self-extinguishing_time": "lower_is_better",
+    "自熄时间": "lower_is_better",
+    "compression_set": "lower_is_better",
+    "压缩永久变形": "lower_is_better",
+    "swelling_ratio": "lower_is_better",
+    "溶胀率": "lower_is_better",
+    "eucar_level": "lower_is_better",
+    "eucar 溶胀等级": "lower_is_better",
+    "coring_incidence": "lower_is_better",
+    "落屑发生率": "lower_is_better",
+    "thickness": "target_range",
+    "厚度": "target_range",
+    "total_thickness": "target_range",
+    "隔膜总厚度": "target_range",
+    "substrate_thickness": "target_range",
+    "基底厚度": "target_range",
+    "bare_thickness": "target_range",
+    "coating_thickness": "target_range",
+    "涂层厚度": "target_range",
+    "modification_layer_thickness": "target_range",
+    "改性层厚度": "target_range",
+    "porosity": "target_range",
+    "孔隙率": "target_range",
+    "pore_size": "target_range",
+    "平均孔径": "target_range",
+    "coating_loading": "target_range",
+    "涂层负载量": "target_range",
+    "shore_a_hardness": "target_range",
+    "邵氏a硬度": "target_range",
+    "hardness": "target_range",
+    "crosslink_density": "target_range",
+    "交联密度": "target_range",
+    "optimal_cure_time": "target_range",
+    "正硫化时间": "target_range",
+    "maximum_torque": "target_range",
+    "最大转矩": "target_range",
+    "delta_torque": "target_range",
+    "转矩差值": "target_range",
+    "average_cell_size": "neutral",
+    "平均泡孔尺寸": "neutral",
+    "particle_width": "neutral",
+    "平均颗粒宽度": "neutral",
+    "nonlinearity_threshold_strain_amplitude": "neutral",
+    "非线性阈值应变幅值": "neutral",
+    "oxygen_permeability": "neutral",
+    "氧气透过率": "neutral",
+}
+
+CLAIM_TYPE_VALUES = (
+    "experimental_finding",
+    "mechanistic_explanation",
+    "author_speculation",
+    "design_guideline",
+)
+
+CLAIM_TYPE_LABELS = {
+    "experimental_finding": "实验实测结论",
+    "mechanistic_explanation": "机理解释",
+    "author_speculation": "作者推测/假说",
+    "design_guideline": "设计准则/经验规律",
+}
+
+_INGREDIENT_KEYS = frozenset(
+    {"name", "role", "grade", "specs", "amount_text", "unit", "is_variable"}
+)
 _PROCESS_PARAM_KEYS = frozenset({"stage", "param", "value_text", "unit"})
+_TEST_SYSTEM_KEYS = frozenset(
+    {
+        "system_id",
+        "name",
+        "system_type",
+        "cathode",
+        "anode",
+        "electrolyte",
+        "test_conditions",
+        "missing_info",
+    }
+)
 
 _PLOT_ESTIMATE_HINTS = (
     "图表读数估算",
@@ -346,8 +541,86 @@ def strip_metric_unit_parens(metric: str) -> tuple[str, str]:
     return base, inside
 
 
+def infer_metric_direction(metric: str) -> str:
+    """Infer optimization direction for a metric name using METRIC_DIRECTION_MAP and keyword heuristics."""
+    raw = (metric or "").strip()
+    if not raw:
+        return "neutral"
+    stripped, _ = strip_metric_unit_parens(raw)
+    zh_name = humanize_metric(stripped)
+    for cand in (raw, raw.lower(), stripped, stripped.lower(), zh_name, zh_name.lower()):
+        if cand in METRIC_DIRECTION_MAP:
+            return METRIC_DIRECTION_MAP[cand]
+    low = f"{stripped.lower()} {zh_name.lower()}"
+    if any(
+        tok in low
+        for tok in (
+            "热收缩",
+            "shrinkage",
+            "接触角",
+            "contact_angle",
+            "自熄",
+            "self-extinguishing",
+            "set ",
+            "gurley",
+            "透气度",
+            "阻抗",
+            "resistance",
+            "过电位",
+            "overpotential",
+            "永久变形",
+            "落屑",
+            "溶胀",
+        )
+    ):
+        return "lower_is_better"
+    if any(
+        tok in low
+        for tok in (
+            "电导率",
+            "conductivity",
+            "迁移数",
+            "transference",
+            "容量保持",
+            "retention",
+            "库仑效率",
+            "coulombic",
+            "穿刺",
+            "puncture",
+            "拉伸强度",
+            "tensile",
+            "剥离",
+            "peel",
+            "吸液",
+            "uptake",
+            "比容量",
+            "capacity",
+            "分解温度",
+            "熔融温度",
+            "电化学窗口",
+        )
+    ):
+        return "higher_is_better"
+    if any(
+        tok in low
+        for tok in (
+            "厚度",
+            "thickness",
+            "孔隙率",
+            "porosity",
+            "孔径",
+            "pore_size",
+            "负载量",
+            "loading",
+            "硬度",
+        )
+    ):
+        return "target_range"
+    return "neutral"
+
+
 def sanitize_three_layer_metrics(doc: object) -> object:
-    """Deterministically strip unit parens from measurement metrics and fill missing unit/data_origin."""
+    """Deterministically strip unit parens from measurement metrics and fill missing unit/data_origin/metric_direction."""
     if not isinstance(doc, dict):
         return doc
     measurements = doc.get("measurements")
@@ -365,6 +638,9 @@ def sanitize_three_layer_metrics(doc: object) -> object:
                     meas["unit"] = extracted_unit
         if not str(meas.get("data_origin") or "").strip():
             meas["data_origin"] = infer_data_origin(meas)
+        cur_dir = str(meas.get("metric_direction") or "").strip()
+        if cur_dir not in METRIC_DIRECTION_VALUES:
+            meas["metric_direction"] = infer_metric_direction(str(meas.get("metric") or ""))
     return doc
 
 
@@ -408,6 +684,24 @@ THREE_LAYER_SCHEMA: dict = {
                 "venue": {"type": "string"},
             },
         },
+        "test_systems": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["system_id", "name", "system_type"],
+                "properties": {
+                    "system_id": {"type": "string", "minLength": 1},
+                    "name": {"type": "string", "minLength": 1},
+                    "system_type": {"type": "string", "enum": list(TEST_SYSTEM_TYPES)},
+                    "cathode": {"type": "string"},
+                    "anode": {"type": "string"},
+                    "electrolyte": {"type": "string"},
+                    "test_conditions": {"type": "string"},
+                    "missing_info": {"type": "string"},
+                },
+            },
+        },
         "study_units": {
             "type": "array",
             "minItems": 1,
@@ -430,6 +724,8 @@ THREE_LAYER_SCHEMA: dict = {
                     "design": {"type": "string", "minLength": 1},
                     "summary": {"type": "string", "minLength": 1},
                     "limit_text": {"type": "string"},
+                    "confounders": {"type": "string"},
+                    "missing_params": {"type": "array", "items": {"type": "string"}},
                     "samples": {
                         "type": "array",
                         "items": {
@@ -446,6 +742,10 @@ THREE_LAYER_SCHEMA: dict = {
                                 "sample_type": {
                                     "type": "string",
                                     "enum": list(SAMPLE_TYPE_VALUES),
+                                },
+                                "modification_tags": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
                                 },
                                 "ingredients": {
                                     "type": "array",
@@ -464,6 +764,7 @@ THREE_LAYER_SCHEMA: dict = {
                                             "name": {"type": "string", "minLength": 1},
                                             "role": {"type": "string"},
                                             "grade": {"type": "string"},
+                                            "specs": {"type": "string"},
                                             "amount_text": {"type": "string"},
                                             "unit": {"type": "string"},
                                             "is_variable": {"type": "boolean"},
@@ -525,6 +826,16 @@ THREE_LAYER_SCHEMA: dict = {
                     "conditions": {"type": "string"},
                     "baseline_delta": {"type": "string"},
                     "data_origin": {"type": "string", "enum": list(DATA_ORIGIN_VALUES)},
+                    "measurement_object": {
+                        "type": "string",
+                        "enum": list(MEASUREMENT_OBJECT_VALUES),
+                    },
+                    "measurement_basis": {"type": "string"},
+                    "test_system_id": {"type": "string"},
+                    "metric_direction": {
+                        "type": "string",
+                        "enum": list(METRIC_DIRECTION_VALUES),
+                    },
                     "locator_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                 },
             },
@@ -557,6 +868,9 @@ THREE_LAYER_SCHEMA: dict = {
                     "assessment": {"type": "string", "enum": list(ASSESSMENT_VALUES)},
                     "assessment_rationale": {"type": "string"},
                     "evidence_basis": {"type": "string", "enum": list(EVIDENCE_BASIS_VALUES)},
+                    "claim_type": {"type": "string", "enum": list(CLAIM_TYPE_VALUES)},
+                    "applicable_scope": {"type": "string"},
+                    "confounder_note": {"type": "string"},
                     "measurement_ids": {"type": "array", "items": {"type": "string"}},
                     "locator_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                 },
@@ -717,6 +1031,47 @@ def validate_three_layer(doc: object) -> list[str]:
                 if mk in allowed_meta and not isinstance(mv, str):
                     errors.append(f"source_meta.{mk} 必须是字符串")
 
+    test_system_ids: set[str] = set()
+    test_systems = doc.get("test_systems")
+    if test_systems is not None:
+        if not isinstance(test_systems, list):
+            errors.append("test_systems 必须是数组")
+        else:
+            for idx, ts in enumerate(test_systems):
+                if not isinstance(ts, dict):
+                    errors.append(f"test_systems[{idx}] 必须是对象")
+                    continue
+                extra_ts = set(ts.keys()) - _TEST_SYSTEM_KEYS
+                if extra_ts:
+                    errors.append(
+                        f"test_systems[{idx}] 包含未知字段: {', '.join(sorted(extra_ts))}"
+                    )
+                ts_id = ts.get("system_id")
+                if not isinstance(ts_id, str) or not ts_id.strip():
+                    errors.append(f"test_systems[{idx}] 缺少有效的 system_id")
+                elif ts_id in test_system_ids:
+                    errors.append(f"test_systems.system_id 重复: {ts_id}")
+                else:
+                    test_system_ids.add(ts_id)
+                if not isinstance(ts.get("name"), str) or not ts["name"].strip():
+                    errors.append(f"test_systems[{idx}] 缺少有效的 name")
+                st = ts.get("system_type")
+                if not isinstance(st, str) or st not in TEST_SYSTEM_TYPES:
+                    errors.append(f"test_systems[{idx}] system_type {st!r} 不在允许词表中")
+                for str_key in (
+                    "cathode",
+                    "anode",
+                    "electrolyte",
+                    "test_conditions",
+                    "missing_info",
+                ):
+                    if (
+                        str_key in ts
+                        and ts.get(str_key) is not None
+                        and not isinstance(ts.get(str_key), str)
+                    ):
+                        errors.append(f"test_systems[{idx}].{str_key} 必须是字符串")
+
     locators = doc.get("locators")
     if not isinstance(locators, list) or not locators:
         errors.append("locators 至少需要包含 1 条原文定位")
@@ -762,6 +1117,16 @@ def validate_three_layer(doc: object) -> list[str]:
                 errors.append(f"study_units[{idx}] 缺少 {req}")
         if type(unit.get("ordinal")) is not int or unit["ordinal"] < 1:
             errors.append(f"study_units[{idx}] ordinal 须为正整数")
+        if (
+            "confounders" in unit
+            and unit.get("confounders") is not None
+            and not isinstance(unit.get("confounders"), str)
+        ):
+            errors.append(f"study_units[{idx}].confounders 必须是字符串")
+        if "missing_params" in unit and unit.get("missing_params") is not None:
+            mp = unit.get("missing_params")
+            if not isinstance(mp, list) or not all(isinstance(x, str) for x in mp):
+                errors.append(f"study_units[{idx}].missing_params 必须是字符串数组")
         sample_ids: set[str] = set()
         samples = unit.get("samples")
         if not isinstance(samples, list):
@@ -790,6 +1155,12 @@ def validate_three_layer(doc: object) -> list[str]:
                     errors.append(
                         f"study_units[{idx}].samples[{s_idx}].sample_type {st!r} 不在允许词表中"
                     )
+            if "modification_tags" in sample and sample.get("modification_tags") is not None:
+                mtags = sample.get("modification_tags")
+                if not isinstance(mtags, list) or not all(isinstance(x, str) for x in mtags):
+                    errors.append(
+                        f"study_units[{idx}].samples[{s_idx}].modification_tags 必须是字符串数组"
+                    )
             if "ingredients" in sample and sample.get("ingredients") is not None:
                 ings = sample.get("ingredients")
                 if not isinstance(ings, list):
@@ -810,8 +1181,12 @@ def validate_three_layer(doc: object) -> list[str]:
                             errors.append(
                                 f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}] 缺少有效的 name"
                             )
-                        for str_key in ("role", "grade", "amount_text", "unit"):
-                            if str_key in ing and not isinstance(ing.get(str_key), str):
+                        for str_key in ("role", "grade", "specs", "amount_text", "unit"):
+                            if (
+                                str_key in ing
+                                and ing.get(str_key) is not None
+                                and not isinstance(ing.get(str_key), str)
+                            ):
                                 errors.append(
                                     f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].{str_key} 必须是字符串"
                                 )
@@ -886,6 +1261,25 @@ def validate_three_layer(doc: object) -> list[str]:
             origin = meas.get("data_origin")
             if not isinstance(origin, str) or origin not in DATA_ORIGIN_VALUES:
                 errors.append(f"measurements[{idx}] data_origin {origin!r} 不在允许词表中")
+        if "measurement_object" in meas and meas.get("measurement_object") is not None:
+            m_obj = meas.get("measurement_object")
+            if not isinstance(m_obj, str) or m_obj not in MEASUREMENT_OBJECT_VALUES:
+                errors.append(f"measurements[{idx}] measurement_object {m_obj!r} 不在允许词表中")
+        if "measurement_basis" in meas and meas.get("measurement_basis") is not None:
+            if not isinstance(meas.get("measurement_basis"), str):
+                errors.append(f"measurements[{idx}].measurement_basis 必须是字符串")
+        if "test_system_id" in meas and meas.get("test_system_id") is not None:
+            ts_id = meas.get("test_system_id")
+            if not isinstance(ts_id, str):
+                errors.append(f"measurements[{idx}].test_system_id 必须是字符串")
+            elif ts_id.strip() and ts_id not in test_system_ids:
+                errors.append(
+                    f"measurements[{idx}] test_system_id {ts_id!r} 未指向已声明的 test_systems[].system_id"
+                )
+        if "metric_direction" in meas and meas.get("metric_direction") is not None:
+            m_dir = meas.get("metric_direction")
+            if not isinstance(m_dir, str) or m_dir not in METRIC_DIRECTION_VALUES:
+                errors.append(f"measurements[{idx}] metric_direction {m_dir!r} 不在允许词表中")
         lids = meas.get("locator_ids")
         if not isinstance(lids, list) or not lids:
             errors.append(f"measurements[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
@@ -921,6 +1315,17 @@ def validate_three_layer(doc: object) -> list[str]:
             eb = fnd.get("evidence_basis")
             if not isinstance(eb, str) or eb not in EVIDENCE_BASIS_VALUES:
                 errors.append(f"findings[{idx}] evidence_basis {eb!r} 不在允许词表中")
+        if "claim_type" in fnd and fnd.get("claim_type") is not None:
+            ct = fnd.get("claim_type")
+            if not isinstance(ct, str) or ct not in CLAIM_TYPE_VALUES:
+                errors.append(f"findings[{idx}] claim_type {ct!r} 不在允许词表中")
+        for str_key in ("applicable_scope", "confounder_note"):
+            if (
+                str_key in fnd
+                and fnd.get(str_key) is not None
+                and not isinstance(fnd.get(str_key), str)
+            ):
+                errors.append(f"findings[{idx}].{str_key} 必须是字符串")
         if not isinstance(fnd.get("statement"), str) or not fnd["statement"].strip():
             errors.append(f"findings[{idx}] 缺少 statement")
         mids = fnd.get("measurement_ids")
@@ -938,6 +1343,104 @@ def validate_three_layer(doc: object) -> list[str]:
                 if lid not in locator_ids:
                     errors.append(f"findings[{idx}] locator_id {lid!r} 未指向有效的 L3 locator")
     return errors
+
+
+_ELECTROCHEM_METRICS_RE = re.compile(
+    r"(capacity|coulombic|rate_capacity|容量保持|比容量|库仑效率|倍率|电化学窗口|循环)",
+    re.IGNORECASE,
+)
+
+
+def diagnose_step_a_quality(doc: object) -> dict:
+    """Non-blocking Step A quality diagnostics reporting coverage and semantic warnings."""
+    if not isinstance(doc, dict):
+        return {"ok": False, "warnings": ["文档不是 JSON 对象"], "stats": {}}
+
+    test_systems = doc.get("test_systems") if isinstance(doc.get("test_systems"), list) else []
+    units = doc.get("study_units") if isinstance(doc.get("study_units"), list) else []
+    measurements = doc.get("measurements") if isinstance(doc.get("measurements"), list) else []
+    findings = doc.get("findings") if isinstance(doc.get("findings"), list) else []
+
+    samples_count = sum(
+        len(u.get("samples") or [])
+        for u in units
+        if isinstance(u, dict) and isinstance(u.get("samples"), list)
+    )
+    m_obj_cnt = 0
+    m_basis_cnt = 0
+    m_dir_cnt = 0
+    m_ts_cnt = 0
+    f_claim_cnt = 0
+    warnings: list[str] = []
+
+    for idx, meas in enumerate(measurements):
+        if not isinstance(meas, dict):
+            continue
+        mid = str(meas.get("measurement_id") or f"measurements[{idx}]")
+        metric = str(meas.get("metric") or "").strip()
+        metric_zh = humanize_metric(metric)
+        m_obj = str(meas.get("measurement_object") or "").strip()
+        m_basis = str(meas.get("measurement_basis") or "").strip()
+        m_dir = str(meas.get("metric_direction") or "").strip()
+        ts_id = str(meas.get("test_system_id") or "").strip()
+
+        if m_obj in MEASUREMENT_OBJECT_VALUES:
+            m_obj_cnt += 1
+        if m_basis:
+            m_basis_cnt += 1
+        if m_dir in METRIC_DIRECTION_VALUES:
+            m_dir_cnt += 1
+        if ts_id:
+            m_ts_cnt += 1
+
+        if ("热收缩" in metric_zh or "shrinkage" in metric.lower()) and not m_basis:
+            warnings.append(
+                f"{mid} ({metric_zh}) 缺少 measurement_basis（如 MD/TD/area_based 及保温时长）"
+            )
+        if (
+            "孔隙率" in metric_zh
+            or "porosity" in metric.lower()
+            or "厚度" in metric_zh
+            or "thickness" in metric.lower()
+        ) and not m_obj:
+            warnings.append(
+                f"{mid} ({metric_zh}) 缺少 measurement_object（需区分基膜/涂层/复合隔膜）"
+            )
+        if _ELECTROCHEM_METRICS_RE.search(f"{metric} {metric_zh}") and not ts_id:
+            warnings.append(f"{mid} ({metric_zh}) 缺少 test_system_id 绑定")
+
+    for idx, fnd in enumerate(findings):
+        if not isinstance(fnd, dict):
+            continue
+        fid = str(fnd.get("finding_id") or f"findings[{idx}]")
+        ct = str(fnd.get("claim_type") or "").strip()
+        eb = str(fnd.get("evidence_basis") or "").strip()
+        assess = str(fnd.get("assessment") or "").strip()
+        mids = fnd.get("measurement_ids") if isinstance(fnd.get("measurement_ids"), list) else []
+
+        if ct in CLAIM_TYPE_VALUES:
+            f_claim_cnt += 1
+        if eb == "experimental" and not mids:
+            warnings.append(f"{fid} 标注为 experimental 但未绑定任何 measurement_ids")
+        if ct == "author_speculation" and assess == "supported":
+            warnings.append(f"{fid} claim_type 为 author_speculation，不应标注为 supported")
+
+    return {
+        "ok": len(warnings) == 0,
+        "warnings": warnings,
+        "stats": {
+            "test_systems_count": len(test_systems),
+            "study_units_count": len(units),
+            "samples_count": samples_count,
+            "measurements_count": len(measurements),
+            "findings_count": len(findings),
+            "measurements_with_object": m_obj_cnt,
+            "measurements_with_basis": m_basis_cnt,
+            "measurements_with_direction": m_dir_cnt,
+            "measurements_with_test_system": m_ts_cnt,
+            "findings_with_claim_type": f_claim_cnt,
+        },
+    }
 
 
 def validate_audit_report(doc: object) -> list[str]:

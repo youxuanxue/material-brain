@@ -92,8 +92,14 @@
     </thead>
     <tbody>
       {% for row in proj.measurements %}
+      {% set m_dir = row.metric_direction or infer_metric_direction(row.metric) %}
       <tr>
-        <td><strong>{{ row.metric }}</strong></td>
+        <td>
+          <strong>{{ row.metric }}</strong>
+          <span class="badge mono" title="{{ metric_direction_labels.get(m_dir, m_dir) }}">{% if m_dir == 'higher_is_better' %}↑{% elif m_dir == 'lower_is_better' %}↓{% else %}◎{% endif %}</span>
+          {% if row.measurement_object %}<br><span class="badge">{{ measurement_object_labels.get(row.measurement_object, row.measurement_object) }}</span>{% endif %}
+          {% if row.measurement_basis %}<br><span class="meta">口径：{{ row.measurement_basis }}</span>{% endif %}
+        </td>
         <td>
           <span class="val-num">{{ row.value_text }} {{ row.unit }}</span>
           {% if row.data_origin %}<span class="badge badge-origin-{{ row.data_origin }}">{{ data_origin_labels.get(row.data_origin, row.data_origin) }}</span>{% endif %}
@@ -153,7 +159,10 @@
     <tbody>
       {% for row in proj.findings %}
       <tr>
-        <td><span class="badge">{{ relation_labels.get(row.relation_to_l1, row.relation_to_l1) }}</span></td>
+        <td>
+          <span class="badge">{{ relation_labels.get(row.relation_to_l1, row.relation_to_l1) }}</span>
+          {% if row.claim_type %}<br><span class="badge">{{ claim_type_labels.get(row.claim_type, row.claim_type) }}</span>{% endif %}
+        </td>
         <td>
           {{ row.statement }}
           {% if row.conditions %}<br><span class="meta">条件：{{ row.conditions }}</span>{% endif %}

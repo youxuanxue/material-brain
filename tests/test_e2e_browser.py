@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from material_brain import web, worker
+from material_brain import db, web, worker
 from tests.test_dual_loop_workflows import _fake_runner, temp_pg  # noqa: F401
 
 
@@ -248,6 +248,192 @@ def test_full_dual_loop_browser_ui_e2e(live_server: str):
                     "document.documentElement.scrollWidth <= window.innerWidth"
                 )
                 assert overflow_ok, f"Horizontal overflow on {route}"
+        finally:
+            browser.close()
+
+    assert errors == [], f"Unexpected browser/server errors: {errors}"
+
+
+def test_step_a_source_detail_and_library_ui_e2e(live_server: str):
+    step_a_draft = {
+        "schema_version": "1.0",
+        "title": "Playwright Step A 隔膜测试文献",
+        "abstract_zh": "验证 Step A 测试体系、测量对象、优化方向与结论类型在真实浏览器中的展示与编辑。",
+        "test_systems": [
+            {
+                "system_id": "ts_pw_1",
+                "name": "LiFePO4/Li 半电池",
+                "system_type": "half_cell",
+                "cathode": "LiFePO4",
+                "anode": "金属锂",
+                "electrolyte": "1M LiPF6 EC/DEC",
+                "test_conditions": "0.5C, 25°C",
+            }
+        ],
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "陶瓷涂覆层对隔膜热收缩与倍率的影响",
+                "design": "对比 PE 基膜与复合隔膜",
+                "summary": "复合隔膜热收缩显著降低。",
+                "limit_text": "仅测 140°C/1h",
+                "confounders": "涂层厚度差异未完全匹配",
+                "missing_params": ["面密度"],
+                "samples": [
+                    {
+                        "sample_id": "s1",
+                        "name": "PE-Ceramic-PW",
+                        "role": "实验组",
+                        "composition": "PE + Al2O3",
+                        "sample_type": "formulation",
+                        "modification_tags": ["陶瓷涂覆"],
+                        "ingredients": [
+                            {
+                                "name": "纳米 Al2O3",
+                                "role": "功能填料",
+                                "grade": "AKP-50",
+                                "specs": "D50=200nm",
+                                "amount_text": "10",
+                                "unit": "wt%",
+                                "is_variable": True,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "m1",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "热收缩率",
+                "value_text": "2.1",
+                "unit": "%",
+                "conditions": "140°C, 1h",
+                "baseline_delta": "-18%",
+                "data_origin": "table_measured",
+                "measurement_object": "composite_separator",
+                "measurement_basis": "MD 方向",
+                "test_system_id": "ts_pw_1",
+                "metric_direction": "lower_is_better",
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "findings": [
+            {
+                "finding_id": "f1",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "陶瓷涂层有效抑制 PE 基膜热收缩。",
+                "conditions": "140°C, 1h",
+                "assessment": "supported",
+                "assessment_rationale": "有 m1 实测支撑",
+                "evidence_basis": "experimental",
+                "claim_type": "experimental_finding",
+                "applicable_scope": "动力电池高安全隔膜",
+                "confounder_note": "涂层孔隙率可能影响吸液",
+                "measurement_ids": ["m1"],
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "locators": [
+            {
+                "locator_id": "loc1",
+                "page": 1,
+                "section": "3.2",
+                "quote": "Shrinkage reduced to 2.1% at 140 C.",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=step_a_draft["title"],
+            source_uri="",
+            file_name="pw-step-a.pdf",
+            file_sha256="sha-pw-step-a-e2e",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 1\n\nShrinkage reduced to 2.1% at 140 C.",
+            created_by="researcher",
+            status="waiting_human",
+            three_layer_draft=step_a_draft,
+        )
+        mid = mat["material_id"]
+        conn.commit()
+
+    errors: list[str] = []
+    with sync_playwright() as p:
+        exe = _find_chromium_executable(p.chromium.executable_path)
+        launch_kwargs = {"headless": True}
+        if exe:
+            launch_kwargs["executable_path"] = exe
+        browser = p.chromium.launch(**launch_kwargs)
+        try:
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"console: {msg.text}") if msg.type == "error" else None,
+            )
+            page.on(
+                "response",
+                lambda res: (
+                    errors.append(f"5xx: {res.status} {res.url}") if res.status >= 500 else None
+                ),
+            )
+
+            page.goto(f"{live_server}/login", wait_until="networkidle")
+            page.fill('input[name="username"]', "researcher")
+            page.fill('input[name="password"]', "pw-test")
+            page.get_by_role("button", name="进入工作台").click()
+            page.wait_for_url(f"{live_server}/sources")
+
+            page.goto(f"{live_server}/sources/{mid}", wait_until="networkidle")
+            assert page.locator('input[name="ts_0_name"]').is_visible()
+            page.select_option('select[name="meas_0_measurement_object"]', "coating_layer")
+            page.select_option('select[name="find_0_claim_type"]', "design_guideline")
+            page.locator("#src-hitl-direct-form").get_by_role(
+                "button", name="确认入库（同步至科学库）"
+            ).click()
+            page.wait_for_selector("text=已确认入库", timeout=10000)
+
+            l1_text = page.locator("#detail-tab-l1").inner_text()
+            assert "LiFePO4/Li 半电池" in l1_text
+            assert "涂层厚度差异未完全匹配" in l1_text
+            assert "D50=200nm" in l1_text
+            assert "陶瓷涂覆" in l1_text
+
+            page.locator('button[data-detail-tab="detail-tab-measurements"]').click()
+            meas_text = page.locator("#detail-tab-measurements").inner_text()
+            assert "涂层/改性层" in meas_text
+            assert "↓" in meas_text
+            assert "MD 方向" in meas_text
+            assert "LiFePO4/Li 半电池" in meas_text
+
+            page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            find_text = page.locator("#detail-tab-findings").inner_text()
+            assert "设计准则/经验规律" in find_text
+            assert "m1" in find_text
+            assert "动力电池高安全隔膜" in find_text
+            assert "涂层孔隙率可能影响吸液" in find_text
+
+            page.goto(
+                f"{live_server}/library?view=measurements&q=PE-Ceramic-PW", wait_until="networkidle"
+            )
+            lib_m = page.content()
+            assert "涂层/改性层" in lib_m
+            assert "↓" in lib_m
+
+            page.goto(f"{live_server}/library?view=findings", wait_until="networkidle")
+            assert "设计准则/经验规律" in page.content()
         finally:
             browser.close()
 
