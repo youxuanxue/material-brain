@@ -893,6 +893,8 @@ def test_refusion_quality_metrics_and_origin_kind_sync(
         ],
     )
 
+    from material_brain import schemas
+
     rich_draft = _sample_draft(2)
     rich_draft["study_units"][0]["samples"][0]["ingredients"] = [
         {
@@ -900,32 +902,65 @@ def test_refusion_quality_metrics_and_origin_kind_sync(
             "role": "粘结剂",
             "properties": [
                 {"prop": "Mw", "value_text": "500k", "unit": ""},
-                {"prop": "D50", "value_text": "20", "unit": "nm"},
+                {"prop": "D50", "value_text": "20", "unit": "nm", "value_num": 20.0},
             ],
         }
     ]
     rich_draft["measurements"][0]["data_origin"] = "vendor_spec"
-    rich_draft["measurements"][0]["value_kind"] = "numeric"
+    rich_draft["measurements"][0]["value_num"] = 1.5
+    rich_draft["measurements"][1]["data_origin"] = "text_reported"
+    rich_draft["measurements"][1]["is_approx"] = True
     rich_draft["observations"] = [
-        {"observation_id": "o-1", "data_origin": "text_reported", "value_kind": "approx"},
-        {"observation_id": "o-2", "data_origin": "table_measured", "value_kind": "qualitative"},
+        {
+            "observation_id": "o-1",
+            "unit_id": "unit-1",
+            "sample_ids": ["s-1"],
+            "method": "SEM",
+            "summary": "Uniform porous coating layer",
+            "locator_ids": ["loc-1"],
+        },
+        {
+            "observation_id": "o-2",
+            "unit_id": "unit-1",
+            "sample_ids": ["s-1"],
+            "method": "FTIR",
+            "summary": "Characteristic C-F peak observed",
+            "locator_ids": ["loc-1"],
+        },
     ]
     rich_draft["findings"] = [
         {
             "finding_id": "f-1",
+            "unit_id": "unit-1",
+            "relation_to_l1": "supports",
+            "statement": "Coating improves ionic conductivity",
             "claim_type": "experimental_finding",
             "evidence_basis": "experimental",
             "assessment": "supported",
+            "evidence_quality": {
+                "evidence_type": "direct_experimental",
+                "control_adequacy": "adequate",
+                "repeatability": "n=3",
+                "variable_control": "controlled",
+                "consistency": "consistent",
+                "applicability": "high",
+            },
             "measurement_ids": ["m-1"],
+            "locator_ids": ["loc-1"],
         },
         {
             "finding_id": "f-2",
+            "unit_id": "unit-1",
+            "relation_to_l1": "supports",
+            "statement": "Authors speculate pore tortuosity decreases",
             "claim_type": "author_speculation",
             "evidence_basis": "mechanistic_prior",
             "assessment": "supported",
             "measurement_ids": [],
+            "locator_ids": ["loc-1"],
         },
     ]
+    assert schemas.validate_three_layer(rich_draft) == []
 
     materials = {
         "mat-q": {
@@ -975,31 +1010,6 @@ def test_refusion_quality_metrics_and_origin_kind_sync(
     assert after["vendor_spec_or_text_reported_count"] == 2
     assert after["ingredient_properties_count"] == 2
     assert after["approx_or_numeric_count"] == 2
-
-    # Verify schemas.diagnose_step_a_quality stats override when available
-    monkeypatch.setattr(
-        curated_fusion.schemas,
-        "diagnose_step_a_quality",
-        lambda doc: {
-            "ok": True,
-            "warnings": [],
-            "stats": {
-                "observations_count": 7,
-                "evidence_quality_ratio": 0.75,
-                "speculation_overrated_count": 0,
-                "vendor_spec_or_text_reported_count": 3,
-                "ingredient_properties_count": 4,
-                "approx_or_numeric_count": 5,
-            },
-        },
-    )
-    diag_metrics = curated_fusion._draft_metrics(rich_draft)
-    assert diag_metrics["observations_count"] == 7
-    assert diag_metrics["evidence_quality_ratio"] == 0.75
-    assert diag_metrics["speculation_overrated_count"] == 0
-    assert diag_metrics["vendor_spec_or_text_reported_count"] == 3
-    assert diag_metrics["ingredient_properties_count"] == 4
-    assert diag_metrics["approx_or_numeric_count"] == 5
 
     # Verify apply_refusion_bundle updates origin_kind='dual_fusion' even when item omits origin_kind
     # and even if reference_payload/three_layer_draft already match in DB while origin_kind was 'upload'

@@ -980,15 +980,12 @@ def _draft_metrics(draft: dict | None) -> dict[str, Any]:
             "approx_or_numeric_count": 0,
         }
 
-    diag_fn = getattr(schemas, "diagnose_step_a_quality", None)
-    diag_stats: dict[str, Any] = {}
-    if callable(diag_fn):
-        try:
-            diag_res = diag_fn(draft)
-            if isinstance(diag_res, dict) and isinstance(diag_res.get("stats"), dict):
-                diag_stats = diag_res["stats"]
-        except Exception:
-            diag_stats = {}
+    diag_res = schemas.diagnose_step_a_quality(draft)
+    diag_stats: dict[str, Any] = (
+        diag_res["stats"]
+        if isinstance(diag_res, dict) and isinstance(diag_res.get("stats"), dict)
+        else {}
+    )
 
     units = draft.get("study_units") if isinstance(draft.get("study_units"), list) else []
     measurements = draft.get("measurements") if isinstance(draft.get("measurements"), list) else []
@@ -1008,24 +1005,7 @@ def _draft_metrics(draft: dict | None) -> dict[str, Any]:
         else len(observations)
     )
 
-    if "evidence_quality_ratio" in diag_stats:
-        evidence_quality_ratio = float(diag_stats["evidence_quality_ratio"])
-    elif findings:
-        grounded = sum(
-            1
-            for f in findings
-            if isinstance(f, dict)
-            and (
-                f.get("evidence_basis") == "experimental"
-                or (
-                    not f.get("evidence_basis")
-                    and (f.get("measurement_ids") or f.get("observation_ids"))
-                )
-            )
-        )
-        evidence_quality_ratio = round(grounded / len(findings), 4)
-    else:
-        evidence_quality_ratio = 0.0
+    evidence_quality_ratio = float(diag_stats.get("evidence_quality_coverage", 0.0))
 
     if "speculation_overrated_count" in diag_stats:
         speculation_overrated_count = int(diag_stats["speculation_overrated_count"])
@@ -1038,15 +1018,12 @@ def _draft_metrics(draft: dict | None) -> dict[str, Any]:
             and str(f.get("assessment") or "").strip() == "supported"
         )
 
-    if "vendor_spec_or_text_reported_count" in diag_stats:
-        vendor_spec_or_text_reported_count = int(diag_stats["vendor_spec_or_text_reported_count"])
-    else:
-        vendor_spec_or_text_reported_count = sum(
-            1
-            for item in (*measurements, *observations)
-            if isinstance(item, dict)
-            and str(item.get("data_origin") or "").strip() in ("vendor_spec", "text_reported")
-        )
+    vendor_spec_or_text_reported_count = sum(
+        1
+        for m in measurements
+        if isinstance(m, dict)
+        and str(m.get("data_origin") or "").strip() in ("vendor_spec", "text_reported")
+    )
 
     if "ingredient_properties_count" in diag_stats:
         ingredient_properties_count = int(diag_stats["ingredient_properties_count"])
@@ -1070,16 +1047,18 @@ def _draft_metrics(draft: dict | None) -> dict[str, Any]:
                         if isinstance(ing_props, list):
                             ingredient_properties_count += len(ing_props)
 
-    if "approx_or_numeric_count" in diag_stats:
-        approx_or_numeric_count = int(diag_stats["approx_or_numeric_count"])
-    else:
-        approx_or_numeric_count = sum(
-            1
-            for item in (*measurements, *observations)
-            if isinstance(item, dict)
-            and str(item.get("value_kind") or "").strip().lower()
-            in ("approx", "approximate", "numeric")
+    approx_or_numeric_count = sum(
+        1
+        for m in measurements
+        if isinstance(m, dict)
+        and (
+            m.get("is_approx") is True
+            or (
+                isinstance(m.get("value_num"), (int, float))
+                and not isinstance(m.get("value_num"), bool)
+            )
         )
+    )
 
     return {
         "samples": samples,
@@ -1165,7 +1144,12 @@ def _apply_item_to_db(conn, item: dict[str, Any]) -> str:
 def apply_refusion_bundle(
     conn, bundle_path: Path, *, actor: str = "system-refusion"
 ) -> dict[str, Any]:
-    """Verify material_id + file_sha256 and idempotently apply a refusion JSON bundle in one transaction."""
+    """Verify material_id + file_sha256 and idempotently apply a refusion JSON bundle in one transaction.
+
+    Note: Callers must pass the latest ``refusion-run`` bundle artifact; stale bundles whose
+    ``expected_revision`` no longer matches the incremented DB ``revision`` are skipped via
+    optimistic locking (``skipped_stale_revision``).
+    """
     payload = json.loads(Path(bundle_path).read_text(encoding="utf-8"))
     items = payload.get("items") or []
     stats = {

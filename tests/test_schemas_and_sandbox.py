@@ -1959,3 +1959,249 @@ def test_step_a_plus_prompts_and_export(monkeypatch):
     assert "(±1.5)" in row0["孔隙率"]
     assert "[n=3]" in row0["孔隙率"]
     assert "[厂商/材料规格]" in row0["孔隙率"]
+
+
+def test_parse_numeric_value_finite_and_approx_preservation() -> None:
+    assert schemas.parse_numeric_value("1e500") == (None, False)
+    assert schemas.parse_numeric_value("约 1e500") == (None, True)
+    assert schemas.parse_numeric_value("1" + "0" * 400) == (None, False)
+    assert schemas.parse_numeric_value("约 10-20") == (None, True)
+    assert schemas.parse_numeric_value("~95%") == (None, True)
+
+
+def test_validate_three_layer_rejects_nonfinite_and_unhashable_ids() -> None:
+    doc = sample_three_layer("边界校验测试")
+    doc["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "Al2O3",
+            "role": "功能填料",
+            "properties": [
+                {"prop": "D50", "value_text": "50", "unit": "nm", "value_num": float("inf")},
+            ],
+        }
+    ]
+    doc["study_units"][0]["figure"] = {"locator_id": {"bad": "id"}}
+    doc["measurements"] = [
+        {
+            "measurement_id": "m1",
+            "unit_id": "u1",
+            "sample_id": ["s1"],
+            "metric": "porosity",
+            "value_text": "42",
+            "value_num": float("nan"),
+            "unit": "%",
+            "conditions": "",
+            "baseline_delta": "",
+            "locator_ids": [{"bad": "loc"}],
+        }
+    ]
+    doc["observations"] = [
+        {
+            "observation_id": "obs1",
+            "unit_id": "u1",
+            "sample_ids": [{"bad": "sample"}],
+            "method": "SEM",
+            "summary": "均匀",
+            "locator_ids": [["loc1"]],
+        }
+    ]
+    doc["findings"] = [
+        {
+            "finding_id": "f1",
+            "unit_id": "u1",
+            "relation_to_l1": "supports",
+            "statement": "结论",
+            "conditions": "",
+            "assessment": "supported",
+            "assessment_rationale": "r",
+            "measurement_ids": [{"bad": "m"}],
+            "observation_ids": [["obs1"]],
+            "locator_ids": [{"bad": "l"}],
+        }
+    ]
+    errs = schemas.validate_three_layer(doc)
+    assert errs
+    assert any("properties[0].value_num" in e for e in errs)
+    assert any("measurements[0].value_num" in e for e in errs)
+    assert any("figure.locator_id" in e for e in errs)
+    assert any("observations[0]" in e for e in errs)
+    assert any("findings[0]" in e for e in errs)
+
+
+def test_observation_only_experimental_finding_inference_and_diagnostics() -> None:
+    assert schemas.infer_evidence_basis({"observation_ids": ["obs-1"]}) == "experimental"
+
+    doc_obs_only = sample_three_layer("纯定性表征实验结论")
+    doc_obs_only["observations"] = [
+        {
+            "observation_id": "obs-1",
+            "unit_id": "u1",
+            "sample_ids": ["s1"],
+            "method": "SEM",
+            "summary": "涂层均匀无团聚",
+            "locator_ids": ["l1"],
+        }
+    ]
+    doc_obs_only["findings"][0]["evidence_basis"] = "experimental"
+    doc_obs_only["findings"][0]["measurement_ids"] = []
+    doc_obs_only["findings"][0]["observation_ids"] = ["obs-1"]
+    assert schemas.validate_three_layer(doc_obs_only) == []
+    diag_ok = schemas.diagnose_step_a_quality(doc_obs_only)
+    assert not any(
+        "未绑定任何 measurement_ids 或 observation_ids" in w for w in diag_ok["warnings"]
+    )
+
+    doc_obs_only["findings"][0]["observation_ids"] = []
+    diag_warn = schemas.diagnose_step_a_quality(doc_obs_only)
+    assert any("未绑定任何 measurement_ids 或 observation_ids" in w for w in diag_warn["warnings"])
+
+    ext_tpl = agent.DEFAULT_AGENT_PROFILES["material_extract"]["default_prompt_template"]
+    audit_tpl = agent.DEFAULT_AGENT_PROFILES["material_audit"]["default_prompt_template"]
+    assert "observation_ids" in ext_tpl
+    assert "observation_ids" in audit_tpl
+
+
+def test_rd_plan_compact_card_and_prompt_passthrough_step_a_plus(tmp_path: Path) -> None:
+    plan_tpl = agent.DEFAULT_AGENT_PROFILES["rd_plan"]["default_prompt_template"]
+    for kw in (
+        "table_measured",
+        "text_reported",
+        "vendor_spec",
+        "plot_estimated",
+        "model_predicted",
+        "derived",
+        "properties[]",
+        "observations[]",
+        "evidence_quality",
+    ):
+        assert kw in plan_tpl
+
+    doc = sample_three_layer("Step A+ 卡片透传")
+    doc["test_systems"] = [
+        {
+            "system_id": "ts-1",
+            "name": "Li||LiFePO4 半电池",
+            "system_type": "half_cell",
+            "cathode": "LFP",
+            "anode": "Li",
+            "electrolyte": "1M LiPF6 EC/DMC",
+            "test_conditions": "25°C, 1C",
+            "missing_info": "",
+        }
+    ]
+    doc["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "Al2O3",
+            "role": "功能填料",
+            "properties": [{"prop": "D50", "value_text": "50", "unit": "nm", "value_num": 50.0}],
+        }
+    ]
+    doc["measurements"] = [
+        {
+            "measurement_id": "m1",
+            "unit_id": "u1",
+            "sample_id": "s1",
+            "metric": "ionic_conductivity",
+            "value_text": "1.2",
+            "value_num": 1.2,
+            "is_approx": True,
+            "uncertainty": "0.1",
+            "replicates": "n=3",
+            "unit": "mS/cm",
+            "conditions": "25°C",
+            "baseline_delta": "",
+            "data_origin": "text_reported",
+            "measurement_object": "composite_separator",
+            "measurement_basis": "EIS Nyquist",
+            "test_system_id": "ts-1",
+            "locator_ids": ["l1"],
+        }
+    ]
+    doc["observations"] = [
+        {
+            "observation_id": "obs-1",
+            "unit_id": "u1",
+            "sample_ids": ["s1"],
+            "method": "SEM",
+            "summary": "孔隙分布均匀",
+            "locator_ids": ["l1"],
+        }
+    ]
+    doc["findings"][0]["observation_ids"] = ["obs-1"]
+    doc["findings"][0]["evidence_quality"] = {
+        "evidence_type": "direct_experimental",
+        "control_adequacy": "adequate",
+        "repeatability": "n=3",
+        "variable_control": "controlled",
+        "consistency": "consistent",
+        "applicability": "high",
+    }
+
+    captured_card: dict = {}
+
+    def _plan_runner(_prompt, _schema, setup_fn, _settings, stage=""):
+        work_dir = tmp_path / "work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        setup_fn(work_dir)
+        captured_card.update(
+            json.loads((work_dir / "source" / "materials" / "mat-plus-1.json").read_text("utf-8"))
+        )
+        return {
+            "generated_title": "测试方案",
+            "hypothesis": "假设",
+            "experimental_matrix": [
+                {
+                    "sample_name": "S1",
+                    "role": "实验组",
+                    "formulation_or_process": "Al2O3 50nm",
+                    "expected_effect": "提升电导率",
+                }
+            ],
+            "test_protocol": "EIS",
+            "success_criteria": [
+                {"metric": "离子电导率", "target": ">= 1.0", "unit": "mS/cm", "method": "EIS"}
+            ],
+            "risk_boundaries": "无",
+        }, {"stage": stage}
+
+    agent.run_rd_plan_pipeline(
+        {"task_id": "MB-RD-PLUS", "domain_code": "separator-coating", "goal_input": "提升电导率"},
+        {
+            "domain_code": "separator-coating",
+            "name": "电池隔膜",
+            "description": "隔膜",
+            "focus_hints": "电导率",
+            "standard_metrics": "离子电导率 (mS/cm)",
+            "formulation_slots": "基膜、填料",
+        },
+        [
+            {
+                "material_id": "mat-plus-1",
+                "title": "Step A+ 素材",
+                "material_type": "paper",
+                "three_layer_draft": doc,
+            }
+        ],
+        {"agent_profiles": {}},
+        runner=_plan_runner,
+    )
+
+    assert captured_card["test_systems"][0]["system_id"] == "ts-1"
+    assert captured_card["observations"][0]["observation_id"] == "obs-1"
+    assert (
+        captured_card["study_units"][0]["samples"][0]["ingredients"][0]["properties"][0][
+            "value_num"
+        ]
+        == 50.0
+    )
+    m0 = captured_card["measurements"][0]
+    assert m0["value_num"] == 1.2
+    assert m0["is_approx"] is True
+    assert m0["uncertainty"] == "0.1"
+    assert m0["replicates"] == "n=3"
+    assert m0["measurement_object"] == "composite_separator"
+    assert m0["measurement_basis"] == "EIS Nyquist"
+    assert m0["test_system_id"] == "ts-1"
+    f0 = captured_card["findings"][0]
+    assert f0["observation_ids"] == ["obs-1"]
+    assert f0["evidence_quality"]["evidence_type"] == "direct_experimental"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 ASSESSMENT_VALUES = (
@@ -681,14 +682,19 @@ def parse_numeric_value(value_text: str) -> tuple[float | None, bool]:
         raw = m_approx.group(2).strip()
     m = _NUM_SCI_RE.match(raw)
     if not m:
-        return None, False
+        return None, is_approx
     base = float(m.group(1))
     exp_str = m.group(2) if m.group(2) is not None else m.group(3)
     if exp_str is not None:
         try:
-            return base * (10.0 ** int(exp_str)), is_approx
+            val = base * (10.0 ** int(exp_str))
         except OverflowError:
-            return None, False
+            return None, is_approx
+        if not math.isfinite(val):
+            return None, is_approx
+        return val, is_approx
+    if not math.isfinite(base):
+        return None, is_approx
     return base, is_approx
 
 
@@ -756,7 +762,7 @@ def infer_evidence_basis(finding: dict, *, material_type: str = "") -> str:
     raw = str(finding.get("evidence_basis") or "").strip()
     if raw in EVIDENCE_BASIS_VALUES:
         return raw
-    if finding.get("measurement_ids"):
+    if finding.get("measurement_ids") or finding.get("observation_ids"):
         return "experimental"
     if material_type == "expert_note":
         return "mechanistic_prior"
@@ -1419,11 +1425,13 @@ def validate_three_layer(doc: object) -> list[str]:
                                         and prop_item.get("value_num") is not None
                                     ):
                                         vnum = prop_item.get("value_num")
-                                        if not isinstance(vnum, (int, float)) or isinstance(
-                                            vnum, bool
+                                        if (
+                                            not isinstance(vnum, (int, float))
+                                            or isinstance(vnum, bool)
+                                            or not math.isfinite(vnum)
                                         ):
                                             errors.append(
-                                                f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].properties[{p_idx}].value_num 必须是数值或 null"
+                                                f"study_units[{idx}].samples[{s_idx}].ingredients[{ing_idx}].properties[{p_idx}].value_num 必须是有限数值或 null"
                                             )
             if "process_params" in sample and sample.get("process_params") is not None:
                 pps = sample.get("process_params")
@@ -1460,7 +1468,9 @@ def validate_three_layer(doc: object) -> list[str]:
         unit_samples[uid] = sample_ids
         fig = unit.get("figure")
         if fig is not None and (
-            not isinstance(fig, dict) or fig.get("locator_id") not in locator_ids
+            not isinstance(fig, dict)
+            or not isinstance(fig.get("locator_id"), str)
+            or fig.get("locator_id") not in locator_ids
         ):
             errors.append(f"study_units[{idx}].figure.locator_id 未指向有效的 L3 locator")
 
@@ -1481,17 +1491,24 @@ def validate_three_layer(doc: object) -> list[str]:
         else:
             measurement_ids.add(mid)
         uid = meas.get("unit_id")
-        if uid not in unit_samples:
+        if not isinstance(uid, str) or uid not in unit_samples:
             errors.append(f"measurements[{idx}] unit_id {uid!r} 未指向有效的 L1 study_unit")
-        elif meas.get("sample_id") not in unit_samples[uid]:
+        elif (
+            not isinstance(meas.get("sample_id"), str)
+            or meas.get("sample_id") not in unit_samples[uid]
+        ):
             errors.append(f"measurements[{idx}] sample_id {meas.get('sample_id')!r} 不属于 {uid}")
         for req in ("metric", "value_text"):
             if not isinstance(meas.get(req), str) or not meas[req].strip():
                 errors.append(f"measurements[{idx}] 缺少 {req}")
         if "value_num" in meas and meas.get("value_num") is not None:
             vnum = meas.get("value_num")
-            if not isinstance(vnum, (int, float)) or isinstance(vnum, bool):
-                errors.append(f"measurements[{idx}].value_num 必须是数值或 null")
+            if (
+                not isinstance(vnum, (int, float))
+                or isinstance(vnum, bool)
+                or not math.isfinite(vnum)
+            ):
+                errors.append(f"measurements[{idx}].value_num 必须是有限数值或 null")
         if "is_approx" in meas and meas.get("is_approx") is not None:
             if not isinstance(meas.get("is_approx"), bool):
                 errors.append(f"measurements[{idx}].is_approx 必须是布尔值")
@@ -1530,7 +1547,7 @@ def validate_three_layer(doc: object) -> list[str]:
             errors.append(f"measurements[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
         else:
             for lid in lids:
-                if lid not in locator_ids:
+                if not isinstance(lid, str) or lid not in locator_ids:
                     errors.append(f"measurements[{idx}] locator_id {lid!r} 未指向有效的 L3 locator")
 
     observation_ids: set[str] = set()
@@ -1556,14 +1573,14 @@ def validate_three_layer(doc: object) -> list[str]:
                 else:
                     observation_ids.add(oid)
                 uid = obs.get("unit_id")
-                if uid not in unit_samples:
+                if not isinstance(uid, str) or uid not in unit_samples:
                     errors.append(f"observations[{idx}] unit_id {uid!r} 未指向有效的 L1 study_unit")
                 sids = obs.get("sample_ids")
                 if not isinstance(sids, list):
                     errors.append(f"observations[{idx}].sample_ids 必须是数组")
-                elif uid in unit_samples:
+                elif isinstance(uid, str) and uid in unit_samples:
                     for sid in sids:
-                        if sid not in unit_samples[uid]:
+                        if not isinstance(sid, str) or sid not in unit_samples[uid]:
                             errors.append(f"observations[{idx}] sample_id {sid!r} 不属于 {uid}")
                 for req in ("method", "summary"):
                     if not isinstance(obs.get(req), str) or not obs[req].strip():
@@ -1590,7 +1607,7 @@ def validate_three_layer(doc: object) -> list[str]:
                     errors.append(f"observations[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
                 else:
                     for lid in lids:
-                        if lid not in locator_ids:
+                        if not isinstance(lid, str) or lid not in locator_ids:
                             errors.append(
                                 f"observations[{idx}] locator_id {lid!r} 未指向有效的 L3 locator"
                             )
@@ -1612,7 +1629,7 @@ def validate_three_layer(doc: object) -> list[str]:
         else:
             finding_ids.add(fid)
         uid = fnd.get("unit_id")
-        if uid not in unit_samples:
+        if not isinstance(uid, str) or uid not in unit_samples:
             errors.append(f"findings[{idx}] unit_id {uid!r} 未指向有效的 L1 study_unit")
         if fnd.get("relation_to_l1") not in RELATION_LABELS:
             errors.append(f"findings[{idx}] relation_to_l1 无效")
@@ -1653,7 +1670,7 @@ def validate_three_layer(doc: object) -> list[str]:
             errors.append(f"findings[{idx}].measurement_ids 必须是数组")
         else:
             for mid in mids:
-                if mid not in measurement_ids:
+                if not isinstance(mid, str) or mid not in measurement_ids:
                     errors.append(f"findings[{idx}] measurement_id {mid!r} 不存在")
         if "observation_ids" in fnd and fnd.get("observation_ids") is not None:
             oids = fnd.get("observation_ids")
@@ -1661,14 +1678,14 @@ def validate_three_layer(doc: object) -> list[str]:
                 errors.append(f"findings[{idx}].observation_ids 必须是数组")
             else:
                 for oid in oids:
-                    if oid not in observation_ids:
+                    if not isinstance(oid, str) or oid not in observation_ids:
                         errors.append(f"findings[{idx}] observation_id {oid!r} 不存在")
         lids = fnd.get("locator_ids")
         if not isinstance(lids, list) or not lids:
             errors.append(f"findings[{idx}] locator_ids 至少需要 1 个有效 L3 定位")
         else:
             for lid in lids:
-                if lid not in locator_ids:
+                if not isinstance(lid, str) or lid not in locator_ids:
                     errors.append(f"findings[{idx}] locator_id {lid!r} 未指向有效的 L3 locator")
     return errors
 
@@ -1763,6 +1780,7 @@ def diagnose_step_a_quality(doc: object) -> dict:
         assess = str(fnd.get("assessment") or "").strip()
         eq = fnd.get("evidence_quality")
         mids = fnd.get("measurement_ids") if isinstance(fnd.get("measurement_ids"), list) else []
+        oids = fnd.get("observation_ids") if isinstance(fnd.get("observation_ids"), list) else []
 
         if ct in CLAIM_TYPE_VALUES:
             f_claim_cnt += 1
@@ -1770,8 +1788,10 @@ def diagnose_step_a_quality(doc: object) -> dict:
             isinstance(eq.get(k), str) and eq.get(k).strip() for k in EVIDENCE_QUALITY_KEYS
         ):
             f_eq_cnt += 1
-        if eb == "experimental" and not mids:
-            warnings.append(f"{fid} 标注为 experimental 但未绑定任何 measurement_ids")
+        if eb == "experimental" and not mids and not oids:
+            warnings.append(
+                f"{fid} 标注为 experimental 但未绑定任何 measurement_ids 或 observation_ids"
+            )
         if ct == "author_speculation" and assess in ("supported", "supported_limited"):
             speculation_overrated_count += 1
             warnings.append(f"{fid} claim_type 为 author_speculation，不应标注为 {assess}")
