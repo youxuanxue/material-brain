@@ -14,7 +14,7 @@ description: "MB 第一道「科学认知理解 RSI」闭环剧本（v4.2 闭环
    - 在隔离 worktree 与未合并 PR 分支内的所有黑匣子诊断、结构化重构、独立对抗审查、修复与 Replay 验证均为 **100% 可逆操作**，不中途停下请示人类。
    - **唯一的人类审批点（HITL）**：PR 就绪后的 `gh pr merge`。
 3. **生产与安全红线**：
-   - **严禁**直接修改生产目录 `/Users/feng/Codes/ai4mater/material-brain`。
+   - **严禁**直接修改生产部署目录或线上工作副本。
    - **严禁**运行 `scripts/deploy-local.sh` 或触碰任何线上服务/数据库写操作（`eval-replay` 严格只读，绝不写 `materials` 表）。
    - **严禁**运行 `gh pr merge` 或使用 `--no-verify`。
 
