@@ -54,7 +54,7 @@
 
 ### 6.1 当前已实现：L0 / L1 / L2 跨领域轻量分级沙箱（面向单领域百~千篇规模）
 研发空间生成实验方案时**完全不读取原始 PDF 与解析全文**，通过 `material_domains` 聚合主领域与可选 `reference_domains`（严格按 `material_id` 去重），投影出三级精简只读上下文：
-- **L0 全局目录（`00_catalog.md`）**：高频定量指标分布 + 分区列出「主领域素材」与「跨领域参考素材」摘要与指标清单，供首轮快速定位全局。
+- **L0 全局目录（`00_catalog.md`）与定量审计摘要（`model_insights.md`）**：`00_catalog.md` 展示高频定量指标分布与主领域/跨领域素材分区摘要；`model_insights.md` 由 `material_brain/modeling.py` 在后端确定性生成（保持沙箱严格只读），提供存量可建模性诊断、论文级 `GroupKFold` 排序评估（Spearman / 方向感知 NDCG@10 / MAE）与 4 次 RAS 标签置换审计（未通过审计时显式扣留预测），并通过 CLI 子命令 `model-audit` 支持离线自检。
 - **L1 科学库行级表（`measurements.tsv` / `findings.tsv`）**：去除原文长引文 `quote`，显式携带 `domain_code`、`data_origin` 与 `evidence_basis` 列，供 Agent 使用 `Grep` 按指标、聚合物、填料关键词精准检索匹配行。
 - **L2 单篇配方档案（`materials/<material_id>.json`）**：移除全量合并大文件 `domain_materials.json` 与冗长原文 `quote`，保留研究问题、结构化样品配方/工艺（`ingredients`/`process_params`）、实测值、结论边界与页码定位，供 Agent 按需 `Read` 最相关的 3–5 篇素材。
 

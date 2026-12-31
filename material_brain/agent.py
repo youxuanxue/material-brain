@@ -274,7 +274,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "主领域样品配方与体系要素：{formulation_slots}\n"
             "主领域专属约束：{domain_rules}\n"
             "请按 L0 / L1 / L2 三级轻量检索方式查阅已确认知识（严禁猜测或编造未检索到的数据）：\n"
-            "1. **L0 全局目录**：先用 `Read` 读取 `source/fulltext.md`（研发目标）与 `source/00_catalog.md`（分区列出「主领域素材」与「跨领域参考素材」及高频指标）；\n"
+            "1. **L0 全局目录与定量审计**：先用 `Read` 读取 `source/fulltext.md`（研发目标）、`source/00_catalog.md`（分区列出「主领域素材」与「跨领域参考素材」及高频指标）与 `source/model_insights.md`（存量可建模性诊断与 RAS 置换审计摘要；严格尊重 `Procedure Audit` 状态与存量覆盖警示，未通过审计或被扣留预测的指标严禁当作可靠模型结论）；\n"
             "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（含 `domain_code`、`measurement_object`、`measurement_basis`、`test_system_id`、`is_approx`、`uncertainty`、`replicates` 列的实测数据表）、`source/observations.tsv`（定性表征观察表，含 `observation_object` 与 `samples`）与 `source/findings.tsv`（含 `domain_code`、`evidence_basis`、`claim_type`、`applicable_scope`、`confounder_note` 列的科学结论表；引用 `mechanistic_prior` 机理先验时须注明待本轮实验验证，勿与实测基线混淆）按目标指标、聚合物或填料关键词检索匹配记录；\n"
             "3. **L2 配方精读**：仅挑选最相关的 3–5 份素材，用 `Read` 读取 `source/materials/<material_id>.json` 核查结构化配方组分（`ingredients`、原料物性 `specs` 与数值物性 `properties[]`）、加工工艺参数（`process_params`）、独立测试体系（`test_systems`）、定性表征观察（`observations[]` 及 `findings[].observation_ids`）、测量对象与口径（`measurement_object`、`measurement_basis`、`metric_direction`）、6 类数据来源（`data_origin`：`table_measured`/`text_reported`/`vendor_spec`/`plot_estimated`/`model_predicted`/`derived`，区分实测/商用规格与模型预测/图表估读/推导计算）、研究单元混杂变量（`confounders`、`missing_params`）以及结论类型与 6 维证据质量（`claim_type`、`evidence_quality`、`applicable_scope`、`confounder_note`，严禁将 `author_speculation` 或存在未控混杂因素的结论直接当作已证实基线）。\n"
             "完成以下输出：\n"
@@ -2114,7 +2114,14 @@ def run_rd_plan_pipeline(
             catalog_lines.extend(cross_catalog_entries or ["- 所选参考领域暂无已确认素材"])
             catalog_lines.append("")
 
+        from . import modeling
+
         extra["00_catalog.md"] = "\n".join(catalog_lines)
+        extra["model_insights.md"] = modeling.render_model_insights_markdown(
+            primary_items,
+            domain_code=primary_code,
+            domain_name=primary_name,
+        )
         extra["measurements.tsv"] = "\n".join(meas_rows)
         extra["observations.tsv"] = "\n".join(obs_rows)
         extra["findings.tsv"] = "\n".join(find_rows)

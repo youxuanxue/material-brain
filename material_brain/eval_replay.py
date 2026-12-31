@@ -23,24 +23,6 @@ _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Za-z0-9]+\b", re.IGNORECASE)
 _DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
 
-# Scale conversions between canonical units already normalized by export._UNIT_MAP.
-_CANONICAL_SCALE_TO_BASE: dict[str, tuple[str, float]] = {
-    "S/cm": ("S/cm", 1.0),
-    "mS/cm": ("S/cm", 1e-3),
-    "S/m": ("S/cm", 1e-2),
-    "nm": ("μm", 1e-3),
-    "μm": ("μm", 1.0),
-    "mm": ("μm", 1e3),
-    "cm": ("μm", 1e4),
-    "s": ("s", 1.0),
-    "min": ("s", 60.0),
-    "h": ("s", 3600.0),
-    "Pa": ("MPa", 1e-6),
-    "kPa": ("MPa", 1e-3),
-    "MPa": ("MPa", 1.0),
-    "GPa": ("MPa", 1e3),
-}
-
 _SPECULATION_OVERRATED_ASSESSMENTS = frozenset({"supported", "supported_limited"})
 _SPECULATION_DOWNGRADED_ASSESSMENTS = frozenset(
     {"insufficient_evidence", "unassessed", "mixed_evidence", "refuted"}
@@ -385,10 +367,7 @@ def _canonicalize_measurement_value(meas: dict) -> tuple[str, float | None, str,
 
     norm_u = export.normalize_unit(raw_unit)
     canon_val, canon_u = export.canonicalize_value_and_unit(num_val, norm_u, metric=canon_metric)
-    if canon_val is not None and canon_u in _CANONICAL_SCALE_TO_BASE:
-        base_u, factor = _CANONICAL_SCALE_TO_BASE[canon_u]
-        canon_val = canon_val * factor
-        canon_u = base_u
+    canon_val, canon_u = export.scale_to_canonical_unit(canon_val, canon_u)
     return canon_metric, canon_val, canon_u, _NON_ALNUM_RE.sub("", raw_val.lower())
 
 

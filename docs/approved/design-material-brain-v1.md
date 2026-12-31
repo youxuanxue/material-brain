@@ -41,7 +41,7 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
   - 回收时统一置 `agent_runs.state = 'failed'`（`WORKER_RECOVERED`），并同步恢复关联 `materials.status = 'failed'`、`rd_tasks.plan_status = 'failed'`（`rd_feedback` 回退为 `locked`），确保页面永远出现可点击的「重试」入口而不永久卡死。
 - **动态多 Worker 并发与研发空间三级轻量检索**：
   - `AgentWorker` 使用单调度线程 + 线程池（默认 `3` 路并发，可在【模型服务】动态调整 `1–8` 实时生效）；
-  - 研发空间方案设计阶段不读取原 PDF 与全量合并 JSON，仅通过 `00_catalog.md` / `measurements.tsv` & `findings.tsv` / 去引文精简 `materials/<id>.json` 三级轻量沙箱按需检索（海量规模长期演进见 `docs/architecture.md` §6.2）。
+  - 研发空间方案设计阶段不读取原 PDF 与全量合并 JSON，仅通过 `00_catalog.md` / `model_insights.md`（后端确定性定量建模与 RAS 标签置换审计摘要，未通过审计时显式扣留预测，CLI 对应 `model-audit`） / `measurements.tsv` & `findings.tsv` / 去引文精简 `materials/<id>.json` 三级轻量沙箱按需检索（海量规模长期演进见 `docs/architecture.md` §6.2）。
 
 ## 5. 安全边界
 - **只读沙箱（多协议）**：

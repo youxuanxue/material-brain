@@ -53,3 +53,6 @@
 
 ## 13. 离线金标准 Replay 评测尺子、1-SE 防退化门控与科学认知理解 RSI
 - **结论**：新增 `hitl_revisions` 极简表（预留 `target_kind` 兼容 `rd_task`），在 `source_edit`、`source_confirm`（仅含直编时）与 `source_revise` 同事务采集结构化 `diff_summary` / `error_tags`；新增确定性 `material_brain/eval_replay.py`（复用 `schemas.py` / `export.py` SSOT，无 LLM 裁判）与 `eval-freeze` / `eval-replay` / `rsi-check` CLI 子命令，采用配对 1-SE + `no_gate_lost` + Recall Floor（`>= 0.50` 且均值跌幅 `<= 0.03`）防退化门控与 `check_answer_guard` 静态防背答案扫描，并将第一道「科学认知理解 RSI」外置为 `.agents/skills/mb-comprehension-rsi/SKILL.md`（隔离 worktree 提 PR，严禁自动合并与触碰线上部署）。
+
+## 14. 只读安全版后端确定性定量建模与 RAS 置换审计
+- **结论**：定量建模不开放 Agent 代码执行权限（保持 `ALLOWED_SANDBOX_TOOLS = ("Read", "Grep", "Glob")` 只读红线），统一由 `material_brain/modeling.py` 在后端确定性运行（剔除 `model_predicted` 目标值、论文级 `GroupKFold`、`Pipeline` 内插补缩放、4 次 RAS 标签置换审计与 8 次 Bootstrap 不确定性），将精简结果 `source/model_insights.md` 注入 `rd_plan` 只读沙箱（未通过审计显式扣留预测），并通过 `model-audit` CLI 提供存量可建模性诊断与审计报告。

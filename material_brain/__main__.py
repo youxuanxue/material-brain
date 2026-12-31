@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import agent, curated_fusion, db, eval_replay, parser, schemas, seed
+from . import agent, curated_fusion, db, eval_replay, modeling, parser, schemas, seed
 
 DEFAULT_RSI_STATE_PATH = Path.home() / ".cache" / "material-brain" / "comprehension-rsi-state.json"
 
@@ -54,6 +54,13 @@ def build_parser() -> argparse.ArgumentParser:
     ref_apply = commands.add_parser("refusion-apply", help="校验 SHA256 并幂等回写双源重融 JSON 包")
     ref_apply.add_argument("--bundle", required=True, dest="bundle_path")
     ref_apply.add_argument("--actor", default="system-refusion")
+
+    model_audit = commands.add_parser(
+        "model-audit", help="运行领域存量可建模性诊断与 RAS 标签置换审计"
+    )
+    model_audit.add_argument("--domain", required=True, dest="domain_code")
+    model_audit.add_argument("--metric", default="", dest="metric")
+    model_audit.add_argument("--json", action="store_true", dest="as_json")
 
     eval_freeze_cmd = commands.add_parser(
         "eval-freeze", help="从已确认素材冻结离线金标准评测集 JSON"
@@ -179,6 +186,38 @@ def main(argv: list[str] | None = None) -> None:
                 actor=args.actor,
             )
         print(json.dumps(stats, ensure_ascii=False, indent=2))
+    elif args.command == "model-audit":
+        with db.connect() as conn:
+            report = modeling.audit_domain_modeling(
+                conn,
+                args.domain_code,
+                metric=args.metric,
+            )
+        if args.as_json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            r = report["readiness"]
+            print(
+                f"model-audit({report['domain_code']}): materials={r['n_materials']}, "
+                f"samples={r['n_samples']}, modelable={len(r['modelable_metrics'])}, "
+                f"ingredients_cov={r['ingredients_coverage_rate']:.0%}, "
+                f"process_cov={r['process_params_coverage_rate']:.0%}"
+            )
+            for item in report["audits"]:
+                status = "PASS" if item["procedure_audit_passed"] else "WITHHELD"
+                sp = item.get("oof_spearman")
+                perm_sp = item.get("perm_mean_spearman")
+                if sp is not None and perm_sp is not None:
+                    print(
+                        f"  - {item['metric']} [{item['direction']}]: {status} "
+                        f"(model={item.get('winning_model')}, n={item['n_samples']}/{item['n_papers']}p, "
+                        f"spearman={sp:.3f}, ndcg10={item.get('oof_ndcg10', 0.0):.3f}, perm={perm_sp:.3f})"
+                    )
+                else:
+                    print(
+                        f"  - {item['metric']} [{item['direction']}]: {status} "
+                        f"({item.get('reason', item.get('status'))})"
+                    )
     elif args.command == "eval-freeze":
         with db.connect() as conn:
             payload = eval_replay.freeze_gold_benchmark(
