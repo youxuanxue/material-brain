@@ -1574,7 +1574,9 @@ def _encode_sse(events: list[dict | str]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage():
+def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage(monkeypatch):
+    monkeypatch.setattr(openai_runtime.time, "sleep", lambda _s: None)
+
     def _setup(work_dir: Path) -> None:
         src = work_dir / "source"
         src.mkdir(parents=True)
@@ -1894,6 +1896,7 @@ def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage()
             opener_factory=lambda _p: exhausted_opener,
         )
     assert to_exc.value.code == "AGENT_TIMEOUT"
+    assert "首包/空闲超时" in str(to_exc.value)
     assert len(exhausted_opener.requests) == openai_runtime.TRANSPORT_MAX_RETRIES + 1
 
     # Truncated SSE stream (EOF without finishReason) retries automatically and succeeds
@@ -1964,3 +1967,131 @@ def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage()
     assert trunc_fail_exc.value.code == "AGENT_FAILED"
     assert "未收到 finishReason" in str(trunc_fail_exc.value)
     assert len(trunc_exhausted_opener.requests) == openai_runtime.TRANSPORT_MAX_RETRIES + 1
+
+    # Non-blocking promptFeedback (safetyRatings only, no blockReason) without finishReason still retries
+    nb_pf_sse = _encode_sse(
+        [
+            {
+                "promptFeedback": {"safetyRatings": [{"category": "HARM_CATEGORY_HARASSMENT"}]},
+                "candidates": [{"content": {"role": "model", "parts": [{"text": '{"ok": tr'}]}}],
+            }
+        ]
+    )
+    nb_pf_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(nb_pf_sse, headers=sse_hdrs),
+            _FakeHTTPResponse(ok_sse, headers=sse_hdrs),
+        ]
+    )
+    _env_nb, out_nb, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "non-blocking promptFeedback retry",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=300,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: nb_pf_opener,
+    )
+    assert out_nb == {"ok": True}
+    assert len(nb_pf_opener.requests) == 2
+    # open_timeout must be clamped to SSE_TTFB_TIMEOUT_SECONDS (90s) when stage timeout=300s
+    assert nb_pf_opener.requests[0]["timeout"] == openai_runtime.SSE_TTFB_TIMEOUT_SECONDS
+
+    # WHATWG SSE line splitting: literal U+2028/U+2029 inside JSON, UTF-8 BOM, CRLF, and multi-line data:
+    u2028_part1 = '{"candidates":[{"finishReason":"STOP",'
+    u2028_part2 = '"content":{"role":"model","parts":[{"text":"{\\"note\\": \\"lineA\u2028lineB\u2029end\\"}"}]}}]}'
+    bom_crlf_sse = ("\ufeffdata: " + u2028_part1 + "\r\ndata: " + u2028_part2 + "\r\n\r\n").encode(
+        "utf-8"
+    )
+    # Single-line >65536B SSE payload with multi-byte UTF-8 Chinese spanning the 65536B readline boundary
+    long_note = "材料热收缩" * 5000  # >75KB UTF-8 bytes
+    long_sse = _encode_sse(
+        [
+            {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {"text": json.dumps({"note": long_note}, ensure_ascii=False)}
+                            ],
+                        },
+                    }
+                ]
+            }
+        ]
+    )
+    assert len(long_sse) > 65536
+    # URLError(TimeoutError) retries cleanly; gemini-2.0-flash uses 8192 maxOutputTokens
+    edge_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(bom_crlf_sse, headers=sse_hdrs),
+            urllib.error.URLError(TimeoutError("mid-stream stall")),
+            _FakeHTTPResponse(long_sse, headers=sse_hdrs),
+        ]
+    )
+    _env_u, out_u, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "u2028 bom crlf",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-2.0-flash",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: edge_opener,
+    )
+    assert out_u == {"note": "lineA\u2028lineB\u2029end"}
+    assert (
+        edge_opener.requests[0]["body"]["generationConfig"]["maxOutputTokens"]
+        == openai_runtime.GEMINI_LEGACY_MAX_OUTPUT_TOKENS
+    )
+
+    _env_l, out_l, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "long utf8 + urlerror retry",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: edge_opener,
+    )
+    assert out_l == {"note": long_note}
+    assert (
+        edge_opener.requests[-1]["body"]["generationConfig"]["maxOutputTokens"]
+        == openai_runtime.GEMINI_MAX_OUTPUT_TOKENS
+    )
+
+    # _merge_gemini_sse_events keeps thought and non-thought text coalesced separately
+    merged_th = openai_runtime._merge_gemini_sse_events(
+        [
+            {"candidates": [{"content": {"parts": [{"text": "t1", "thought": True}]}}]},
+            {"candidates": [{"content": {"parts": [{"text": "t2", "thought": True}]}}]},
+            {"candidates": [{"content": {"parts": [{"text": '{"a":'}]}}]},
+            {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "1}"}]}}]},
+        ]
+    )
+    assert merged_th["candidates"][0]["content"]["parts"] == [
+        {"text": "t1t2", "thought": True},
+        {"text": '{"a":1}'},
+    ]

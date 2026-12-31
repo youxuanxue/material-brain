@@ -61,6 +61,7 @@ TRANSPORT_MAX_RETRIES = 2
 SSE_TTFB_TIMEOUT_SECONDS = 90.0
 SSE_CHUNK_IDLE_TIMEOUT_SECONDS = 60.0
 GEMINI_MAX_OUTPUT_TOKENS = 65536
+GEMINI_LEGACY_MAX_OUTPUT_TOKENS = 8192
 
 _IMAGE_MIME_BY_EXT = {
     ".png": "image/png",
@@ -706,9 +707,22 @@ def _merge_gemini_sse_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     return merged
 
 
+def _gemini_max_output_tokens(clean_model_lower: str) -> int:
+    """Return model-safe maxOutputTokens (8192 for Gemini 1.x/2.0, 65536 for Gemini 2.5+/3+/4+)."""
+    if clean_model_lower.startswith(("gemini-1.", "gemini-2.0")):
+        return GEMINI_LEGACY_MAX_OUTPUT_TOKENS
+    return GEMINI_MAX_OUTPUT_TOKENS
+
+
 def _is_truncated_gemini_sse(merged: dict[str, Any]) -> bool:
-    """Return True when an SSE response ended before any terminal finishReason/error/promptFeedback."""
-    if merged.get("error") or merged.get("promptFeedback"):
+    """Return True when an SSE response ended before any terminal finishReason/error/blocking promptFeedback."""
+    if merged.get("error"):
+        return False
+    prompt_fb = merged.get("promptFeedback")
+    if isinstance(prompt_fb, dict) and (
+        str(prompt_fb.get("blockReason") or "").strip()
+        or str(prompt_fb.get("blockReasonMessage") or "").strip()
+    ):
         return False
     candidates = merged.get("candidates")
     if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
@@ -733,9 +747,9 @@ def _parse_sse_json_events(raw_bytes: bytes) -> list[dict[str, Any]]:
             raise ValueError("SSE 事件顶层不是 JSON 对象")
         events.append(parsed)
 
-    text = raw_bytes.decode("utf-8")
-    for raw_line in text.splitlines():
-        line = raw_line.rstrip("\r")
+    # Split strictly on WHATWG SSE line endings (CRLF/LF/CR), not str.splitlines() which breaks on U+2028/U+2029.
+    text = raw_bytes.decode("utf-8").removeprefix("\ufeff")
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if not line:
             _flush()
             continue
@@ -871,9 +885,14 @@ def _post_json(
                 if deadline - time.monotonic() > backoff + 2.0:
                     time.sleep(backoff)
                     continue
+            timeout_msg = (
+                f"Gemini SSE 流首包/空闲超时（已重试 {TRANSPORT_MAX_RETRIES} 次）"
+                if accept_sse and deadline - time.monotonic() > 0
+                else f"Agent 执行超时（>{timeout_total:g}s）"
+            )
             raise _make_agent_error(
                 "AGENT_TIMEOUT",
-                f"Agent 执行超时（>{timeout_total:g}s）",
+                timeout_msg,
                 failed_provenance=failed_provenance,
             ) from None
         except urllib.error.URLError as exc:
@@ -884,9 +903,14 @@ def _post_json(
                     if deadline - time.monotonic() > backoff + 2.0:
                         time.sleep(backoff)
                         continue
+                timeout_msg = (
+                    f"Gemini SSE 流首包/空闲超时（已重试 {TRANSPORT_MAX_RETRIES} 次）"
+                    if accept_sse and deadline - time.monotonic() > 0
+                    else f"Agent 执行超时（>{timeout_total:g}s）"
+                )
                 raise _make_agent_error(
                     "AGENT_TIMEOUT",
-                    f"Agent 执行超时（>{timeout_total:g}s）",
+                    timeout_msg,
                     failed_provenance=failed_provenance,
                 ) from None
             last_exc = exc
@@ -1447,14 +1471,14 @@ def invoke_openai_sandbox_endpoint(
                     messages.append({"role": "user", "content": img_parts})
         elif wire_protocol == "gemini_v1beta":
             contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": final_prompt}]}]
+            clean_gemini_model = _strip_gemini_model_prefix(model).lower()
             gen_cfg: dict[str, Any] = {
                 "responseMimeType": "application/json",
-                "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS,
+                "maxOutputTokens": _gemini_max_output_tokens(clean_gemini_model),
             }
             if isinstance(schema, dict) and "properties" in schema:
                 gen_cfg["responseJsonSchema"] = schema
             # thinkingLevel is supported on Gemini 3+/4+ (Gemini 2.5 uses thinkingBudget).
-            clean_gemini_model = _strip_gemini_model_prefix(model).lower()
             if effort in ("low", "medium", "high") and not clean_gemini_model.startswith(
                 "gemini-2.5"
             ):
