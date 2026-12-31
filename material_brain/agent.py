@@ -700,7 +700,7 @@ def _invoke_single_endpoint(
     protocol: str = DEFAULT_PROTOCOL,
 ) -> tuple[dict, dict, str, str, str, int]:
     effective_protocol = resolve_endpoint_protocol(protocol, model)
-    if effective_protocol in ("openai_responses", "openai_chat"):
+    if effective_protocol in ("openai_responses", "openai_chat", "gemini_v1beta"):
         return invoke_openai_sandbox_endpoint(
             final_prompt_builder,
             schema,
@@ -850,7 +850,7 @@ def invoke_claude_sandbox(
     progress_cb: Callable[[str], None] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[dict, dict]:
-    """Run sandboxed multi-protocol Agent (OpenAI Responses/Chat or claude -p) with ordered failover."""
+    """Run sandboxed multi-protocol Agent (OpenAI Responses/Chat, Gemini v1beta, or claude -p) with ordered failover."""
     executable = shutil.which(os.environ.get("MB_AGENT_EXECUTABLE", "claude")) or ""
 
     candidates = _candidate_endpoints(settings)

@@ -1,8 +1,9 @@
-"""Multi-protocol OpenAI-native sandboxed tool-loop runtime (stdlib only).
+"""Multi-protocol HTTP sandboxed tool-loop runtime (stdlib only).
 
 Supports:
 - ``openai_responses``: OpenAI Responses API (``POST <base>/v1/responses``)
 - ``openai_chat``: OpenAI Chat Completions API (``POST <base>/v1/chat/completions``)
+- ``gemini_v1beta``: Google Gemini native API (``POST <base>/v1beta/models/<model>:generateContent``)
 
 Strictly enforces read-only sandbox access inside ``work_dir`` (Read / Grep / Glob)
 with path-traversal and symlink-escape prevention, bounded output sizes, HTTP proxy
@@ -24,6 +25,7 @@ import ssl
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -32,11 +34,12 @@ from typing import Any
 from uuid import uuid4
 
 DEFAULT_PROTOCOL = "auto"
-ALLOWED_PROTOCOLS = ("auto", "openai_responses", "openai_chat", "anthropic_cli")
+ALLOWED_PROTOCOLS = ("auto", "openai_responses", "openai_chat", "gemini_v1beta", "anthropic_cli")
 PROTOCOL_LABELS = {
-    "auto": "自动识别（Claude 走 CLI，其余走 Responses）",
+    "auto": "自动识别（Claude 走 CLI，Gemini 走 v1beta，其余走 Responses）",
     "openai_responses": "OpenAI Responses (/v1/responses)",
     "openai_chat": "OpenAI Chat (/v1/chat/completions)",
+    "gemini_v1beta": "Google Gemini 原生 (/v1beta/models/...:generateContent)",
     "anthropic_cli": "Claude CLI (/v1/messages)",
 }
 
@@ -75,13 +78,24 @@ def normalize_protocol(protocol: str | None) -> str:
     return val
 
 
+def _strip_gemini_model_prefix(model: str) -> str:
+    """Normalize optional canonical Gemini resource prefix ``models/`` (case-insensitive)."""
+    s = (model or "").strip()
+    if s.lower().startswith("models/"):
+        return s[7:]
+    return s
+
+
 def resolve_endpoint_protocol(protocol: str | None, model: str) -> str:
-    """Resolve effective wire protocol; in ``auto`` mode, ``claude*`` -> CLI, others -> Responses."""
+    """Resolve effective wire protocol; in ``auto`` mode, ``claude*`` -> CLI, ``gemini*`` -> v1beta, others -> Responses."""
     proto = normalize_protocol(protocol)
     if proto != "auto":
         return proto
-    if (model or "").strip().lower().startswith("claude"):
+    m_low = (model or "").strip().lower()
+    if m_low.startswith("claude"):
         return "anthropic_cli"
+    if _strip_gemini_model_prefix(model).lower().startswith("gemini"):
+        return "gemini_v1beta"
     return "openai_responses"
 
 
@@ -396,6 +410,17 @@ def execute_sandbox_tool(
     return f"Error: 未知只读工具 {tool_name!r}", None
 
 
+def _gemini_tool_parameters(schema: Any) -> Any:
+    """Recursively strip ``additionalProperties`` for strict Gemini functionDeclarations compatibility."""
+    if isinstance(schema, dict):
+        return {
+            k: _gemini_tool_parameters(v) for k, v in schema.items() if k != "additionalProperties"
+        }
+    if isinstance(schema, list):
+        return [_gemini_tool_parameters(item) for item in schema]
+    return schema
+
+
 def _build_tool_definitions(tools: list[str], *, wire_format: str) -> list[dict[str, Any]]:
     specs: dict[str, dict[str, Any]] = {
         "Read": {
@@ -466,6 +491,20 @@ def _build_tool_definitions(tools: list[str], *, wire_format: str) -> list[dict[
             },
         },
     }
+    if wire_format == "gemini_v1beta":
+        decls: list[dict[str, Any]] = []
+        for name in tools:
+            spec = specs.get(name)
+            if not spec:
+                continue
+            decls.append(
+                {
+                    "name": spec["name"],
+                    "description": spec["description"],
+                    "parameters": _gemini_tool_parameters(spec["parameters"]),
+                }
+            )
+        return [{"functionDeclarations": decls}] if decls else []
     defs: list[dict[str, Any]] = []
     for name in tools:
         spec = specs.get(name)
@@ -497,8 +536,18 @@ def _build_proxy_opener(proxy_url: str) -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
 
 
-def _resolve_api_url(endpoint: str, protocol: str) -> str:
+def _resolve_api_url(endpoint: str, protocol: str, *, model: str = "") -> str:
     base = endpoint.strip().rstrip("/")
+    if protocol == "gemini_v1beta":
+        if base.endswith("/v1beta"):
+            v1beta_base = base
+        elif base.endswith("/v1"):
+            v1beta_base = f"{base[:-3]}/v1beta"
+        else:
+            v1beta_base = f"{base}/v1beta"
+        clean_model = _strip_gemini_model_prefix(model)
+        encoded_model = urllib.parse.quote(clean_model, safe="-._:")
+        return f"{v1beta_base}/models/{encoded_model}:generateContent"
     suffix = "/responses" if protocol == "openai_responses" else "/chat/completions"
     if base.endswith("/v1"):
         return f"{base}{suffix}"
@@ -515,7 +564,7 @@ def _extract_http_error_detail(raw_bytes: bytes, api_key: str) -> str:
                 if isinstance(err, dict):
                     parts = [
                         str(err.get("code") or "").strip(),
-                        str(err.get("type") or "").strip(),
+                        str(err.get("type") or err.get("status") or "").strip(),
                         str(err.get("message") or "").strip(),
                     ]
                     joined = " / ".join(p for p in parts if p)
@@ -579,6 +628,7 @@ def _post_json(
     deadline: float,
     timeout_total: float,
     failed_provenance: dict | None,
+    auth_mode: str = "bearer",
 ) -> dict[str, Any]:
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     last_exc: Exception | None = None
@@ -591,16 +641,20 @@ def _post_json(
                 f"Agent 执行超时（>{timeout_total:g}s）",
                 failed_provenance=failed_provenance,
             )
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "MaterialBrain/0.1",
+            "Connection": "close",
+        }
+        if auth_mode == "x-goog-api-key":
+            headers["x-goog-api-key"] = api_key
+        else:
+            headers["Authorization"] = f"Bearer {api_key}"
         req = urllib.request.Request(
             url,
             data=data,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "MaterialBrain/0.1",
-                "Connection": "close",
-            },
+            headers=headers,
             method="POST",
         )
         try:
@@ -824,6 +878,9 @@ def _accumulate_usage_cost(cost_acc: list[float], body: Any) -> None:
     usage = body.get("usage")
     val = usage.get("cost") if isinstance(usage, dict) else None
     if val is None:
+        usage_meta = body.get("usageMetadata")
+        val = usage_meta.get("cost") if isinstance(usage_meta, dict) else None
+    if val is None:
         val = body.get("cost")
     if (
         isinstance(val, (int, float))
@@ -832,6 +889,40 @@ def _accumulate_usage_cost(cost_acc: list[float], body: Any) -> None:
         and val >= 0
     ):
         cost_acc.append(float(val))
+
+
+def _accumulate_gemini_usage(acc: dict[str, int], usage_meta: Any) -> None:
+    if not isinstance(usage_meta, dict):
+        return
+    prompt_toks = usage_meta.get("promptTokenCount")
+    if isinstance(prompt_toks, int) and not isinstance(prompt_toks, bool):
+        acc["input_tokens"] = acc.get("input_tokens", 0) + prompt_toks
+    out_toks = 0
+    for k in ("candidatesTokenCount", "thoughtsTokenCount"):
+        v = usage_meta.get(k)
+        if isinstance(v, int) and not isinstance(v, bool):
+            out_toks += v
+    if out_toks > 0:
+        acc["output_tokens"] = acc.get("output_tokens", 0) + out_toks
+    cached = usage_meta.get("cachedContentTokenCount")
+    if isinstance(cached, int) and not isinstance(cached, bool) and cached > 0:
+        acc["cache_read_input_tokens"] = acc.get("cache_read_input_tokens", 0) + cached
+
+
+def _extract_gemini_text(parts: list[Any]) -> str:
+    texts: list[str] = []
+    for part in parts:
+        if isinstance(part, dict) and isinstance(part.get("text"), str) and not part.get("thought"):
+            texts.append(part["text"])
+    return "".join(texts)
+
+
+def _parse_data_url(data_url: str) -> tuple[str, str] | None:
+    if not isinstance(data_url, str) or not data_url.startswith("data:") or "," not in data_url:
+        return None
+    header, b64_data = data_url.split(",", 1)
+    mime = header[5:].split(";", 1)[0].strip() or "image/png"
+    return mime, b64_data
 
 
 def _sum_usage_cost(cost_acc: list[float]) -> float | None:
@@ -862,17 +953,17 @@ def invoke_openai_sandbox_endpoint(
     max_turns: int = DEFAULT_MAX_TOOL_TURNS,
     opener_factory: Callable[[str], urllib.request.OpenerDirector] | None = None,
 ) -> tuple[dict, dict, str, str, str, int]:
-    """Execute one OpenAI Responses or Chat Completions run inside a 0700 read-only sandbox."""
-    del budget  # OpenAI HTTP endpoints do not accept CLI-side max-budget flags.
+    """Execute one OpenAI Responses, Chat Completions, or Gemini v1beta run inside a 0700 read-only sandbox."""
+    del budget  # HTTP endpoints do not accept CLI-side max-budget flags.
     wire_protocol = normalize_protocol(protocol)
-    if wire_protocol not in ("openai_responses", "openai_chat"):
-        raise _make_agent_error("AGENT_CONFIG", f"无效 OpenAI 协议: {wire_protocol!r}")
+    if wire_protocol not in ("openai_responses", "openai_chat", "gemini_v1beta"):
+        raise _make_agent_error("AGENT_CONFIG", f"无效 HTTP 协议: {wire_protocol!r}")
 
     execution_id = str(uuid4())
     started_at = datetime.now(UTC).isoformat()
     started = time.monotonic()
     deadline = started + float(timeout)
-    url = _resolve_api_url(endpoint, wire_protocol)
+    url = _resolve_api_url(endpoint, wire_protocol, model=model)
     opener = opener_factory(proxy_url) if opener_factory else _build_proxy_opener(proxy_url)
     tool_defs = _build_tool_definitions(tools, wire_format=wire_protocol)
     instructions = _build_instructions(system_prompt, tools)
@@ -892,6 +983,8 @@ def invoke_openai_sandbox_endpoint(
 
         images_loaded = 0
         raw_output_text = ""
+        gemini_finish_reason = ""
+        gemini_finish_message = ""
 
         if wire_protocol == "openai_responses":
             input_items: list[dict[str, Any]] = [
@@ -1003,7 +1096,7 @@ def invoke_openai_sandbox_endpoint(
                         )
                         img_content.append({"type": "input_image", "image_url": data_url})
                     input_items.append({"role": "user", "content": img_content})
-        else:
+        elif wire_protocol == "openai_chat":
             messages: list[dict[str, Any]] = []
             if instructions:
                 messages.append({"role": "system", "content": instructions})
@@ -1110,13 +1203,172 @@ def invoke_openai_sandbox_endpoint(
                         )
                         img_parts.append({"type": "image_url", "image_url": {"url": data_url}})
                     messages.append({"role": "user", "content": img_parts})
+        elif wire_protocol == "gemini_v1beta":
+            contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": final_prompt}]}]
+            gen_cfg: dict[str, Any] = {
+                "responseMimeType": "application/json",
+            }
+            if isinstance(schema, dict) and "properties" in schema:
+                gen_cfg["responseJsonSchema"] = schema
+            # thinkingLevel is supported on Gemini 3+/4+ (Gemini 2.5 uses thinkingBudget).
+            clean_gemini_model = _strip_gemini_model_prefix(model).lower()
+            if effort in ("low", "medium", "high") and not clean_gemini_model.startswith(
+                "gemini-2.5"
+            ):
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": effort.upper()}
+
+            for turn_no in range(1, max_turns + 1):
+                turns_used = turn_no
+                payload = {
+                    "contents": contents,
+                    "generationConfig": gen_cfg,
+                }
+                if instructions:
+                    payload["systemInstruction"] = {"parts": [{"text": instructions}]}
+                if tool_defs:
+                    payload["tools"] = tool_defs
+
+                body = _post_json(
+                    opener,
+                    url,
+                    payload,
+                    api_key=api_key,
+                    deadline=deadline,
+                    timeout_total=float(timeout),
+                    failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
+                    auth_mode="x-goog-api-key",
+                )
+                _accumulate_gemini_usage(usage_acc, body.get("usageMetadata"))
+                _accumulate_usage_cost(cost_acc, body)
+
+                if body.get("error"):
+                    err_detail = _redact_secret(str(body["error"]), api_key)[:320]
+                    raise _make_agent_error(
+                        "AGENT_FAILED",
+                        f"Gemini API 错误: {err_detail}",
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
+                    )
+                candidates = body.get("candidates")
+                if (
+                    not isinstance(candidates, list)
+                    or not candidates
+                    or not isinstance(candidates[0], dict)
+                ):
+                    fb_detail = ""
+                    prompt_fb = body.get("promptFeedback")
+                    if isinstance(prompt_fb, dict):
+                        block_reason = str(prompt_fb.get("blockReason") or "").strip()
+                        block_msg = str(prompt_fb.get("blockReasonMessage") or "").strip()
+                        if block_reason or block_msg:
+                            parts_fb = []
+                            if block_reason:
+                                parts_fb.append(f"blockReason={block_reason}")
+                            if block_msg:
+                                parts_fb.append(_redact_secret(block_msg, api_key)[:200])
+                            fb_detail = f"（{': '.join(parts_fb)}）"
+                    raise _make_agent_error(
+                        "AGENT_INVALID_JSON",
+                        f"Gemini API 响应缺少 candidates{fb_detail}",
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
+                    )
+                cand0 = candidates[0]
+                gemini_finish_reason = str(cand0.get("finishReason") or "").strip()
+                gemini_finish_message = str(cand0.get("finishMessage") or "").strip()
+                content = cand0.get("content")
+                raw_parts = content.get("parts") if isinstance(content, dict) else None
+                if not isinstance(raw_parts, list):
+                    fin_detail = ""
+                    if gemini_finish_reason or gemini_finish_message:
+                        parts_fin = []
+                        if gemini_finish_reason:
+                            parts_fin.append(f"finishReason={gemini_finish_reason}")
+                        if gemini_finish_message:
+                            parts_fin.append(_redact_secret(gemini_finish_message, api_key)[:200])
+                        fin_detail = f"（{': '.join(parts_fin)}）"
+                    raise _make_agent_error(
+                        "AGENT_INVALID_JSON",
+                        f"Gemini API 响应缺少 content.parts{fin_detail}",
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
+                    )
+
+                func_calls = [
+                    p
+                    for p in raw_parts
+                    if isinstance(p, dict) and isinstance(p.get("functionCall"), dict)
+                ]
+                if not func_calls:
+                    raw_output_text = _extract_gemini_text(raw_parts)
+                    break
+
+                if turn_no >= max_turns:
+                    raise _make_agent_error(
+                        "AGENT_MAX_TURNS",
+                        f"Agent 工具调用超过最大轮次限制（{max_turns} 轮）",
+                        failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
+                    )
+
+                # Echo full model parts verbatim to preserve thoughtSignature & parallel functionCall.
+                contents.append({"role": "model", "parts": raw_parts})
+                user_parts: list[dict[str, Any]] = []
+                pending_images = []
+                for part in func_calls:
+                    fc = part["functionCall"]
+                    fc_name = str(fc.get("name") or "")
+                    fc_id = fc.get("id")
+                    raw_args = fc.get("args")
+                    if raw_args is None:
+                        parsed_args, arg_err = {}, None
+                    elif isinstance(raw_args, dict):
+                        parsed_args, arg_err = raw_args, None
+                    else:
+                        parsed_args, arg_err = _parse_tool_arguments(raw_args)
+                    if arg_err or parsed_args is None:
+                        result_text, img_item = arg_err, None
+                    else:
+                        result_text, img_item = execute_sandbox_tool(
+                            work_dir,
+                            tools,
+                            fc_name,
+                            parsed_args,
+                            images_loaded_so_far=images_loaded,
+                        )
+                    if img_item is not None:
+                        images_loaded += 1
+                        pending_images.append(img_item)
+                    fr_obj: dict[str, Any] = {
+                        "name": fc_name,
+                        "response": {"content": result_text},
+                    }
+                    if isinstance(fc_id, str) and fc_id.strip():
+                        fr_obj["id"] = fc_id
+                    user_parts.append({"functionResponse": fr_obj})
+
+                for rel_path, data_url in pending_images:
+                    parsed_img = _parse_data_url(data_url)
+                    if parsed_img is not None:
+                        mime, b64_data = parsed_img
+                        user_parts.append({"text": f"沙箱图片 `{rel_path}` 内容如下："})
+                        user_parts.append({"inlineData": {"mimeType": mime, "data": b64_data}})
+                contents.append({"role": "user", "parts": user_parts})
 
     try:
         output = _parse_structured_json_text(raw_output_text)
     except (ValueError, TypeError) as exc:
+        fin_suffix = ""
+        if (
+            wire_protocol == "gemini_v1beta"
+            and gemini_finish_reason
+            and gemini_finish_reason.upper() != "STOP"
+        ):
+            msg_part = (
+                f": {_redact_secret(gemini_finish_message, api_key)[:200]}"
+                if gemini_finish_message
+                else ""
+            )
+            fin_suffix = f" [finishReason={gemini_finish_reason}{msg_part}]"
         raise _make_agent_error(
             "AGENT_INVALID_JSON",
-            f"Agent 未返回合法 JSON 结构化结果: {exc}",
+            f"Agent 未返回合法 JSON 结构化结果: {exc}{fin_suffix}",
             failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
         ) from None
 
