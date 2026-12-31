@@ -78,6 +78,14 @@ def normalize_protocol(protocol: str | None) -> str:
     return val
 
 
+def _strip_gemini_model_prefix(model: str) -> str:
+    """Normalize optional canonical Gemini resource prefix ``models/`` (case-insensitive)."""
+    s = (model or "").strip()
+    if s.lower().startswith("models/"):
+        return s[7:]
+    return s
+
+
 def resolve_endpoint_protocol(protocol: str | None, model: str) -> str:
     """Resolve effective wire protocol; in ``auto`` mode, ``claude*`` -> CLI, ``gemini*`` -> v1beta, others -> Responses."""
     proto = normalize_protocol(protocol)
@@ -86,7 +94,7 @@ def resolve_endpoint_protocol(protocol: str | None, model: str) -> str:
     m_low = (model or "").strip().lower()
     if m_low.startswith("claude"):
         return "anthropic_cli"
-    if m_low.startswith("gemini"):
+    if _strip_gemini_model_prefix(model).lower().startswith("gemini"):
         return "gemini_v1beta"
     return "openai_responses"
 
@@ -537,7 +545,8 @@ def _resolve_api_url(endpoint: str, protocol: str, *, model: str = "") -> str:
             v1beta_base = f"{base[:-3]}/v1beta"
         else:
             v1beta_base = f"{base}/v1beta"
-        encoded_model = urllib.parse.quote((model or "").strip(), safe="-._:")
+        clean_model = _strip_gemini_model_prefix(model)
+        encoded_model = urllib.parse.quote(clean_model, safe="-._:")
         return f"{v1beta_base}/models/{encoded_model}:generateContent"
     suffix = "/responses" if protocol == "openai_responses" else "/chat/completions"
     if base.endswith("/v1"):
@@ -974,6 +983,8 @@ def invoke_openai_sandbox_endpoint(
 
         images_loaded = 0
         raw_output_text = ""
+        gemini_finish_reason = ""
+        gemini_finish_message = ""
 
         if wire_protocol == "openai_responses":
             input_items: list[dict[str, Any]] = [
@@ -1196,9 +1207,14 @@ def invoke_openai_sandbox_endpoint(
             contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": final_prompt}]}]
             gen_cfg: dict[str, Any] = {
                 "responseMimeType": "application/json",
-                "responseJsonSchema": schema,
             }
-            if effort in ("low", "medium", "high"):
+            if isinstance(schema, dict) and "properties" in schema:
+                gen_cfg["responseJsonSchema"] = schema
+            # thinkingLevel is supported on Gemini 3+/4+ (Gemini 2.5 uses thinkingBudget).
+            clean_gemini_model = _strip_gemini_model_prefix(model).lower()
+            if effort in ("low", "medium", "high") and not clean_gemini_model.startswith(
+                "gemini-2.5"
+            ):
                 gen_cfg["thinkingConfig"] = {"thinkingLevel": effort.upper()}
 
             for turn_no in range(1, max_turns + 1):
@@ -1238,17 +1254,40 @@ def invoke_openai_sandbox_endpoint(
                     or not candidates
                     or not isinstance(candidates[0], dict)
                 ):
+                    fb_detail = ""
+                    prompt_fb = body.get("promptFeedback")
+                    if isinstance(prompt_fb, dict):
+                        block_reason = str(prompt_fb.get("blockReason") or "").strip()
+                        block_msg = str(prompt_fb.get("blockReasonMessage") or "").strip()
+                        if block_reason or block_msg:
+                            parts_fb = []
+                            if block_reason:
+                                parts_fb.append(f"blockReason={block_reason}")
+                            if block_msg:
+                                parts_fb.append(_redact_secret(block_msg, api_key)[:200])
+                            fb_detail = f"（{': '.join(parts_fb)}）"
                     raise _make_agent_error(
                         "AGENT_INVALID_JSON",
-                        "Gemini API 响应缺少 candidates",
+                        f"Gemini API 响应缺少 candidates{fb_detail}",
                         failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     )
-                content = candidates[0].get("content")
+                cand0 = candidates[0]
+                gemini_finish_reason = str(cand0.get("finishReason") or "").strip()
+                gemini_finish_message = str(cand0.get("finishMessage") or "").strip()
+                content = cand0.get("content")
                 raw_parts = content.get("parts") if isinstance(content, dict) else None
                 if not isinstance(raw_parts, list):
+                    fin_detail = ""
+                    if gemini_finish_reason or gemini_finish_message:
+                        parts_fin = []
+                        if gemini_finish_reason:
+                            parts_fin.append(f"finishReason={gemini_finish_reason}")
+                        if gemini_finish_message:
+                            parts_fin.append(_redact_secret(gemini_finish_message, api_key)[:200])
+                        fin_detail = f"（{': '.join(parts_fin)}）"
                     raise _make_agent_error(
                         "AGENT_INVALID_JSON",
-                        "Gemini API 响应缺少 content.parts",
+                        f"Gemini API 响应缺少 content.parts{fin_detail}",
                         failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     )
 
@@ -1315,9 +1354,21 @@ def invoke_openai_sandbox_endpoint(
     try:
         output = _parse_structured_json_text(raw_output_text)
     except (ValueError, TypeError) as exc:
+        fin_suffix = ""
+        if (
+            wire_protocol == "gemini_v1beta"
+            and gemini_finish_reason
+            and gemini_finish_reason.upper() != "STOP"
+        ):
+            msg_part = (
+                f": {_redact_secret(gemini_finish_message, api_key)[:200]}"
+                if gemini_finish_message
+                else ""
+            )
+            fin_suffix = f" [finishReason={gemini_finish_reason}{msg_part}]"
         raise _make_agent_error(
             "AGENT_INVALID_JSON",
-            f"Agent 未返回合法 JSON 结构化结果: {exc}",
+            f"Agent 未返回合法 JSON 结构化结果: {exc}{fin_suffix}",
             failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
         ) from None
 
