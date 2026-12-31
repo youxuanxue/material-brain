@@ -1158,6 +1158,9 @@ def test_gemini_v1beta_parallel_tool_loop_thought_signature_png_and_usage():
     assert "authorization" not in hdrs_low
     assert req1_body["systemInstruction"]["parts"][0]["text"].startswith("只输出 JSON")
     assert req1_body["generationConfig"]["responseMimeType"] == "application/json"
+    assert (
+        req1_body["generationConfig"]["maxOutputTokens"] == openai_runtime.GEMINI_MAX_OUTPUT_TOKENS
+    )
     assert req1_body["generationConfig"]["responseJsonSchema"] == schemas.AUDIT_REPORT_SCHEMA
     assert req1_body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MEDIUM"}
     assert "functionDeclarations" in req1_body["tools"][0]
@@ -1892,3 +1895,72 @@ def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage()
         )
     assert to_exc.value.code == "AGENT_TIMEOUT"
     assert len(exhausted_opener.requests) == openai_runtime.TRANSPORT_MAX_RETRIES + 1
+
+    # Truncated SSE stream (EOF without finishReason) retries automatically and succeeds
+    trunc_sse = _encode_sse(
+        [
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [{"text": '{"ok": tr'}],
+                        }
+                    }
+                ]
+            }
+        ]
+    )
+    trunc_retry_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(trunc_sse, headers=sse_hdrs),
+            _FakeHTTPResponse(ok_sse, headers=sse_hdrs),
+        ]
+    )
+    _env_tr, out_tr, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "retry truncated sse",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: trunc_retry_opener,
+    )
+    assert out_tr == {"ok": True}
+    assert len(trunc_retry_opener.requests) == 2
+
+    # Exhausted truncated SSE streams raise AGENT_FAILED with clear diagnostic
+    trunc_exhausted_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(trunc_sse, headers=sse_hdrs),
+            _FakeHTTPResponse(trunc_sse, headers=sse_hdrs),
+            _FakeHTTPResponse(trunc_sse, headers=sse_hdrs),
+        ]
+    )
+    with pytest.raises(agent.AgentExecutionError) as trunc_fail_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "exhausted truncated sse",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-sse-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: trunc_exhausted_opener,
+        )
+    assert trunc_fail_exc.value.code == "AGENT_FAILED"
+    assert "未收到 finishReason" in str(trunc_fail_exc.value)
+    assert len(trunc_exhausted_opener.requests) == openai_runtime.TRANSPORT_MAX_RETRIES + 1

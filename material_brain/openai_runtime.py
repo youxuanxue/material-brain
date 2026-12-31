@@ -60,6 +60,7 @@ MAX_IMAGES_PER_RUN = 12
 TRANSPORT_MAX_RETRIES = 2
 SSE_TTFB_TIMEOUT_SECONDS = 90.0
 SSE_CHUNK_IDLE_TIMEOUT_SECONDS = 60.0
+GEMINI_MAX_OUTPUT_TOKENS = 65536
 
 _IMAGE_MIME_BY_EXT = {
     ".png": "image/png",
@@ -705,6 +706,16 @@ def _merge_gemini_sse_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     return merged
 
 
+def _is_truncated_gemini_sse(merged: dict[str, Any]) -> bool:
+    """Return True when an SSE response ended before any terminal finishReason/error/promptFeedback."""
+    if merged.get("error") or merged.get("promptFeedback"):
+        return False
+    candidates = merged.get("candidates")
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        return True
+    return not str(candidates[0].get("finishReason") or "").strip()
+
+
 def _parse_sse_json_events(raw_bytes: bytes) -> list[dict[str, Any]]:
     """Parse ``text/event-stream`` payload into a list of JSON event objects."""
     events: list[dict[str, Any]] = []
@@ -931,7 +942,20 @@ def _post_json(
                     "Gemini SSE 流未返回任何数据事件",
                     failed_provenance=failed_provenance,
                 )
-            return _merge_gemini_sse_events(events)
+            merged = _merge_gemini_sse_events(events)
+            if _is_truncated_gemini_sse(merged):
+                last_exc = RuntimeError("Gemini SSE 流提前中断（未收到 finishReason）")
+                if attempt < TRANSPORT_MAX_RETRIES:
+                    backoff = min(1.5, 0.5 * (attempt + 1))
+                    if deadline - time.monotonic() > backoff + 2.0:
+                        time.sleep(backoff)
+                        continue
+                raise _make_agent_error(
+                    "AGENT_FAILED",
+                    "Gemini SSE 流提前中断（未收到 finishReason）",
+                    failed_provenance=failed_provenance,
+                )
+            return merged
 
         try:
             parsed = json.loads(raw.decode("utf-8"))
@@ -1425,6 +1449,7 @@ def invoke_openai_sandbox_endpoint(
             contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": final_prompt}]}]
             gen_cfg: dict[str, Any] = {
                 "responseMimeType": "application/json",
+                "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS,
             }
             if isinstance(schema, dict) and "properties" in schema:
                 gen_cfg["responseJsonSchema"] = schema
