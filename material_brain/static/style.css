@@ -452,6 +452,17 @@ details summary { cursor: pointer; font-weight: 600; color: var(--accent); }
 }
 .field-grid-2 > label,
 .form-grid-3 > label { margin-bottom: 0; }
+.field-grid-2 > label.domain-rules-field { grid-column: 1 / -1; }
+.settings-panel select,
+.settings-panel textarea {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.settings-panel textarea[name="domain_rules"] {
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
 
 .tool-checks { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
 .tool-chip {

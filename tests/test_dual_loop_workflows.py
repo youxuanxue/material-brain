@@ -110,6 +110,19 @@ def _fake_runner(prompt: str, schema: dict, sandbox_setup, settings: dict, *, st
         if "修订" in prompt:
             doc["measurements"][0]["value_text"] = "4.2"
         return doc, {"stage": stage, "agent": "claude", "model": settings["model"]}
+    if stage == "material_chart_extract":
+        return {
+            "measurements": [],
+            "observations": [],
+            "locators": [],
+            "skipped_figures": [],
+        }, {"stage": stage, "agent": "claude", "model": settings["model"]}
+    if stage == "material_insight_synth":
+        return {
+            "study_unit_updates": [],
+            "findings": [],
+            "locators": [],
+        }, {"stage": stage, "agent": "claude", "model": settings["model"]}
     if stage in ("material_audit", "rd_feedback_audit"):
         return {
             "precision_rate": 0.97,
@@ -324,6 +337,8 @@ def test_mb_dual_loops_auto_title_and_dual_library_views(temp_pg):
     # 3. Hot-reload Agent profile in /settings -> next worker run uses updated prompt & model immediately
     assert list(agent.DEFAULT_AGENT_PROFILES.keys()) == [
         "material_extract",
+        "material_chart_extract",
+        "material_insight_synth",
         "rd_plan",
         "rd_feedback",
         "material_audit",
@@ -1077,7 +1092,9 @@ def test_multi_endpoint_failover_and_two_round_auto_refine(temp_pg, monkeypatch)
         return _fake_runner(prompt, schema, sandbox_setup, s, stage=stage)
 
     settings["auto_refine_rounds"] = 2
-    draft2, audit2, provs2 = agent.run_material_pipeline(mat, dom, settings, runner=_refine_runner)
+    draft2, audit2, provs2 = agent.run_material_pipeline(
+        mat, dom, settings, run_options={"extract_mode": "single"}, runner=_refine_runner
+    )
     assert audit_calls == 3  # initial + 2 auto-refine rounds
     assert audit2["auto_refined_rounds"] == 2
     assert draft2["source_meta"]["doi"] == "10.1016/test"
@@ -1086,7 +1103,9 @@ def test_multi_endpoint_failover_and_two_round_auto_refine(temp_pg, monkeypatch)
     # auto_refine_rounds=0 disables post-audit auto-refine
     audit_calls = 0
     settings["auto_refine_rounds"] = 0
-    _, audit0, provs0 = agent.run_material_pipeline(mat, dom, settings, runner=_refine_runner)
+    _, audit0, provs0 = agent.run_material_pipeline(
+        mat, dom, settings, run_options={"extract_mode": "single"}, runner=_refine_runner
+    )
     assert audit_calls == 1
     assert audit0["auto_refined_rounds"] == 0
     assert len(provs0) == 2
@@ -2286,7 +2305,7 @@ def test_worker_persists_partial_provenance_on_mid_pipeline_failure(temp_pg):
                 "total_cost_usd": 0.42,
                 "usage": {"input_tokens": 1200, "output_tokens": 350},
             }
-        if stage == "material_audit":
+        if stage in ("material_insight_synth", "material_audit"):
             raise agent.AgentExecutionError("AGENT_TIMEOUT", "audit timeout")
         raise AssertionError(f"Unexpected stage: {stage}")
 

@@ -15,11 +15,11 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 2. **研发空间闭环**：输入主领域（及可选跨领域参考 `reference_domains`）与研究问题/产品目标 → 自动生成唯一 `MB-RD-XXXX` 编号 → Agent 检索主领域与参考领域已确认素材（去重分区目录 + `domain_code`/`evidence_basis` 列）设计对照方案（验收标准严格对齐主领域）与 `generated_title` → 人工直编/修订并锁定方案 → 登记实验回流数据/附件 → Agent 评估目标达成度并直接产出新的 `experiment_record` 三层素材 → 独立核验后回到素材库确认入库。
 
 ## 2. 数据模型（PostgreSQL）
-- `domains`：动态研发领域字典（预置 `separator-coating` 电池隔膜与 `elastomer-compound` 弹性体混炼胶配方；含 `domain_code`、`name`、`domain_group`、`authority_ref`、`description`、`focus_hints`、`standard_metrics`、`formulation_slots`），遵循领域划分三原则（同台竞技原则与 ≥70% 对称指标重合提示拦截/确认放行、产业组件锚定原则、样品 `process_route`/`material_family` 正交双维原则）。
+- `domains`：动态研发领域字典（预置 `separator-coating` 电池隔膜与 `elastomer-compound` 弹性体混炼胶配方；含 `domain_code`、`name`、`domain_group`、`authority_ref`、`description`、`focus_hints`、`standard_metrics`、`formulation_slots`、`domain_rules`），遵循领域划分三原则（同台竞技原则与 ≥70% 对称指标重合提示拦截/确认放行、产业组件锚定原则、样品 `process_route`/`material_family` 正交双维原则）。
 - `materials`：素材资产与三层草稿（`material_id`、`domain_code` 主领域、`material_type`、`origin_kind`、`origin_task_id`、`title`、`parsed_markdown`、`file_bytes`、`three_layer_draft` JSONB、`audit_report` JSONB、`reference_payload` JSONB、`status`、`revision`）；配合局部唯一索引 `idx_materials_active_sha256`（非删除态全局 SHA-256 唯一）与 `material_domains(material_id, domain_code, is_primary)` 多域关联表（含 `AFTER INSERT OR UPDATE OF domain_code` 同步触发器）；`db.get_material` 默认 `include_bytes=False` 按需延迟加载 `file_bytes` TOAST 列并在 SQL 层计算 `has_file` 与 `is_pdf`。
 - `rd_tasks`：研发任务与方案（`task_id` `MB-RD-XXXX`、`domain_code`、`reference_domains` JSONB、`goal_input`、`title`、`title_customized`、`plan_draft` JSONB、`plan_status`、`feedback_input` JSONB、`iteration_summary` JSONB、`produced_material_id`、`revision`）。
 - `agent_runs`：异步任务队列与版本栅栏（`run_id`、`target_kind`、`target_id`、`expected_revision`、`instruction`、`state`、`stage_detail`、`provenance` JSONB、`error_code`、`error_message`）。
-- `instance_config` / `model_settings` / `model_endpoints`（含 `protocol` 字段：`auto` / `openai_responses` / `openai_chat` / `anthropic_cli`）/ `agent_profiles` / `accounts`：单例 Fernet 密钥、多节点排序多协议 Failover 模型服务（支持专家专属模型异构节点自适应降级）、运行容错策略（`worker_concurrency` `1–8`、`max_attempts` `1–8`、`auto_refine_rounds` `0–3`）与全产品 6 位 Agent 专家热配置。
+- `instance_config` / `model_settings` / `model_endpoints`（含 `protocol` 字段：`auto` / `openai_responses` / `openai_chat` / `anthropic_cli`）/ `agent_profiles` / `accounts`：单例 Fernet 密钥、多节点排序多协议 Failover 模型服务（支持专家专属模型异构节点自适应降级）、运行容错策略（`worker_concurrency` `1–8`、`max_attempts` `1–8`、`auto_refine_rounds` `0–3`、`extract_mode` `staged`/`single`）与全产品 8 位 Agent 专家热配置。
 
 ## 3. 正交三层契约与确定性校验
 所有抽取、自动修复、回流生成与人工直编均必须通过 `material_brain/schemas.py` 的 `validate_three_layer`（及落盘前 `sanitize_three_layer_metrics` 去指标尾部单位括号清洗与 `metric_direction` 补全）：
