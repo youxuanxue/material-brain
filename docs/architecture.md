@@ -45,6 +45,10 @@
 - **`file_bytes` 按需 TOAST 加载与 `reference_payload`**：`materials` 表支持 `reference_payload` JSONB 字段；`db.get_material(..., include_bytes=False)` 默认不读取 `m.file_bytes` 大对象，仅在 SQL 层计算 `has_file` 与 `is_pdf`（避免 PostgreSQL TOAST 解压开销），仅在后台抽取（`worker.py` `material_extract`）与原文件预览（`web.py` `/sources/<id>/file`）显式传 `include_bytes=True`。
 - **费用清单与调用审计（`/settings?tab=costs`）**：基于 `agent_runs.provenance` 实时聚合各任务的模型调用次数、Input/Output/Cache-Read Token、耗时与 USD 费用（`summarize_cost_totals` / `list_cost_ledger`），支持按业务类型、任务状态、时间窗口与关键词筛选，并提供 `GET /settings/costs/export` 导出 UTF-8 BOM 审计 CSV（`material-brain-cost-ledger.csv`）。
 - **双源重融引擎（`material_brain/curated_fusion.py`）**：提供 `refusion-audit`、`refusion-run`、`refusion-apply` CLI 子命令，用于基于人工精修 Excel 与 PDF/SI 文献的双源融合审计、批量重融对比与 SHA256 校验幂等回写（Step B/L3 与 Step C/L4 暂缓，待 Step A 数据复盘后再定）。
+- **离线金标准 Replay 评测与科学认知理解 RSI（`material_brain/eval_replay.py`、`hitl_revisions`）**：
+  - `hitl_revisions` 表在同事务中记录人工直编（`inline_edit`）、直编并确认（`confirm_with_edit`）与自然语言修订（`nl_revise`）的结构化 `diff_summary` 与 `error_tags`（预留 `target_kind` 兼容未来 `rd_task` 第二道 RSI）；
+  - `eval_replay.py` 复用 `schemas.py` 与 `export.py` SSOT（不复制单位表），提供确定性金标准冻结（`eval-freeze`）、只读离线重放与配对 1-SE / Recall Floor 防退化门控（`eval-replay`）、静态防背答案扫描（`check_answer_guard`）以及黑匣子水位线与慢性自愈退化巡检（`rsi-check`）；
+  - 外置第一道 RSI 剧本位于 `.agents/skills/mb-comprehension-rsi/SKILL.md`，以隔离 worktree 与人工合并门禁交付结构化改进。
 
 ## 6. 研发空间知识检索与海量科学库长期演进路线
 
