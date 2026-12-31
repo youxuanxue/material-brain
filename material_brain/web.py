@@ -80,6 +80,7 @@ VAR_LABELS = {
     "{focus_hints}": "关注重点",
     "{standard_metrics}": "标准指标词表",
     "{formulation_slots}": "配方要素清单",
+    "{domain_rules}": "领域专属约束",
     "{material_type}": "素材类型",
     "{closure_errors}": "待修正项清单",
 }
@@ -1666,6 +1667,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 worker_concurrency=int(request.form.get("worker_concurrency", "3")),
                 max_attempts=int(request.form.get("max_attempts", "3")),
                 auto_refine_rounds=int(request.form.get("auto_refine_rounds", "2")),
+                extract_mode=request.form.get("extract_mode", "staged"),
                 expected_version=int(request.form.get("version", "1")),
                 actor=current_actor(),
             )
@@ -1753,6 +1755,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             allowed_tools=agent.ALLOWED_SANDBOX_TOOLS,
             allowed_protocols=agent.ALLOWED_PROTOCOLS,
             protocol_labels=agent.PROTOCOL_LABELS,
+            allowed_extract_modes=getattr(agent, "ALLOWED_EXTRACT_MODES", ("staged", "single")),
+            extract_mode_labels=getattr(
+                agent,
+                "EXTRACT_MODE_LABELS",
+                {"staged": "多阶段专职拆解（推荐）", "single": "单阶段直出"},
+            ),
             customized_count=customized_count,
             domains=domains,
             cost_summary=cost_summary,
@@ -1841,6 +1849,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             worker_concurrency=int(request.form.get("worker_concurrency", "3")),
             max_attempts=int(request.form.get("max_attempts", "3")),
             auto_refine_rounds=int(request.form.get("auto_refine_rounds", "2")),
+            extract_mode=request.form.get("extract_mode", "staged"),
             expected_version=int(request.form.get("version", "1")),
             actor=current_actor(),
         )
@@ -1918,6 +1927,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("formulation_slots", ""),
                 request.form.get("domain_group", ""),
                 request.form.get("authority_ref", ""),
+                request.form.get("domain_rules", ""),
                 allow_overlap=allow_overlap,
             )
         else:
@@ -1931,6 +1941,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 request.form.get("formulation_slots", ""),
                 request.form.get("domain_group", ""),
                 request.form.get("authority_ref", ""),
+                request.form.get("domain_rules", ""),
                 allow_overlap=allow_overlap,
             )
         return redirect("/settings?tab=domains&domain_saved=1", code=303)

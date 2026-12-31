@@ -76,6 +76,7 @@ def init_schema(conn) -> None:
             worker_concurrency integer NOT NULL DEFAULT 3,
             max_attempts integer NOT NULL DEFAULT 3,
             auto_refine_rounds integer NOT NULL DEFAULT 2,
+            extract_mode text NOT NULL DEFAULT 'staged',
             version integer NOT NULL DEFAULT 1,
             updated_by text NOT NULL DEFAULT 'system',
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -104,6 +105,7 @@ def init_schema(conn) -> None:
             focus_hints text NOT NULL DEFAULT '',
             standard_metrics text NOT NULL DEFAULT '',
             formulation_slots text NOT NULL DEFAULT '',
+            domain_rules text NOT NULL DEFAULT '',
             created_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
 
@@ -206,6 +208,7 @@ def init_schema(conn) -> None:
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS worker_concurrency integer NOT NULL DEFAULT 3;
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 3;
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS auto_refine_rounds integer NOT NULL DEFAULT 2;
+        ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS extract_mode text NOT NULL DEFAULT 'staged';
         ALTER TABLE model_endpoints ADD COLUMN IF NOT EXISTS protocol text NOT NULL DEFAULT 'auto';
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS pre_delete_status text;
         ALTER TABLE materials ADD COLUMN IF NOT EXISTS deleted_by text;
@@ -215,6 +218,7 @@ def init_schema(conn) -> None:
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS authority_ref text NOT NULL DEFAULT '';
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS standard_metrics text NOT NULL DEFAULT '';
         ALTER TABLE domains ADD COLUMN IF NOT EXISTS formulation_slots text NOT NULL DEFAULT '';
+        ALTER TABLE domains ADD COLUMN IF NOT EXISTS domain_rules text NOT NULL DEFAULT '';
         ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
         ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS run_options jsonb NOT NULL DEFAULT '{}'::jsonb;
         ALTER TABLE rd_tasks ADD COLUMN IF NOT EXISTS reference_domains jsonb NOT NULL DEFAULT '[]'::jsonb;
@@ -317,6 +321,7 @@ def init_schema(conn) -> None:
             "关注高温热收缩率（130–180°C）、离子电导率、透气度与孔隙结构、电解液润湿与吸液率、机械穿刺/拉伸强度及循环/倍率服役表现",
             "隔膜总厚度 (μm)、基底厚度 (μm，仅涂覆/接枝路线)、涂层厚度 (μm，若原文仅给基底与总厚度可注明差值推算)、孔隙率 (%，严格区分基膜 substrate / 涂层 coating_layer / 复合隔膜 composite_separator)、平均孔径 (nm 或 μm)、透气度 (s/100 mL)、接触角 (°)、吸液率 (%)、离子电导率 (S cm^-1 或 mS cm^-1)、锂离子迁移数、热收缩率 (%，必标 MD/TD/area_based 口径与温度/保温时长)、SET 自熄时间 (s g^-1 或 s)、剥离强度 (N mm^-1 或 N m^-1)、涂层负载量 (mg cm^-2)、熔融/分解温度 (°C)、拉伸强度 (MPa)、穿刺强度 (N 或 gf)、初始放电容量 (mAh g^-1)、容量保持率 (%)、库仑效率 (%)、高倍率相对容量 (%)",
             "【通用要素】技术路线类别（表面涂覆 / 有机-无机共混复合 / 静电纺丝 / 化学接枝 / 相分离自支撑膜 / 凝胶复合膜）、材料体系家族、改性标签（modification_tags）；【独立测试体系（test_systems[]）】半电池/全电池/对称电池/离子电导率池的正极活性物质与集流体（如 LiCoO2/铝箔）、负极具体活性材料与集流体（如 MCMB/铜箔、石墨/铜箔、金属锂）、电解液组分浓度、电极厚度/面载量与测试倍率温区；【涂覆/接枝路线】基底材质与牌号/厚度/孔隙率、单/双面改性、改性层厚度、功能填料化学名·粒径(D50)/比表面积(BET)等物性(specs)与质量比/含量、粘结剂化学名·分子量(Mw)/粘度等物性(specs)与质量比/含量（严禁颠倒填料与粘结剂比例）、浆料溶剂组成与固液比；【自支撑复合/电纺路线】成膜聚合物基体与浓度/分子量(specs)、功能填料粒径与配比、成膜工艺参数（静电纺丝/NIPS 相分离/热亚胺化等，无独立基膜时无需强填基底）",
+            "1. 测试体系隔离：半电池/全电池/对称电池中的正极、负极活性物质、集流体与电解液必须归入 test_systems[]，严禁塞入隔膜样品的 ingredients[]。\n2. 测量对象口径：孔隙率与厚度必须严格区分 substrate（基膜）、coating_layer（涂层）与 composite_separator（复合隔膜），不得混用或模糊归类。\n3. 热收缩率口径：每条热收缩率 measurements[] 必须明确标注方向/面积口径（MD / TD / area_based）及测试温度与保温时长（如 150°C, 1 h）。\n4. 配方比例校验：涂覆浆料中功能填料（如 Al2O3/SiO2/勃姆石）与粘结剂（如 PVDF/PAA/CMC）的质量比或固含量比例严禁颠倒。",
         ),
         (
             "elastomer-compound",
@@ -327,6 +332,7 @@ def init_schema(conn) -> None:
             "关注硫化流变特性（ML/MH/ts2/t90）、门尼粘度、邵氏A硬度、拉伸强度与定伸应力（M100/M300）、断裂伸长率、撕裂强度、压缩永久变形、回弹性、溶胀率、交联密度及耐热空气/介质老化保留率",
             "门尼粘度 (MU)、最低转矩 ML (dN·m)、最高转矩 MH (dN·m)、焦烧时间 ts2 (min)、正硫化时间 t90 (min)、邵氏A硬度 (Shore A)、拉伸强度 (MPa)、100%定伸应力 M100 (MPa)、300%定伸应力 M300 (MPa)、断裂伸长率 (%)、撕裂强度 (kN/m 或 N/mm)、压缩永久变形 (%)、回弹性 (%)、溶胀率 (%)、交联密度 (mol cm^-3)、热空气/介质老化保留率 (%)",
             "【通用要素】技术路线类别（过氧化物硫化 / 硫黄硫化 / 混合硫化 / 弹性体发泡 / 表面改性）、材料体系家族（EPDM / VMQ硅橡胶 / BIIR·CIIR / EPDM-SBR共混 / NR等）；【配方槽位（phr）】原胶牌号与乙烯/丙烯/第三单体（ENB·DCPD）含量及门尼粘度（100°C/125°C）、补强与填充填料种类及份数（phr）、偶联剂（如硅烷）种类与 phr、硫化剂种类与有效含量（phr）、促进剂/助交联剂（phr）、活化剂（ZnO/硬脂酸等，phr）、操作油/增塑剂（phr）、防老剂（phr）、白色着色剂及其他助剂与用量（phr）；【混炼与硫化工艺】密炼/开炼温度与时间、一段模压硫化温度/时间/压力、二段后硫化温度/时间",
+            "1. 工艺与性能隔离：密炼/开炼温度时间、一段模压硫化温度/时间/压力及二段后硫化工艺参数必须归入样品或工艺的 process_params[]，严禁塞入性能结果 measurements[]。\n2. 助剂分列（phr）：ZnO、硬脂酸、防老剂、促进剂、硫化剂、操作油及填料等配合剂须逐项分列于 ingredients[]，并统一保留 phr 份数单位。\n3. 硫化与老化条件：不同硫化体系（过氧化物硫化 / 硫黄硫化 / 混合硫化）必须清晰区分；力学与压缩永久变形等指标须明确标注老化前（unaged）或热空气/介质老化后（aged）及老化温度时长。",
         ),
     ]
     old_names = ("", "隔膜涂层")
@@ -348,14 +354,14 @@ def init_schema(conn) -> None:
         "基底材质与牌号/厚度/孔隙率；改性方式（双面涂覆/单面涂覆/复合）；功能填料化学名、粒径与质量比/含量；粘结剂化学名与质量比/含量（严禁颠倒填料与粘结剂比例）；浆料溶剂组成与比例；电池测试须写明正极活性物质与集流体（如 LiCoO2/铝箔）、负极具体活性材料与集流体（如 MCMB 介相碳微球/铜箔、石墨/铜箔、金属锂，勿笼统写碳负极）、电解液组分浓度及电极厚度/面容量",
         "【通用要素】技术路线类别（表面涂覆 / 有机-无机共混复合 / 静电纺丝 / 化学接枝 / 相分离自支撑膜 / 凝胶复合膜）、材料体系家族、电池测试正极活性物质与集流体（如 LiCoO2/铝箔）、负极具体活性材料与集流体（如 MCMB 介相碳微球/铜箔、石墨/铜箔、金属锂，勿笼统写碳负极）、电解液组分浓度及电极厚度/面容量；【涂覆/接枝路线】基底材质与牌号/厚度/孔隙率、单/双面改性、改性层厚度、功能填料化学名·粒径与质量比/含量、粘结剂化学名与质量比/含量（严禁颠倒填料与粘结剂比例）、浆料溶剂组成与固液比；【自支撑复合/电纺路线】成膜聚合物基体与浓度、功能填料粒径与配比、成膜工艺参数（静电纺丝/NIPS 相分离/热亚胺化等，无独立基膜时无需强填基底）",
     )
-    for code, name, group, auth_ref, desc, hints, std_metrics, form_slots in defaults:
+    for code, name, group, auth_ref, desc, hints, std_metrics, form_slots, d_rules in defaults:
         conn.execute(
             """
             INSERT INTO domains (
                 domain_code, name, domain_group, authority_ref,
-                description, focus_hints, standard_metrics, formulation_slots
+                description, focus_hints, standard_metrics, formulation_slots, domain_rules
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (domain_code) DO UPDATE
                SET name = CASE WHEN domains.name = ANY(%s) THEN EXCLUDED.name ELSE domains.name END,
                    domain_group = CASE WHEN domains.domain_group = '' THEN EXCLUDED.domain_group ELSE domains.domain_group END,
@@ -363,7 +369,8 @@ def init_schema(conn) -> None:
                    description = CASE WHEN domains.description = ANY(%s) THEN EXCLUDED.description ELSE domains.description END,
                    focus_hints = CASE WHEN domains.focus_hints = ANY(%s) THEN EXCLUDED.focus_hints ELSE domains.focus_hints END,
                    standard_metrics = CASE WHEN domains.standard_metrics = ANY(%s) THEN EXCLUDED.standard_metrics ELSE domains.standard_metrics END,
-                   formulation_slots = CASE WHEN domains.formulation_slots = ANY(%s) THEN EXCLUDED.formulation_slots ELSE domains.formulation_slots END
+                   formulation_slots = CASE WHEN domains.formulation_slots = ANY(%s) THEN EXCLUDED.formulation_slots ELSE domains.formulation_slots END,
+                   domain_rules = CASE WHEN domains.domain_rules = '' THEN EXCLUDED.domain_rules ELSE domains.domain_rules END
             """,
             (
                 code,
@@ -374,6 +381,7 @@ def init_schema(conn) -> None:
                 hints,
                 std_metrics,
                 form_slots,
+                d_rules,
                 list(old_names),
                 list(old_descs),
                 list(old_hints),
@@ -531,6 +539,8 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
 
     raw_attempts = row.get("max_attempts")
     raw_refine = row.get("auto_refine_rounds")
+    raw_extract_mode = (row.get("extract_mode") or "").strip()
+    extract_mode = raw_extract_mode if raw_extract_mode in ("staged", "single") else "staged"
     result = {
         "provider_base_url": effective_url,
         "provider_base_url_source": url_source,
@@ -565,6 +575,7 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
                 int(DEFAULT_AUTO_REFINE_ROUNDS if raw_refine is None else raw_refine),
             ),
         ),
+        "extract_mode": extract_mode,
         "endpoints": endpoints,
         "enabled_endpoint_count": sum(1 for e in endpoints if e["enabled"]),
         "version": int(row.get("version") or 1),
@@ -706,6 +717,15 @@ def reset_agent_profile(conn, agent_key: str, *, actor: str) -> dict:
     return load_agent_profiles(conn)[agent_key]
 
 
+def _validate_extract_mode(extract_mode: str | None) -> str | None:
+    if extract_mode is None:
+        return None
+    mode = str(extract_mode).strip()
+    if mode not in ("staged", "single"):
+        raise ValueError("不支持的抽取模式，允许值为 staged 或 single")
+    return mode
+
+
 def save_runtime_globals(
     conn,
     *,
@@ -714,6 +734,7 @@ def save_runtime_globals(
     worker_concurrency: int = DEFAULT_WORKER_CONCURRENCY,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     auto_refine_rounds: int = DEFAULT_AUTO_REFINE_ROUNDS,
+    extract_mode: str | None = None,
     expected_version: int,
     actor: str,
 ) -> dict:
@@ -731,29 +752,58 @@ def save_runtime_globals(
         raise ValueError(
             f"自动修复轮数须在 {MIN_AUTO_REFINE_ROUNDS} 到 {MAX_AUTO_REFINE_ROUNDS} 之间"
         )
-    cur = conn.execute(
-        """
-        UPDATE model_settings
-           SET timeout_seconds = %s,
-               max_budget_usd = %s,
-               worker_concurrency = %s,
-               max_attempts = %s,
-               auto_refine_rounds = %s,
-               version = version + 1,
-               updated_by = %s,
-               updated_at = clock_timestamp()
-         WHERE singleton = true AND version = %s
-        """,
-        (
-            timeout_seconds,
-            max_budget_usd,
-            int(worker_concurrency),
-            int(max_attempts),
-            int(auto_refine_rounds),
-            actor,
-            expected_version,
-        ),
-    )
+    validated_mode = _validate_extract_mode(extract_mode)
+    if validated_mode is not None:
+        cur = conn.execute(
+            """
+            UPDATE model_settings
+               SET timeout_seconds = %s,
+                   max_budget_usd = %s,
+                   worker_concurrency = %s,
+                   max_attempts = %s,
+                   auto_refine_rounds = %s,
+                   extract_mode = %s,
+                   version = version + 1,
+                   updated_by = %s,
+                   updated_at = clock_timestamp()
+             WHERE singleton = true AND version = %s
+            """,
+            (
+                timeout_seconds,
+                max_budget_usd,
+                int(worker_concurrency),
+                int(max_attempts),
+                int(auto_refine_rounds),
+                validated_mode,
+                actor,
+                expected_version,
+            ),
+        )
+    else:
+        cur = conn.execute(
+            """
+            UPDATE model_settings
+               SET timeout_seconds = %s,
+                   max_budget_usd = %s,
+                   worker_concurrency = %s,
+                   max_attempts = %s,
+                   auto_refine_rounds = %s,
+                   extract_mode = COALESCE(NULLIF(extract_mode, ''), 'staged'),
+                   version = version + 1,
+                   updated_by = %s,
+                   updated_at = clock_timestamp()
+             WHERE singleton = true AND version = %s
+            """,
+            (
+                timeout_seconds,
+                max_budget_usd,
+                int(worker_concurrency),
+                int(max_attempts),
+                int(auto_refine_rounds),
+                actor,
+                expected_version,
+            ),
+        )
     if cur.rowcount != 1:
         raise ValueError("配置版本冲突，请刷新页面后重试")
     return load_model_settings(conn, include_secret=False)
@@ -930,6 +980,7 @@ def save_model_settings(
     worker_concurrency: int = DEFAULT_WORKER_CONCURRENCY,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     auto_refine_rounds: int = DEFAULT_AUTO_REFINE_ROUNDS,
+    extract_mode: str | None = None,
     expected_version: int,
     actor: str,
 ) -> dict:
@@ -950,72 +1001,53 @@ def save_model_settings(
         raise ValueError(
             f"自动修复轮数须在 {MIN_AUTO_REFINE_ROUNDS} 到 {MAX_AUTO_REFINE_ROUNDS} 之间"
         )
+    validated_mode = _validate_extract_mode(extract_mode)
 
     cipher_param = (
         _fernet(conn).encrypt(api_key.strip().encode("utf-8")) if api_key.strip() else None
     )
+    set_clauses = [
+        "provider_base_url = %s",
+        "model = %s",
+        "proxy_url = %s",
+        "timeout_seconds = %s",
+        "max_budget_usd = %s",
+        "worker_concurrency = %s",
+        "max_attempts = %s",
+        "auto_refine_rounds = %s",
+        "version = version + 1",
+        "updated_by = %s",
+        "updated_at = clock_timestamp()",
+    ]
+    params: list = [
+        url,
+        model_name,
+        proxy,
+        timeout_seconds,
+        max_budget_usd,
+        int(worker_concurrency),
+        int(max_attempts),
+        int(auto_refine_rounds),
+        actor,
+    ]
     if cipher_param is not None:
-        cur = conn.execute(
-            """
-            UPDATE model_settings
-               SET provider_base_url = %s,
-                   api_key_ciphertext = %s,
-                   model = %s,
-                   proxy_url = %s,
-                   timeout_seconds = %s,
-                   max_budget_usd = %s,
-                   worker_concurrency = %s,
-                   max_attempts = %s,
-                   auto_refine_rounds = %s,
-                   version = version + 1,
-                   updated_by = %s,
-                   updated_at = clock_timestamp()
-             WHERE singleton = true AND version = %s
-            """,
-            (
-                url,
-                cipher_param,
-                model_name,
-                proxy,
-                timeout_seconds,
-                max_budget_usd,
-                int(worker_concurrency),
-                int(max_attempts),
-                int(auto_refine_rounds),
-                actor,
-                expected_version,
-            ),
-        )
+        set_clauses.insert(1, "api_key_ciphertext = %s")
+        params.insert(1, cipher_param)
+    if validated_mode is not None:
+        set_clauses.append("extract_mode = %s")
+        params.append(validated_mode)
     else:
-        cur = conn.execute(
-            """
-            UPDATE model_settings
-               SET provider_base_url = %s,
-                   model = %s,
-                   proxy_url = %s,
-                   timeout_seconds = %s,
-                   max_budget_usd = %s,
-                   worker_concurrency = %s,
-                   max_attempts = %s,
-                   auto_refine_rounds = %s,
-                   version = version + 1,
-                   updated_by = %s,
-                   updated_at = clock_timestamp()
-             WHERE singleton = true AND version = %s
-            """,
-            (
-                url,
-                model_name,
-                proxy,
-                timeout_seconds,
-                max_budget_usd,
-                int(worker_concurrency),
-                int(max_attempts),
-                int(auto_refine_rounds),
-                actor,
-                expected_version,
-            ),
-        )
+        set_clauses.append("extract_mode = COALESCE(NULLIF(extract_mode, ''), 'staged')")
+    params.append(expected_version)
+
+    cur = conn.execute(
+        f"""
+        UPDATE model_settings
+           SET {", ".join(set_clauses)}
+         WHERE singleton = true AND version = %s
+        """,
+        tuple(params),
+    )
     if cur.rowcount != 1:
         raise ValueError("配置版本冲突，请刷新页面后重试")
 
@@ -1110,6 +1142,7 @@ def create_domain(
     formulation_slots: str = "",
     domain_group: str = "",
     authority_ref: str = "",
+    domain_rules: str = "",
     *,
     allow_overlap: bool = False,
 ) -> dict:
@@ -1125,9 +1158,9 @@ def create_domain(
         """
         INSERT INTO domains (
             domain_code, name, domain_group, authority_ref,
-            description, focus_hints, standard_metrics, formulation_slots
+            description, focus_hints, standard_metrics, formulation_slots, domain_rules
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             code,
@@ -1138,6 +1171,7 @@ def create_domain(
             focus_hints.strip(),
             standard_metrics.strip(),
             formulation_slots.strip(),
+            domain_rules.strip(),
         ),
     )
     return get_domain(conn, code)
@@ -1153,6 +1187,7 @@ def update_domain(
     formulation_slots: str = "",
     domain_group: str = "",
     authority_ref: str = "",
+    domain_rules: str = "",
     *,
     allow_overlap: bool = False,
 ) -> dict:
@@ -1171,7 +1206,8 @@ def update_domain(
                description = %s,
                focus_hints = %s,
                standard_metrics = %s,
-               formulation_slots = %s
+               formulation_slots = %s,
+               domain_rules = %s
          WHERE domain_code = %s
         """,
         (
@@ -1182,6 +1218,7 @@ def update_domain(
             focus_hints.strip(),
             standard_metrics.strip(),
             formulation_slots.strip(),
+            domain_rules.strip(),
             code,
         ),
     )
