@@ -50,3 +50,6 @@
 - **结论**：Step A+（`R1–R10`）进一步完善 `ingredients[].properties[]` 结构化数值物性、`data_origin` 细分为 `text_reported`（正文报告）与 `vendor_spec`（厂商/材料规格）、`measurements[]` 的 `value_num` / `is_approx` / `uncertainty` / `replicates`、独立 `observations[]` 表征观察实体以及 `findings[].evidence_quality` 6 维证据质量；前端素材详情页重构 Tab 1 为全宽 `.sample-card`、优化 `.meas-table` 消灭 1440×900 视口右侧裁切、新增 Tab 3 → Tab 2 `Mxx`/`OBSxx` 一键跨 Tab 跳转高亮，并保证编辑保存零字段丢失。
 - **结论**：新增 `material_brain/curated_fusion.py` 与 CLI 子命令 `refusion-audit` / `refusion-run` / `refusion-apply`，支持精修 Excel 与 PDF/SI 双源重融审计、批量对比与 SHA256 校验幂等回写。
 - **结论**：Step B/L3 与 Step C/L4 暂缓，待 Step A 数据复盘后再定。
+
+## 13. 只读安全版后端确定性定量建模与 RAS 置换审计
+- **结论**：定量建模不开放 Agent 代码执行权限（保持 `ALLOWED_SANDBOX_TOOLS = ("Read", "Grep", "Glob")` 只读红线），统一由 `material_brain/modeling.py` 在后端确定性运行（剔除 `model_predicted` 目标值、论文级 `GroupKFold`、`Pipeline` 内插补缩放、4 次 RAS 标签置换审计与 8 次 Bootstrap 不确定性），将精简结果 `source/model_insights.md` 注入 `rd_plan` 只读沙箱（未通过审计显式扣留预测），并通过 `model-audit` CLI 提供存量可建模性诊断与审计报告。
