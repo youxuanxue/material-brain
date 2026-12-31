@@ -142,6 +142,33 @@ def canonicalize_value_and_unit(
     return num_val, u
 
 
+# SSOT scale conversions between canonical units already normalized by _UNIT_MAP.
+CANONICAL_SCALE_TO_BASE: dict[str, tuple[str, float]] = {
+    "S/cm": ("S/cm", 1.0),
+    "mS/cm": ("S/cm", 1e-3),
+    "S/m": ("S/cm", 1e-2),
+    "nm": ("μm", 1e-3),
+    "μm": ("μm", 1.0),
+    "mm": ("μm", 1e3),
+    "cm": ("μm", 1e4),
+    "s": ("s", 1.0),
+    "min": ("s", 60.0),
+    "h": ("s", 3600.0),
+    "Pa": ("MPa", 1e-6),
+    "kPa": ("MPa", 1e-3),
+    "MPa": ("MPa", 1.0),
+    "GPa": ("MPa", 1e3),
+}
+
+
+def scale_to_canonical_unit(num_val: float | None, norm_unit: str) -> tuple[float | None, str]:
+    """Scale compatible canonical units to a common base unit (e.g. mS/cm -> S/cm, h -> s)."""
+    if num_val is not None and norm_unit in CANONICAL_SCALE_TO_BASE:
+        base_u, factor = CANONICAL_SCALE_TO_BASE[norm_unit]
+        return num_val * factor, base_u
+    return num_val, norm_unit
+
+
 def _format_ingredient_entry(ing: dict) -> str:
     name = str(ing.get("name") or "").strip()
     grade = str(ing.get("grade") or "").strip()

@@ -110,6 +110,12 @@ def _compute_ndcg_at_k(
     return float(dcg / idcg) if idcg > 0.0 else 0.0
 
 
+def _scale_feature_value(val: float, raw_unit: str) -> tuple[float, str]:
+    norm_u = export.normalize_unit(raw_unit)
+    scaled_val, scaled_u = export.scale_to_canonical_unit(val, norm_u)
+    return (float(scaled_val) if scaled_val is not None else val), scaled_u
+
+
 def _extract_sample_features(sample: dict[str, Any]) -> dict[str, float]:
     """Extract deterministic numeric and presence features from a merged sample record."""
     feats: dict[str, float] = {}
@@ -121,7 +127,9 @@ def _extract_sample_features(sample: dict[str, Any]) -> dict[str, float]:
         feats[f"ing_has::{name}"] = 1.0
         amt = _parse_leading_number(str(ing.get("amount_text") or ""))
         if amt is not None:
-            feats[f"ing_amt::{name}"] = amt
+            scaled_amt, scaled_u = _scale_feature_value(amt, str(ing.get("unit") or ""))
+            amt_key = f"ing_amt::{name} [{scaled_u}]" if scaled_u else f"ing_amt::{name}"
+            feats[amt_key] = scaled_amt
         for prop_item in ing.get("properties") or []:
             if not isinstance(prop_item, dict):
                 continue
@@ -134,7 +142,13 @@ def _extract_sample_features(sample: dict[str, Any]) -> dict[str, float]:
             else:
                 p_val = _parse_leading_number(str(prop_item.get("value_text") or ""))
             if p_val is not None:
-                feats[f"ing_prop::{name}::{p_name}"] = p_val
+                scaled_pv, scaled_pu = _scale_feature_value(p_val, str(prop_item.get("unit") or ""))
+                prop_key = (
+                    f"ing_prop::{name}::{p_name} [{scaled_pu}]"
+                    if scaled_pu
+                    else f"ing_prop::{name}::{p_name}"
+                )
+                feats[prop_key] = scaled_pv
 
     for pp in sample.get("process_params") or []:
         param = _norm_key(str(pp.get("param") or ""))
@@ -143,8 +157,10 @@ def _extract_sample_features(sample: dict[str, Any]) -> dict[str, float]:
         stage = _norm_key(str(pp.get("stage") or ""))
         p_val = _parse_leading_number(str(pp.get("value_text") or ""))
         if p_val is not None:
-            key = f"proc::{stage}::{param}" if stage else f"proc::{param}"
-            feats[key] = p_val
+            scaled_pv, scaled_pu = _scale_feature_value(p_val, str(pp.get("unit") or ""))
+            base_key = f"proc::{stage}::{param}" if stage else f"proc::{param}"
+            key = f"{base_key} [{scaled_pu}]" if scaled_pu else base_key
+            feats[key] = scaled_pv
 
     route = _norm_key(str(sample.get("process_route") or ""))
     if route:
@@ -282,6 +298,7 @@ def extract_domain_modeling_dataset(
             raw_unit = str(meas.get("unit") or "").strip() or extracted_u
             norm_u = export.normalize_unit(raw_unit)
             canon_val, canon_u = export.canonicalize_value_and_unit(num_val, norm_u, metric=m_name)
+            canon_val, canon_u = export.scale_to_canonical_unit(canon_val, canon_u)
             if canon_val is not None and math.isfinite(canon_val):
                 diag["parseable_numeric"] += 1
                 if (mid, sid) in samples_map:
@@ -357,11 +374,9 @@ def extract_domain_modeling_dataset(
     }
 
 
-def diagnose_domain_ml_readiness(
-    materials: list[dict], *, domain_code: str = "", top_k_metrics: int = 12
-) -> dict[str, Any]:
-    """Diagnose domain stock data readiness for deterministic quantitative modeling."""
-    ds = extract_domain_modeling_dataset(materials, domain_code=domain_code)
+def _diagnose_from_dataset(ds: dict[str, Any], *, top_k_metrics: int = 12) -> dict[str, Any]:
+    """Build ML readiness diagnostics from a pre-extracted modeling dataset."""
+    domain_code = str(ds.get("domain_code") or "")
     cov = ds["coverage"]
     metric_rows: list[dict[str, Any]] = []
     for m_name, info in ds["metrics"].items():
@@ -430,6 +445,14 @@ def diagnose_domain_ml_readiness(
         "modelable_metrics": modelable_metrics,
         "missing_bottlenecks": bottlenecks,
     }
+
+
+def diagnose_domain_ml_readiness(
+    materials: list[dict], *, domain_code: str = "", top_k_metrics: int = 12
+) -> dict[str, Any]:
+    """Diagnose domain stock data readiness for deterministic quantitative modeling."""
+    ds = extract_domain_modeling_dataset(materials, domain_code=domain_code)
+    return _diagnose_from_dataset(ds, top_k_metrics=top_k_metrics)
 
 
 def _build_pipelines(random_state: int) -> dict[str, Pipeline]:
@@ -574,7 +597,9 @@ def fit_and_audit_metric(
 
     oof_sp = best_scores["oof_spearman"]
     audit_passed = bool(
-        (perm_mean_spearman < 0.25) and (oof_sp >= 0.25) and (oof_sp > perm_mean_spearman + 0.15)
+        (perm_mean_spearman < 0.25)
+        and (oof_sp >= 0.25)
+        and (oof_sp > max(0.0, perm_mean_spearman) + 0.15)
     )
 
     drivers: list[dict[str, Any]] = []
@@ -679,7 +704,7 @@ def render_model_insights_markdown(
 ) -> str:
     """Render concise read-only modeling & RAS audit insights (<= 80 lines) for rd_plan sandbox."""
     ds = extract_domain_modeling_dataset(materials, domain_code=domain_code)
-    readiness = diagnose_domain_ml_readiness(materials, domain_code=domain_code)
+    readiness = _diagnose_from_dataset(ds)
     title_domain = domain_name or domain_code or "当前领域"
 
     lines: list[str] = [
@@ -746,14 +771,13 @@ def render_model_insights_markdown(
                     f"{res.get('reason', '已扣留预测')}。"
                 )
 
-    lines.extend(
-        [
-            "",
-            "## 3. 使用边界提示",
-            "- 以上定量模型与排序分仅作辅助参考，严禁直接替代机理判断与实验验证；未通过 RAS 审计的指标已显式扣留预测，请优先依据原始文献与对照实验设计方案。",
-        ]
-    )
-    return "\n".join(lines[:80])
+    footer_lines = [
+        "",
+        "## 3. 使用边界提示",
+        "- 以上定量模型与排序分仅作辅助参考，严禁直接替代机理判断与实验验证；未通过 RAS 审计的指标已显式扣留预测，请优先依据原始文献与对照实验设计方案。",
+    ]
+    max_body_lines = max(0, 80 - len(footer_lines))
+    return "\n".join(lines[:max_body_lines] + footer_lines)
 
 
 def audit_domain_modeling(
@@ -762,9 +786,9 @@ def audit_domain_modeling(
     """Run domain ML readiness diagnosis and RAS procedure audits for CLI usage."""
     from . import db
 
-    materials = db._confirmed_materials(conn, domain_code=domain_code)
+    materials = db.list_confirmed_domain_materials(conn, domain_code)
     ds = extract_domain_modeling_dataset(materials, domain_code=domain_code)
-    readiness = diagnose_domain_ml_readiness(materials, domain_code=domain_code)
+    readiness = _diagnose_from_dataset(ds)
     if metric.strip():
         target_list = [metric.strip()]
     else:

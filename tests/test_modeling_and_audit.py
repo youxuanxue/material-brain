@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -119,9 +118,9 @@ def _make_synthetic_materials(
                     "unit_id": "U1",
                     "sample_id": "S1",
                     "metric": metric,
-                    "value_text": "0.001",
-                    "value_num": 0.001,
-                    "unit": "S/m",
+                    "value_text": "99.0",
+                    "value_num": 99.0,
+                    "unit": "Ω",
                     "conditions": "25°C",
                     "data_origin": "table_measured",
                     "locator_ids": ["L1"],
@@ -177,9 +176,11 @@ def test_diagnose_ml_readiness_and_exclude_model_predicted():
     assert ds["n_samples"] == 18
     assert ds["excluded_model_predicted_count"] == 6
     m_info = ds["metrics"]["离子电导率"]
-    assert m_info["dominant_unit"] == "mS/cm"
+    # Compatible conductivity units (mS/cm, S/cm, S/m) scale to canonical S/cm while incompatible Ω is isolated
+    assert m_info["dominant_unit"] == "S/cm"
     assert m_info["n_samples"] == 18
-    assert all(rec["y"] < 50.0 for rec in m_info["records"])
+    assert "Ω" in m_info["unit_counts"]
+    assert all(rec["y"] < 0.05 for rec in m_info["records"])
 
     diag = modeling.diagnose_domain_ml_readiness(mats, domain_code="separator-coating")
     assert diag["n_materials"] == 6
@@ -370,22 +371,18 @@ def test_model_audit_cli(monkeypatch, capsys):
         yield object()
 
     monkeypatch.setattr(db, "connect", fake_connect)
-    monkeypatch.setattr(db, "_confirmed_materials", lambda conn, domain_code="": mats)
+    monkeypatch.setattr(db, "list_confirmed_domain_materials", lambda conn, domain_code="": mats)
 
-    monkeypatch.setattr(
-        sys,
-        "argv",
+    cli_main.main(
         [
-            "material_brain",
             "model-audit",
             "--domain",
             "separator-coating",
             "--metric",
             "离子电导率",
             "--json",
-        ],
+        ]
     )
-    cli_main.main()
     out_json = capsys.readouterr().out
     payload = json.loads(out_json)
     assert payload["domain_code"] == "separator-coating"
@@ -393,12 +390,7 @@ def test_model_audit_cli(monkeypatch, capsys):
     assert len(payload["audits"]) == 1
     assert payload["audits"][0]["procedure_audit_passed"] is True
 
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["material_brain", "model-audit", "--domain", "separator-coating"],
-    )
-    cli_main.main()
+    cli_main.main(["model-audit", "--domain", "separator-coating"])
     out_text = capsys.readouterr().out
     assert "model-audit(separator-coating)" in out_text
     assert "PASS" in out_text
@@ -439,3 +431,83 @@ def test_sparse_numeric_feature_survives_bootstrap_and_group_kfold():
     tiny_res = modeling.fit_and_audit_metric(tiny_ds, "离子电导率", min_samples=1, min_papers=1)
     assert tiny_res["status"] == "insufficient_data"
     assert tiny_res["procedure_audit_passed"] is False
+
+
+def test_compatible_units_unify_and_incompatible_feature_units_isolate():
+    # Half papers report ionic conductivity in mS/cm, half in S/cm -> must unify into S/cm without dropping papers
+    mats_ms = _make_synthetic_materials(
+        n_papers=3,
+        samples_per_paper=3,
+        metric="离子电导率",
+        unit="mS/cm",
+        mode="signal_higher",
+        seed=11,
+    )
+    mats_s = _make_synthetic_materials(
+        n_papers=3,
+        samples_per_paper=3,
+        metric="离子电导率",
+        unit="S/cm",
+        mode="signal_higher",
+        seed=12,
+    )
+    for idx, m in enumerate(mats_s):
+        m["material_id"] = f"MAT-S-{idx + 1:03d}"
+        for meas in m["three_layer_draft"]["measurements"]:
+            meas["value_num"] = round(float(meas["value_num"]) * 1e-3, 6)
+            meas["value_text"] = str(meas["value_num"])
+        # Mix incompatible ingredient unit (phr vs wt%) and compatible time unit (h vs min)
+        for s in m["three_layer_draft"]["study_units"][0]["samples"]:
+            s["ingredients"][0]["unit"] = "phr"
+            s["process_params"].append(
+                {"stage": "烘干", "param": "烘干时间", "value_text": "12", "unit": "h"}
+            )
+    for m in mats_ms:
+        for s in m["three_layer_draft"]["study_units"][0]["samples"]:
+            s["process_params"].append(
+                {"stage": "烘干", "param": "烘干时间", "value_text": "30", "unit": "min"}
+            )
+
+    combined = mats_ms + mats_s
+    ds = modeling.extract_domain_modeling_dataset(combined, domain_code="separator-coating")
+    m_info = ds["metrics"]["离子电导率"]
+    assert m_info["dominant_unit"] == "S/cm"
+    assert m_info["n_papers"] == 6
+    assert m_info["n_samples"] == 18
+
+    sample_ms = ds["samples"][("MAT-001", "S1")]["features"]
+    sample_s = ds["samples"][("MAT-S-001", "S1")]["features"]
+    # Incompatible ingredient units stay separate
+    assert "ing_amt::Al2O3 [wt%]" in sample_ms and "ing_amt::Al2O3 [phr]" not in sample_ms
+    assert "ing_amt::Al2O3 [phr]" in sample_s and "ing_amt::Al2O3 [wt%]" not in sample_s
+    # Compatible process time units unify into seconds
+    assert sample_ms["proc::烘干::烘干时间 [s]"] == 1800.0
+    assert sample_s["proc::烘干::烘干时间 [s]"] == 43200.0
+
+
+def test_markdown_footer_preserved_under_80_line_cap():
+    mats = _make_synthetic_materials(
+        n_papers=6,
+        samples_per_paper=4,
+        metric="离子电导率",
+        unit="mS/cm",
+        mode="signal_higher",
+        seed=42,
+    )
+    # Add 30 extra metrics to force > 80 raw lines before capping
+    for m in mats:
+        base_meas = list(m["three_layer_draft"]["measurements"])
+        for k in range(30):
+            for bm in base_meas:
+                extra = dict(bm)
+                extra["measurement_id"] = f"{bm['measurement_id']}_E{k}"
+                extra["metric"] = f"扩展指标_{k:02d}"
+                m["three_layer_draft"]["measurements"].append(extra)
+
+    md = modeling.render_model_insights_markdown(
+        mats, domain_code="separator-coating", domain_name="电池隔膜", max_metrics=30
+    )
+    lines = md.splitlines()
+    assert len(lines) <= 80
+    assert "## 3. 使用边界提示" in lines
+    assert "严禁直接替代机理判断与实验验证" in lines[-1]

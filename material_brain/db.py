@@ -206,6 +206,20 @@ def init_schema(conn) -> None:
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
 
+        CREATE TABLE IF NOT EXISTS hitl_revisions (
+            revision_event_id text PRIMARY KEY,
+            target_kind text NOT NULL,
+            target_id text NOT NULL,
+            domain_code text NOT NULL DEFAULT '',
+            action_type text NOT NULL,
+            instruction text NOT NULL DEFAULT '',
+            diff_summary jsonb NOT NULL DEFAULT '{}'::jsonb,
+            actor text NOT NULL DEFAULT 'researcher',
+            created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
+        CREATE INDEX IF NOT EXISTS idx_hitl_revisions_domain_time ON hitl_revisions(domain_code, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_hitl_revisions_target ON hitl_revisions(target_kind, target_id, created_at DESC);
+
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS proxy_url text NOT NULL DEFAULT '';
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS worker_concurrency integer NOT NULL DEFAULT 3;
         ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 3;
@@ -2833,3 +2847,88 @@ def list_cost_ledger(
         "per_page": safe_per_page,
         "total_pages": total_pages,
     }
+
+
+HITL_TARGET_KINDS = ("material", "rd_task")
+HITL_ACTION_TYPES = ("inline_edit", "confirm_with_edit", "nl_revise")
+
+
+def record_hitl_revision(
+    conn,
+    *,
+    target_kind: str,
+    target_id: str,
+    domain_code: str,
+    action_type: str,
+    instruction: str = "",
+    diff_summary: dict | None = None,
+    actor: str = "researcher",
+) -> str:
+    """Persist a single HITL revision event for offline RSI attribution."""
+    tk = str(target_kind or "").strip()
+    if tk not in HITL_TARGET_KINDS:
+        raise ValueError(f"不支持的 HITL target_kind: {tk}")
+    at = str(action_type or "").strip()
+    if at not in HITL_ACTION_TYPES:
+        raise ValueError(f"不支持的 HITL action_type: {at}")
+    tid = str(target_id or "").strip()
+    if not tid:
+        raise ValueError("target_id 不能为空")
+    event_id = f"hitl_{uuid4().hex[:16]}"
+    conn.execute(
+        """
+        INSERT INTO hitl_revisions (
+            revision_event_id, target_kind, target_id, domain_code,
+            action_type, instruction, diff_summary, actor
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            event_id,
+            tk,
+            tid,
+            str(domain_code or "").strip(),
+            at,
+            str(instruction or "").strip(),
+            Jsonb(diff_summary if isinstance(diff_summary, dict) else {}),
+            str(actor or "researcher").strip() or "researcher",
+        ),
+    )
+    return event_id
+
+
+def list_hitl_revisions(
+    conn,
+    *,
+    domain_code: str = "",
+    target_kind: str = "",
+    since_ts=None,
+    limit: int = 200,
+) -> list[dict]:
+    """List HITL revision events filtered by domain, target kind, and optional watermark."""
+    clauses: list[str] = []
+    params: list[object] = []
+    if domain_code:
+        clauses.append("domain_code = %s")
+        params.append(domain_code.strip())
+    if target_kind:
+        clauses.append("target_kind = %s")
+        params.append(target_kind.strip())
+    if since_ts:
+        clauses.append("created_at > %s")
+        params.append(since_ts)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    safe_limit = max(1, min(1000, int(limit or 200)))
+    params.append(safe_limit)
+    rows = conn.execute(
+        f"""
+        SELECT revision_event_id, target_kind, target_id, domain_code,
+               action_type, instruction, diff_summary, actor, created_at
+          FROM hitl_revisions
+         {where_sql}
+         ORDER BY created_at DESC, revision_event_id DESC
+         LIMIT %s
+        """,
+        tuple(params),
+    ).fetchall()
+    return [dict(r) for r in rows]
