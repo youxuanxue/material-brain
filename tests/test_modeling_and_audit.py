@@ -402,3 +402,40 @@ def test_model_audit_cli(monkeypatch, capsys):
     out_text = capsys.readouterr().out
     assert "model-audit(separator-coating)" in out_text
     assert "PASS" in out_text
+
+
+def test_sparse_numeric_feature_survives_bootstrap_and_group_kfold():
+    mats = _make_synthetic_materials(
+        n_papers=6,
+        samples_per_paper=4,
+        metric="离子电导率",
+        unit="mS/cm",
+        mode="signal_higher",
+        seed=123,
+    )
+    # Add a sparse numeric ingredient present in only 2 samples of paper 1
+    p1_samples = mats[0]["three_layer_draft"]["study_units"][0]["samples"]
+    p1_samples[0]["ingredients"].append(
+        {"name": "SiO2", "role": "功能填料", "amount_text": "1.5", "unit": "wt%"}
+    )
+    p1_samples[1]["ingredients"].append(
+        {"name": "SiO2", "role": "功能填料", "amount_text": "3.0", "unit": "wt%"}
+    )
+
+    ds = modeling.extract_domain_modeling_dataset(mats, domain_code="separator-coating")
+    res = modeling.fit_and_audit_metric(ds, "离子电导率")
+    assert res["procedure_audit_passed"] is True
+    assert res["n_features"] >= 1
+    assert len(res["feature_drivers"]) >= 1
+
+    md = modeling.render_model_insights_markdown(
+        mats, domain_code="separator-coating", domain_name="电池隔膜"
+    )
+    assert "通过 RAS 审计" in md
+    assert len(md.splitlines()) <= 80
+
+    # Also verify min_papers=1 is safely guarded to >= 2 for GroupKFold
+    tiny_ds = modeling.extract_domain_modeling_dataset(mats[:1], domain_code="separator-coating")
+    tiny_res = modeling.fit_and_audit_metric(tiny_ds, "离子电导率", min_samples=1, min_papers=1)
+    assert tiny_res["status"] == "insufficient_data"
+    assert tiny_res["procedure_audit_passed"] is False

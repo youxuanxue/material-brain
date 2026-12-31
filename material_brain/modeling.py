@@ -436,14 +436,14 @@ def _build_pipelines(random_state: int) -> dict[str, Pipeline]:
     return {
         "ridge": Pipeline(
             [
-                ("imputer", SimpleImputer(strategy="median")),
+                ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
                 ("scaler", StandardScaler()),
                 ("model", Ridge(alpha=1.0)),
             ]
         ),
         "extra_trees": Pipeline(
             [
-                ("imputer", SimpleImputer(strategy="median")),
+                ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
                 (
                     "model",
                     ExtraTreesRegressor(
@@ -488,7 +488,8 @@ def fit_and_audit_metric(
         if m_info is not None
         else schemas.infer_metric_direction(norm_metric or metric)
     )
-    if not m_info or m_info["n_samples"] < min_samples or m_info["n_papers"] < min_papers:
+    effective_min_papers = max(2, min_papers)
+    if not m_info or m_info["n_samples"] < min_samples or m_info["n_papers"] < effective_min_papers:
         n_s = m_info["n_samples"] if m_info else 0
         n_p = m_info["n_papers"] if m_info else 0
         return {
@@ -500,7 +501,7 @@ def fit_and_audit_metric(
             "status": "insufficient_data",
             "procedure_audit_passed": False,
             "predictions_withheld": True,
-            "reason": f"样本或论文数不足（当前 {n_s} 样品 / {n_p} 篇，要求 >= {min_samples} 样品且 >= {min_papers} 篇）",
+            "reason": f"样本或论文数不足（当前 {n_s} 样品 / {n_p} 篇，要求 >= {min_samples} 样品且 >= {effective_min_papers} 篇）",
             "feature_drivers": [],
             "exploration_hints": [],
         }
