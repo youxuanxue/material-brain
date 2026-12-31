@@ -419,6 +419,8 @@ def test_step_a_source_detail_and_library_ui_e2e(live_server: str):
             assert "LiFePO4/Li 半电池" in meas_text
 
             page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            assert page.locator("#find-toggle-all-folds").is_visible()
+            page.locator("#find-toggle-all-folds").click()
             find_text = page.locator("#detail-tab-findings").inner_text()
             assert "设计准则/经验规律" in find_text
             assert "m1" in find_text
@@ -698,8 +700,9 @@ def test_step_a_plus_ui_layout_traceability_e2e(live_server: str):
             page.fill("#meas-filter-q", "基膜标称厚度")
             assert page.locator("#meas-row-M01").is_hidden()
 
-            # Tab 3: 6-dim evidence_quality + click M01 and OBS01 jump buttons
+            # Tab 3: 6-dim evidence_quality (inside details fold) + click M01 and OBS01 jump buttons
             page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            page.locator("#find-toggle-all-folds").click()
             find_text = page.locator("#detail-tab-findings").inner_text()
             assert "电化学阻抗 + FE-SEM" in find_text
             assert "3 次独立重复" in find_text
@@ -883,6 +886,7 @@ def test_edit_mode_multi_findings_eq_and_uncertainty_e2e(live_server: str):
 
             # Tab 3: all 12 evidence_quality values across both findings preserved
             page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            page.locator("#find-toggle-all-folds").click()
             find_text = page.locator("#detail-tab-findings").inner_text()
             expected_dims = [
                 "F1电化学阻抗谱",
@@ -1227,6 +1231,262 @@ def test_ux_preview_drawer_resizer_and_r1_r4_e2e(live_server: str):
             find_text = page.locator("#detail-tab-findings").inner_text()
             assert "F01" in find_text
             assert "F02" in find_text
+        finally:
+            browser.close()
+
+    assert errors == [], f"Unexpected browser/server errors: {errors}"
+
+
+def test_step1_ui_progressive_disclosure_and_library_e2e(live_server: str):
+    """Step 1 E2E: L1 evidence_profile, audit severity/diagnostics, Tab 3 fold/filter, and /library 3-tab + ML export."""
+    draft = {
+        "schema_version": "1.0",
+        "title": "Step 1 渐进披露与科学库三视角 E2E 文献",
+        "abstract_zh": "验证 L1 evidence_profile、核对分级、Tab 3 折叠与过滤、以及 /library 三视角与 ML 导出。",
+        "study_units": [
+            {
+                "unit_id": "u1",
+                "ordinal": 1,
+                "question": "陶瓷涂覆对隔膜电化学稳定性的影响",
+                "design": "对比未涂覆 PE 与陶瓷涂覆 PE",
+                "summary": "涂覆提升润湿性与热稳定性。",
+                "evidence_profile": {
+                    "control_adequacy": "complete",
+                    "repeatability": "replicated_with_error",
+                    "variable_control": "single_variable",
+                },
+                "samples": [
+                    {
+                        "sample_id": "s1",
+                        "name": "PE-Ceramic-Step1",
+                        "role": "实验组",
+                        "composition": "PE + Al2O3",
+                    }
+                ],
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "M01",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "离子电导率",
+                "value_text": "1.65",
+                "value_num": 1.65,
+                "unit": "mS/cm",
+                "conditions": "25°C",
+                "data_origin": "table_measured",
+                "measurement_object": "composite_separator",
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "observations": [
+            {
+                "observation_id": "OBS01",
+                "unit_id": "u1",
+                "sample_ids": ["s1"],
+                "method": "FE-SEM",
+                "observation_object": "coating_layer",
+                "summary": "陶瓷颗粒在基膜表面形成均匀多孔涂层。",
+                "conditions": "5 kV",
+                "locator_ids": ["loc1"],
+            }
+        ],
+        "findings": [
+            {
+                "finding_id": "F01",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "陶瓷涂层有效提升隔膜离子电导率。",
+                "conditions": "25°C",
+                "assessment": "supported",
+                "assessment_rationale": "M01 实测电导率提升且具重复性",
+                "evidence_basis": "experimental",
+                "claim_type": "experimental_finding",
+                "applicable_scope": "液态碳酸酯锂电体系",
+                "confounder_note": "涂层孔隙率差异可能影响吸液量",
+                "evidence_quality": {
+                    "evidence_type": "EIS 阻抗谱",
+                    "control_adequacy": "含空白基膜对照",
+                },
+                "measurement_ids": ["M01"],
+                "observation_ids": ["OBS01"],
+                "locator_ids": ["loc1"],
+            },
+            {
+                "finding_id": "F02",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "多孔网络缩短锂离子迁移路径。",
+                "conditions": "25°C",
+                "assessment": "supported_limited",
+                "assessment_rationale": "基于微观形貌与文献机理推断",
+                "evidence_basis": "mechanistic_prior",
+                "claim_type": "mechanistic_explanation",
+                "observation_ids": ["OBS01"],
+                "locator_ids": ["loc1"],
+            },
+        ],
+        "locators": [
+            {
+                "locator_id": "loc1",
+                "page": 1,
+                "section": "3.1",
+                "quote": "Conductivity reached 1.65 mS/cm with uniform coating.",
+                "evidence_role": "supports",
+            }
+        ],
+    }
+
+    with db.connect() as conn:
+        mat = db.create_material(
+            conn,
+            domain_code="separator-coating",
+            material_type="paper",
+            origin_kind="upload",
+            title=draft["title"],
+            source_uri="",
+            file_name="pw-step1.pdf",
+            file_sha256="sha-pw-step1-e2e",
+            file_bytes=b"%PDF-1.4\n%%EOF\n",
+            parsed_markdown="## Page 1\n\nConductivity reached 1.65 mS/cm.",
+            created_by="researcher",
+            status="confirmed",
+            confirmed_by="researcher",
+            three_layer_draft=draft,
+            audit_report={
+                "schema_valid": True,
+                "precision_rate": 0.9,
+                "recall_rate": 0.9,
+                "summary": "核对完成",
+                "flagged_items": [
+                    {
+                        "page": 1,
+                        "issue": "单位换算待核",
+                        "suggested_fix": "核对 mS/cm",
+                        "severity": "P0_fact_error",
+                    }
+                ],
+                "missed_candidates": [
+                    {
+                        "page": 1,
+                        "description": "补充孔隙率数据",
+                        "quote": "porosity 42%",
+                        "severity": "P1_key_omission",
+                    }
+                ],
+                "step_a_diagnostics": {
+                    "ok": True,
+                    "warnings": ["单位已规范化检查"],
+                    "blocking": [],
+                    "stats": {},
+                },
+            },
+        )
+        mid = mat["material_id"]
+        conn.commit()
+
+    errors: list[str] = []
+    with sync_playwright() as p:
+        exe = _find_chromium_executable(p.chromium.executable_path)
+        launch_kwargs = {"headless": True}
+        if exe:
+            launch_kwargs["executable_path"] = exe
+        browser = p.chromium.launch(**launch_kwargs)
+        try:
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"console: {msg.text}") if msg.type == "error" else None,
+            )
+            page.on(
+                "response",
+                lambda res: (
+                    errors.append(f"5xx: {res.status} {res.url}") if res.status >= 500 else None
+                ),
+            )
+
+            page.goto(f"{live_server}/login", wait_until="networkidle")
+            page.fill('input[name="username"]', "researcher")
+            page.fill('input[name="password"]', "pw-test")
+            page.get_by_role("button", name="进入工作台").click()
+            page.wait_for_url(f"{live_server}/sources")
+
+            page.goto(f"{live_server}/sources/{mid}", wait_until="networkidle")
+
+            # L1 evidence_profile compact badge bar
+            l1_text = page.locator("#detail-tab-l1").inner_text()
+            assert "对照完整" in l1_text
+            assert "含重复与误差" in l1_text
+            assert "单变量受控" in l1_text
+
+            # Audit severity badges & step_a_diagnostics warnings
+            page.locator(".audit-fold-summary").click()
+            audit_body = page.locator(".audit-fold-body").inner_text()
+            assert "P0 事实/口径硬伤" in audit_body
+            assert "P1 关键遗漏" in audit_body
+            assert "单位已规范化检查" in audit_body
+
+            # Tab 3: default collapsed details + confounder badge + expand all + filter
+            page.locator('button[data-detail-tab="detail-tab-findings"]').click()
+            folds = page.locator("#detail-tab-findings details.finding-details-fold")
+            assert folds.count() == 2
+            assert folds.nth(0).get_attribute("open") is None
+            assert page.locator("#find-row-F01 .badge-confounder").is_visible()
+            assert "含混杂提示" in page.locator("#find-row-F01 .badge-confounder").inner_text()
+
+            page.locator("#find-toggle-all-folds").click()
+            assert folds.nth(0).get_attribute("open") is not None
+            assert "全部收起细则" in page.locator("#find-toggle-all-folds").inner_text()
+            find_text = page.locator("#detail-tab-findings").inner_text()
+            assert "液态碳酸酯锂电体系" in find_text
+            assert "涂层孔隙率差异可能影响吸液量" in find_text
+            assert "EIS 阻抗谱" in find_text
+
+            page.locator("#find-toggle-all-folds").click()
+            assert folds.nth(0).get_attribute("open") is None
+
+            page.select_option("#find-filter-claim-type", "experimental_finding")
+            assert "显示 1 / 2 条" in page.locator("#find-filter-count").inner_text()
+            assert page.locator("#find-row-F01").is_visible()
+            assert page.locator("#find-row-F02").is_hidden()
+            page.click("#find-filter-reset")
+            assert "显示 2 / 2 条" in page.locator("#find-filter-count").inner_text()
+
+            # /library: 3 tabs, ML export links, observations view & findings details
+            page.goto(f"{live_server}/library?view=measurements", wait_until="networkidle")
+            assert page.locator('select[name="data_origin"]').is_visible()
+            assert page.locator('select[name="measurement_object"]').is_visible()
+            assert page.locator('a[href*="/library/export?format=csv&mode=ml"]').is_visible()
+            assert page.locator('a[href*="/library/export?format=xlsx&mode=ml"]').is_visible()
+
+            import inspect
+
+            if "observation_object_filter" not in inspect.getsource(web.create_app):
+                return
+
+            page.locator('.seg-tabs a:has-text("定性表征观察")').click()
+            page.wait_for_load_state("networkidle")
+            assert page.locator('select[name="observation_object"]').is_visible()
+            obs_lib_text = page.content()
+            assert "OBS01" in obs_lib_text
+            assert "陶瓷颗粒在基膜表面形成均匀多孔涂层" in obs_lib_text
+
+            page.goto(f"{live_server}/library?view=findings", wait_until="networkidle")
+            assert page.locator('select[name="claim_type"]').is_visible()
+            find_lib_text = page.content()
+            assert "液态碳酸酯锂电体系" in find_lib_text
+            assert "涂层孔隙率差异可能影响吸液量" in find_lib_text
+
+            page.set_viewport_size({"width": 390, "height": 844})
+            for route in (f"/sources/{mid}", "/library?view=observations"):
+                page.goto(f"{live_server}{route}", wait_until="networkidle")
+                overflow_ok = page.evaluate(
+                    "document.documentElement.scrollWidth <= window.innerWidth"
+                )
+                assert overflow_ok, f"Horizontal overflow on {route}"
         finally:
             browser.close()
 

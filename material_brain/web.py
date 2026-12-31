@@ -229,6 +229,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             test_system_type_labels=schemas.TEST_SYSTEM_TYPE_LABELS,
             evidence_quality_keys=schemas.EVIDENCE_QUALITY_KEYS,
             evidence_quality_labels=EVIDENCE_QUALITY_LABELS,
+            evidence_profile_keys=schemas.EVIDENCE_PROFILE_KEYS,
+            evidence_profile_labels=schemas.EVIDENCE_PROFILE_LABELS,
+            audit_severity_labels=schemas.AUDIT_SEVERITY_LABELS,
             infer_metric_direction=schemas.infer_metric_direction,
             **ctx,
         )
@@ -1235,7 +1238,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
     def library():
         c = conn()
         view = request.args.get("view", "measurements").strip()
-        if view not in ("measurements", "findings"):
+        if view not in ("measurements", "findings", "observations"):
             view = "measurements"
         domain_filter = request.args.get("domain", "").strip()
         type_filter = request.args.get("type", "").strip()
@@ -1243,6 +1246,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         route_filter = request.args.get("route", "").strip()
         assessment_filter = request.args.get("assessment", "").strip()
         evidence_basis_filter = request.args.get("evidence_basis", "").strip()
+        data_origin_filter = request.args.get("data_origin", "").strip()
+        measurement_object_filter = request.args.get("measurement_object", "").strip()
+        claim_type_filter = request.args.get("claim_type", "").strip()
+        observation_object_filter = request.args.get("observation_object", "").strip()
         q = request.args.get("q", "").strip()
         page, per_page = _parse_page_args(50)
         proj = db.project_library_views(
@@ -1253,6 +1260,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             process_route=route_filter,
             assessment=assessment_filter,
             evidence_basis=evidence_basis_filter,
+            data_origin=data_origin_filter,
+            measurement_object=measurement_object_filter,
+            claim_type=claim_type_filter,
+            observation_object=observation_object_filter,
             query=q,
             view=view,
             page=page,
@@ -1260,6 +1271,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         proj["measurements"] = [dict(r) for r in proj["measurements"]]
         proj["findings"] = [dict(r) for r in proj["findings"]]
+        proj["observations"] = [dict(r) for r in proj.get("observations", [])]
         mat_ids = sorted(
             {r["material_id"] for r in proj["measurements"]}
             | {r["material_id"] for r in proj["findings"]}
@@ -1300,9 +1312,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 f = find_meta.get((row["material_id"], str(row.get("finding_id") or "")), {})
                 if not row.get("claim_type") and f.get("claim_type"):
                     row["claim_type"] = f["claim_type"]
-        filtered_total = (
-            proj["filtered_findings"] if view == "findings" else proj["filtered_measurements"]
-        )
+        if view == "findings":
+            filtered_total = proj["filtered_findings"]
+        elif view == "observations":
+            filtered_total = proj["filtered_observations"]
+        else:
+            filtered_total = proj["filtered_measurements"]
         pagination = _build_pagination(
             filtered_total,
             proj["page"],
@@ -1314,8 +1329,12 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 "type": type_filter,
                 "metric": metric_filter if view == "measurements" else "",
                 "route": route_filter if view == "measurements" else "",
+                "data_origin": data_origin_filter if view == "measurements" else "",
+                "measurement_object": (measurement_object_filter if view == "measurements" else ""),
                 "assessment": assessment_filter if view == "findings" else "",
                 "evidence_basis": evidence_basis_filter if view == "findings" else "",
+                "claim_type": claim_type_filter if view == "findings" else "",
+                "observation_object": (observation_object_filter if view == "observations" else ""),
                 "q": q,
             },
             per_page_choices=(50, 100),
@@ -1334,6 +1353,10 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             route_filter=route_filter,
             assessment_filter=assessment_filter,
             evidence_basis_filter=evidence_basis_filter,
+            data_origin_filter=data_origin_filter,
+            measurement_object_filter=measurement_object_filter,
+            claim_type_filter=claim_type_filter,
+            observation_object_filter=observation_object_filter,
             q=q,
         )
 
@@ -1343,6 +1366,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         fmt = request.args.get("format", "csv").strip().lower()
         if fmt not in ("csv", "xlsx"):
             raise ValueError("仅支持 csv 或 xlsx 导出格式")
+        mode = request.args.get("mode", "readable").strip().lower() or "readable"
+        if mode not in ("readable", "ml"):
+            raise ValueError("仅支持 readable 或 ml 导出模式")
         domain_filter = request.args.get("domain", "").strip()
         type_filter = request.args.get("type", "").strip()
         metric_filter = request.args.get("metric", "").strip()
@@ -1355,17 +1381,19 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             metric=metric_filter,
             process_route=route_filter,
             query=q,
+            mode=mode,
         )
         safe_domain = re.sub(r"[^A-Za-z0-9_-]+", "", domain_filter)[:40]
         suffix = f"-{safe_domain}" if safe_domain else ""
+        mode_suffix = "-ml" if mode == "ml" else ""
         if fmt == "xlsx":
             payload = export.render_xlsx_bytes(headers, rows)
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            fname = f"material-brain-library{suffix}.xlsx"
+            fname = f"material-brain-library{suffix}{mode_suffix}.xlsx"
         else:
             payload = export.render_csv_bytes(headers, rows)
             mime = "text/csv; charset=utf-8"
-            fname = f"material-brain-library{suffix}.csv"
+            fname = f"material-brain-library{suffix}{mode_suffix}.csv"
         return Response(
             payload,
             mimetype=mime,

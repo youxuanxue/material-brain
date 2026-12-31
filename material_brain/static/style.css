@@ -1217,3 +1217,144 @@ input[type="number"].pdf-page-input {
   font-size: 11px;
   color: var(--muted);
 }
+
+/* Step 1: L1 evidence_profile compact badge bar */
+.evidence-profile-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+.evidence-profile-badge {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11.5px;
+}
+.evidence-profile-complete,
+.evidence-profile-replicated_with_error,
+.evidence-profile-single_variable {
+  background: #ecfdf3;
+  border-color: #bbf7d0;
+  color: #166534;
+}
+.evidence-profile-partial,
+.evidence-profile-replicated_no_error {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+.evidence-profile-none,
+.evidence-profile-multi_variable_coupled {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
+.ep-dim {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+/* Step 1: Tab 3 finding filter bar & progressive disclosure */
+.finding-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.finding-filter-bar select,
+.finding-filter-bar input[type="text"] {
+  width: auto;
+  min-width: 140px;
+  max-width: 100%;
+  margin-top: 0;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.finding-filter-bar input[type="text"] {
+  flex: 1 1 180px;
+}
+.finding-details-fold {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-sub);
+  padding: 6px 10px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.finding-details-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.finding-details-summary::marker,
+.finding-details-summary::-webkit-details-marker {
+  content: "";
+  display: none;
+}
+.finding-fold-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  font-size: 12px;
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+.finding-details-fold[open] .finding-fold-caret {
+  transform: rotate(90deg);
+}
+.finding-details-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.finding-detail-row {
+  margin-bottom: 4px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.finding-confounder-note {
+  color: #b45309;
+}
+.badge-confounder {
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  color: #c2410c;
+  font-size: 11px;
+}
+
+/* Step 1: Audit severity badges & diagnostics */
+.badge-sev-p0 {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+.badge-sev-p1 {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #b45309;
+}
+.badge-sev-p2 {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #475569;
+}
+.audit-diag-warnings {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: #b45309;
+  font-size: 13px;
+}

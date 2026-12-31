@@ -616,7 +616,10 @@
 <div class="split-view is-preview-collapsed{% if not is_pdf %} split-view-text{% endif %}">
   <div>
     {% if mat.audit_report %}
-    <details class="panel audit-fold" {% if mat.status == 'waiting_human' and audit_has_issues %}open{% endif %}>
+    {% set diag = mat.audit_report.get('step_a_diagnostics') or {} %}
+    {% set diag_warnings = diag.get('warnings') or [] %}
+    {% set sev_labels = audit_severity_labels|default({'P0_fact_error': 'P0 事实/口径硬伤', 'P1_key_omission': 'P1 关键遗漏', 'P2_minor': 'P2 细节完善'}) %}
+    <details class="panel audit-fold" {% if mat.status == 'waiting_human' and (audit_has_issues or diag_warnings) %}open{% endif %}>
       <summary class="audit-fold-summary">
         <span class="audit-fold-caret" aria-hidden="true">▸</span>
         <div class="row-actions">
@@ -635,15 +638,33 @@
           {% if mat.audit_report.missed_candidates %}
           <span class="badge badge-waiting_human">遗漏 {{ mat.audit_report.missed_candidates|length }}</span>
           {% endif %}
+          {% if diag_warnings %}
+          <span class="badge badge-waiting_human">质检提示 {{ diag_warnings|length }}</span>
+          {% endif %}
         </div>
       </summary>
       <div class="audit-fold-body">
         <p style="margin-top:10px;">{{ mat.audit_report.summary }}</p>
+        {% if diag_warnings %}
+        <h3>确定性质检提示（{{ diag_warnings|length }}）</h3>
+        <ul class="audit-diag-warnings">
+          {% for w in diag_warnings %}
+          <li>{{ w }}</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
         {% if mat.audit_report.flagged_items %}
         <h3>{% if mat.audit_report.fast_flag_repaired %}轻修前存疑项（{{ mat.audit_report.flagged_items|length }}，已定点修订）{% else %}存疑待核对项（{{ mat.audit_report.flagged_items|length }}）{% endif %}</h3>
         <ul>
           {% for item in mat.audit_report.flagged_items %}
-          <li>第 {{ item.page }} 页：{{ item.issue }} — <span class="meta">建议：{{ item.suggested_fix }}</span></li>
+          {% set sev = item.get('severity') %}
+          <li>
+            {% if sev %}
+            {% set sev_cls = 'badge-sev-p0' if sev.startswith('P0') else ('badge-sev-p1' if sev.startswith('P1') else 'badge-sev-p2') %}
+            <span class="badge {{ sev_cls }}">{{ sev_labels.get(sev, sev) }}</span>
+            {% endif %}
+            第 {{ item.page }} 页：{{ item.issue }} — <span class="meta">建议：{{ item.suggested_fix }}</span>
+          </li>
           {% endfor %}
         </ul>
         {% endif %}
@@ -651,7 +672,14 @@
         <h3>疑似遗漏项（{{ mat.audit_report.missed_candidates|length }}）</h3>
         <ul>
           {% for item in mat.audit_report.missed_candidates %}
-          <li>第 {{ item.page }} 页：{{ item.description }} <span class="meta">（「{{ item.quote }}」）</span></li>
+          {% set sev = item.get('severity') %}
+          <li>
+            {% if sev %}
+            {% set sev_cls = 'badge-sev-p0' if sev.startswith('P0') else ('badge-sev-p1' if sev.startswith('P1') else 'badge-sev-p2') %}
+            <span class="badge {{ sev_cls }}">{{ sev_labels.get(sev, sev) }}</span>
+            {% endif %}
+            第 {{ item.page }} 页：{{ item.description }} <span class="meta">（「{{ item.quote }}」）</span>
+          </li>
           {% endfor %}
         </ul>
         {% endif %}
@@ -740,6 +768,26 @@
         {% for unit in unit_list %}
         <div class="l1-unit-card">
           <h3 style="margin-top:0;">研究问题 {{ unit.ordinal }}：{{ unit.question }}</h3>
+          {% set ep = unit.get('evidence_profile') %}
+          {% if ep %}
+          {% set ep_keys = evidence_profile_keys|default(('control_adequacy', 'repeatability', 'variable_control')) %}
+          {% set ep_labels = evidence_profile_labels|default({
+            'control_adequacy': {'label': '对照充分性', 'values': {'complete': '对照完整', 'partial': '部分对照', 'none': '缺对照'}},
+            'repeatability': {'label': '重复与误差', 'values': {'replicated_with_error': '含重复与误差', 'replicated_no_error': '含重复无误差', 'single_or_unreported': '单次或未报告'}},
+            'variable_control': {'label': '变量控制', 'values': {'single_variable': '单变量受控', 'multi_variable_coupled': '多变量耦合', 'unclear': '未说明'}}
+          }) %}
+          <div class="evidence-profile-bar" aria-label="研究单元共性证据质量画像">
+            {% for ek in ep_keys %}
+              {% set ev = ep.get(ek) %}
+              {% if ev %}
+                {% set meta_map = ep_labels.get(ek, {}) %}
+                {% set dim_label = meta_map.get('label', ek) %}
+                {% set val_label = (meta_map.get('values') or {}).get(ev, ev) %}
+                <span class="badge evidence-profile-badge evidence-profile-{{ ev }}"><span class="ep-dim">{{ dim_label }}：</span>{{ val_label }}</span>
+              {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
           <p style="margin:6px 0;"><strong>实验设计：</strong>{{ unit.design }}</p>
           <p style="margin:6px 0;"><strong>结论归纳：</strong>{{ unit.summary }}</p>
           {% if unit.limit_text %}<p class="meta" style="margin:4px 0 0;"><strong>适用边界：</strong>{{ unit.limit_text }}</p>{% endif %}
@@ -938,38 +986,80 @@
       </section>
 
       <section id="detail-tab-findings" class="detail-tab-panel" role="tabpanel" hidden>
+        <div class="finding-filter-bar">
+          <select id="find-filter-claim-type" aria-label="按结论类型过滤">
+            <option value="">全部结论类型</option>
+            {% for ctk, ctlabel in claim_type_labels.items() %}
+            <option value="{{ ctk }}">{{ ctlabel }}</option>
+            {% endfor %}
+          </select>
+          <select id="find-filter-assessment" aria-label="按证据评价过滤">
+            <option value="">全部评价</option>
+            {% for ak, alabel in assessment_labels.items() %}
+            <option value="{{ ak }}">{{ alabel }}</option>
+            {% endfor %}
+          </select>
+          <input type="text" id="find-filter-q" placeholder="搜索结论陈述、条件或依据…">
+          <button type="button" id="find-filter-reset" class="btn btn-secondary btn-sm">重置</button>
+          <button type="button" id="find-toggle-all-folds" class="btn btn-secondary btn-sm" data-expanded="false">全部展开细则</button>
+          <span id="find-filter-count" class="meta mono">显示 {{ find_list|length }} / {{ find_list|length }} 条</span>
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>编号与关系</th><th>结论陈述与条件</th><th>证据评价</th><th>原文依据 (L3)</th></tr></thead>
-            <tbody>
+            <tbody id="find-table-body">
               {% for f in find_list %}
               {% set f_eb = infer_evidence_basis(f, material_type=mat.material_type) %}
-              <tr id="find-row-{{ f.finding_id }}">
+              {% set f_ct = f.get('claim_type') or '' %}
+              {% set f_eq = f.get('evidence_quality') or {} %}
+              {% set has_eq = namespace(ok=false) %}
+              {% for eq_k in evidence_quality_keys %}
+                {% if f_eq.get(eq_k) %}{% set has_eq.ok = true %}{% endif %}
+              {% endfor %}
+              <tr id="find-row-{{ f.finding_id }}" data-claim-type="{{ f_ct }}" data-assessment="{{ f.assessment or '' }}" data-search="{{ (f.finding_id ~ ' ' ~ f.statement ~ ' ' ~ (f.conditions or '') ~ ' ' ~ (f.get('applicable_scope') or '') ~ ' ' ~ (f.get('confounder_note') or '') ~ ' ' ~ (f.assessment_rationale or '') ~ ' ' ~ claim_type_labels.get(f_ct, '') ~ ' ' ~ assessment_labels.get(f.assessment, ''))|lower }}">
                 <td>
                   <span class="badge badge-id mono">{{ f.finding_id }}</span><br>
                   <span class="badge">{{ relation_labels.get(f.relation_to_l1, f.relation_to_l1) }}</span>
-                  {% if f.get('claim_type') %}<br><span class="badge">{{ claim_type_labels.get(f.claim_type, f.claim_type) }}</span>{% endif %}
+                  {% if f_ct %}<br><span class="badge">{{ claim_type_labels.get(f_ct, f_ct) }}</span>{% endif %}
                 </td>
                 <td>
                   {{ f.statement }}
                   {% if f.conditions %}<br><span class="meta">条件：{{ f.conditions }}</span>{% endif %}
-                  {% if f.get('applicable_scope') %}<br><span class="meta">适用范围：{{ f.applicable_scope }}</span>{% endif %}
-                  {% if f.get('confounder_note') %}<br><span class="meta" style="color:var(--warn);">混杂提示：{{ f.confounder_note }}</span>{% endif %}
+                  {% if f.assessment_rationale or has_eq.ok or f.get('applicable_scope') or f.get('confounder_note') %}
+                  <details class="finding-details-fold">
+                    <summary class="finding-details-summary">
+                      <span class="finding-fold-caret" aria-hidden="true">▸</span>
+                      <span>证据细则与适用边界</span>
+                      {% if f.get('confounder_note') %}
+                      <span class="badge badge-confounder">含混杂提示</span>
+                      {% endif %}
+                    </summary>
+                    <div class="finding-details-body">
+                      {% if f.assessment_rationale %}
+                      <div class="finding-detail-row"><span class="eq-label">评价依据：</span>{{ f.assessment_rationale }}</div>
+                      {% endif %}
+                      {% if f.get('applicable_scope') %}
+                      <div class="finding-detail-row"><span class="eq-label">适用范围：</span>{{ f.applicable_scope }}</div>
+                      {% endif %}
+                      {% if f.get('confounder_note') %}
+                      <div class="finding-detail-row finding-confounder-note"><span class="eq-label">混杂提示：</span>{{ f.confounder_note }}</div>
+                      {% endif %}
+                      {% if has_eq.ok %}
+                      <div class="eq-grid">
+                        {% for eq_k in evidence_quality_keys %}
+                        {% if f_eq.get(eq_k) %}
+                        <div class="eq-item"><span class="eq-label">{{ evidence_quality_labels.get(eq_k, eq_k) }}：</span>{{ f_eq.get(eq_k) }}</div>
+                        {% endif %}
+                        {% endfor %}
+                      </div>
+                      {% endif %}
+                    </div>
+                  </details>
+                  {% endif %}
                 </td>
                 <td>
                   <span class="badge">{{ assessment_labels.get(f.assessment, f.assessment) }}</span>
                   <span class="badge">{{ evidence_basis_labels.get(f_eb, f_eb) }}</span>
-                  {% if f.assessment_rationale %}<br><span class="meta">{{ f.assessment_rationale }}</span>{% endif %}
-                  {% set f_eq = f.get('evidence_quality') %}
-                  {% if f_eq %}
-                  <div class="eq-grid">
-                    {% for eq_k in evidence_quality_keys %}
-                    {% if f_eq.get(eq_k) %}
-                    <div class="eq-item"><span class="eq-label">{{ evidence_quality_labels.get(eq_k, eq_k) }}：</span>{{ f_eq.get(eq_k) }}</div>
-                    {% endif %}
-                    {% endfor %}
-                  </div>
-                  {% endif %}
                 </td>
                 <td>
                   {{ render_page_chips(f.locator_ids, locator_map, is_pdf) }}
@@ -1438,6 +1528,54 @@
       if (mQ) mQ.addEventListener("input", applyMeasFilter);
       if (mReset) {
         mReset.addEventListener("click", resetMeasFilter);
+      }
+    }
+
+    const fClaimType = document.getElementById("find-filter-claim-type");
+    const fAssessment = document.getElementById("find-filter-assessment");
+    const fQ = document.getElementById("find-filter-q");
+    const fReset = document.getElementById("find-filter-reset");
+    const fCount = document.getElementById("find-filter-count");
+    const fBody = document.getElementById("find-table-body");
+    const fToggleAll = document.getElementById("find-toggle-all-folds");
+    if (fBody) {
+      const fRows = Array.from(fBody.querySelectorAll("tr[data-claim-type]"));
+      const applyFindFilter = () => {
+        const ctVal = fClaimType ? fClaimType.value : "";
+        const asVal = fAssessment ? fAssessment.value : "";
+        const qVal = fQ ? fQ.value.trim().toLowerCase() : "";
+        let shown = 0;
+        fRows.forEach((tr) => {
+          const okCt = !ctVal || tr.getAttribute("data-claim-type") === ctVal;
+          const okAs = !asVal || tr.getAttribute("data-assessment") === asVal;
+          const okQ = !qVal || (tr.getAttribute("data-search") || "").includes(qVal);
+          const show = okCt && okAs && okQ;
+          tr.hidden = !show;
+          if (show) shown += 1;
+        });
+        if (fCount) fCount.textContent = "显示 " + shown + " / " + fRows.length + " 条";
+      };
+      if (fClaimType) fClaimType.addEventListener("change", applyFindFilter);
+      if (fAssessment) fAssessment.addEventListener("change", applyFindFilter);
+      if (fQ) fQ.addEventListener("input", applyFindFilter);
+      if (fReset) {
+        fReset.addEventListener("click", () => {
+          if (fClaimType) fClaimType.value = "";
+          if (fAssessment) fAssessment.value = "";
+          if (fQ) fQ.value = "";
+          applyFindFilter();
+        });
+      }
+      if (fToggleAll) {
+        fToggleAll.addEventListener("click", () => {
+          const expanded = fToggleAll.getAttribute("data-expanded") === "true";
+          const next = !expanded;
+          fBody.querySelectorAll("details.finding-details-fold").forEach((d) => {
+            d.open = next;
+          });
+          fToggleAll.setAttribute("data-expanded", next ? "true" : "false");
+          fToggleAll.textContent = next ? "全部收起细则" : "全部展开细则";
+        });
       }
     }
 

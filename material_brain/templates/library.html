@@ -9,6 +9,8 @@
     <div class="seg-tabs" role="tablist" aria-label="科学库视角切换">
       <a href="/library?view=measurements&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}&per_page={{ pagination.per_page }}"
          class="{% if view == 'measurements' %}active{% endif %}">定量实测（<span class="mono">{{ proj.total_measurements }}</span>）</a>
+      <a href="/library?view=observations&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}&per_page={{ pagination.per_page }}"
+         class="{% if view == 'observations' %}active{% endif %}">定性表征观察（<span class="mono">{{ proj.total_observations|default(0) }}</span>）</a>
       <a href="/library?view=findings&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&q={{ q|urlencode }}&per_page={{ pagination.per_page }}"
          class="{% if view == 'findings' %}active{% endif %}">科学结论（<span class="mono">{{ proj.total_findings }}</span>）</a>
     </div>
@@ -30,6 +32,12 @@
       {% endfor %}
     </select>
     {% if view == 'findings' %}
+    <select name="claim_type" style="width:auto;" aria-label="结论类型筛选">
+      <option value="">全部结论类型</option>
+      {% for k, label in claim_type_labels.items() %}
+      <option value="{{ k }}" {% if claim_type_filter|default('') == k %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
     <select name="assessment" style="width:auto;" aria-label="证据评价筛选">
       <option value="">全部评价</option>
       {% for k, label in assessment_labels.items() %}
@@ -42,8 +50,27 @@
       <option value="{{ k }}" {% if evidence_basis_filter == k %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
+    {% elif view == 'observations' %}
+    <select name="observation_object" style="width:auto;" aria-label="观察对象筛选">
+      <option value="">全部观察对象</option>
+      {% for k, label in measurement_object_labels.items() %}
+      <option value="{{ k }}" {% if observation_object_filter|default('') == k %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
     {% else %}
     <input type="hidden" name="metric" value="{{ metric_filter }}">
+    <select name="data_origin" style="width:auto;" aria-label="数据来源筛选">
+      <option value="">全部数据来源</option>
+      {% for k, label in data_origin_labels.items() %}
+      <option value="{{ k }}" {% if data_origin_filter|default('') == k %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <select name="measurement_object" style="width:auto;" aria-label="测量对象筛选">
+      <option value="">全部测量对象</option>
+      {% for k, label in measurement_object_labels.items() %}
+      <option value="{{ k }}" {% if measurement_object_filter|default('') == k %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
     {% if proj.top_routes %}
     <select name="route" style="width:auto;" aria-label="工艺路线筛选">
       <option value="">全部工艺路线</option>
@@ -57,11 +84,15 @@
     <button class="btn btn-sm">筛选</button>
     <a href="/library?view={{ view }}" class="meta">重置</a>
     {% if view == 'measurements' %}
-    <span style="margin-left:auto;display:flex;gap:8px;">
+    <span style="margin-left:auto;display:flex;flex-wrap:wrap;gap:8px;">
       <a class="btn btn-sm btn-secondary"
          href="/library/export?format=csv&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&route={{ route_filter|urlencode }}&q={{ q|urlencode }}">导出宽表 CSV</a>
       <a class="btn btn-sm btn-secondary"
          href="/library/export?format=xlsx&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&route={{ route_filter|urlencode }}&q={{ q|urlencode }}">导出宽表 Excel</a>
+      <a class="btn btn-sm btn-secondary"
+         href="/library/export?format=csv&mode=ml&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&route={{ route_filter|urlencode }}&q={{ q|urlencode }}">ML 纯数值 CSV</a>
+      <a class="btn btn-sm btn-secondary"
+         href="/library/export?format=xlsx&mode=ml&domain={{ domain_filter|urlencode }}&type={{ type_filter|urlencode }}&metric={{ metric_filter|urlencode }}&route={{ route_filter|urlencode }}&q={{ q|urlencode }}">ML 纯数值 Excel</a>
     </span>
     {% endif %}
   </form>
@@ -148,6 +179,52 @@
       {% endfor %}
     </tbody>
   </table>
+  {% elif view == 'observations' %}
+  <table>
+    <thead>
+      <tr>
+        <th>编号与表征方法</th>
+        <th>观察内容</th>
+        <th>关联样品与测试体系</th>
+        <th>测试条件</th>
+        <th>研究问题与来源素材</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in proj.observations|default([]) %}
+      <tr>
+        <td>
+          <span class="badge badge-id mono">{{ row.observation_id }}</span>
+          <strong>{{ row.method }}</strong>
+          {% if row.get('observation_object') %}<br><span class="badge">{{ measurement_object_labels.get(row.observation_object, row.observation_object) }}</span>{% endif %}
+        </td>
+        <td>{{ row.summary }}</td>
+        <td>
+          {% for sname in row.get('sample_names') or [] %}
+          <span class="badge">{{ sname }}</span>
+          {% else %}
+          <span class="meta">-</span>
+          {% endfor %}
+          {% if row.get('test_system_name') %}<br><span class="badge badge-ts">{{ row.test_system_name }}</span>{% endif %}
+        </td>
+        <td>{{ row.conditions or '-' }}</td>
+        <td>
+          <span class="badge">{{ row.domain_name }} · {{ material_types.get(row.material_type, row.material_type) }}</span>
+          {% for dn in row.domain_names or [] %}
+            {% if dn != row.domain_name %}
+            <span class="badge badge-linked-domain">+ {{ dn }}</span>
+            {% endif %}
+          {% endfor %}
+          {% if row.pages %}<span class="badge mono">第 {{ row.pages|join('、') }} 页</span>{% endif %}<br>
+          <a href="/sources/{{ row.material_id }}">{{ row.material_title }}</a>
+          {% if row.unit_question %}<br><span class="meta">{{ row.unit_question }}</span>{% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="meta">暂无匹配的定性表征观察记录。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
   {% else %}
   <table>
     <thead>
@@ -168,11 +245,35 @@
         <td>
           {{ row.statement }}
           {% if row.conditions %}<br><span class="meta">条件：{{ row.conditions }}</span>{% endif %}
+          {% if row.get('applicable_scope') %}<br><span class="meta">适用范围：{{ row.applicable_scope }}</span>{% endif %}
+          {% if row.get('confounder_note') %}<br><span class="meta" style="color:var(--warn);">混杂提示：{{ row.confounder_note }}</span>{% endif %}
         </td>
         <td>
           <span class="badge">{{ assessment_labels.get(row.assessment, row.assessment) }}</span>
           <span class="badge">{{ evidence_basis_labels.get(row.evidence_basis, row.evidence_basis) }}</span>
           {% if row.assessment_rationale %}<br><span class="meta">{{ row.assessment_rationale }}</span>{% endif %}
+          {% set row_eq = row.get('evidence_quality') or {} %}
+          {% set row_has_eq = namespace(ok=false) %}
+          {% for eq_k in evidence_quality_keys %}
+            {% if row_eq.get(eq_k) %}{% set row_has_eq.ok = true %}{% endif %}
+          {% endfor %}
+          {% if row_has_eq.ok %}
+          <details class="finding-details-fold">
+            <summary class="finding-details-summary">
+              <span class="finding-fold-caret" aria-hidden="true">▸</span>
+              <span>证据质量细则</span>
+            </summary>
+            <div class="finding-details-body">
+              <div class="eq-grid">
+                {% for eq_k in evidence_quality_keys %}
+                {% if row_eq.get(eq_k) %}
+                <div class="eq-item"><span class="eq-label">{{ evidence_quality_labels.get(eq_k, eq_k) }}：</span>{{ row_eq.get(eq_k) }}</div>
+                {% endif %}
+                {% endfor %}
+              </div>
+            </div>
+          </details>
+          {% endif %}
         </td>
         <td>
           <span class="badge">{{ row.domain_name }} · {% if row.measurement_count or not row.observation_count %}关联 {{ row.measurement_count }} 条实测{% endif %}{% if row.measurement_count and row.observation_count %} · {% endif %}{% if row.observation_count %}关联 {{ row.observation_count }} 条表征观察{% endif %}</span>

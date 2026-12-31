@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 import zipfile
 from collections import Counter
@@ -231,8 +232,11 @@ def build_library_wide_table(
     metric: str = "",
     process_route: str = "",
     query: str = "",
+    mode: str = "readable",
 ) -> tuple[list[str], list[list[str]]]:
     """Pivot confirmed materials into a sample-per-row X+Y modeling wide table."""
+    if mode not in ("readable", "ml"):
+        raise ValueError(f"不支持的导出模式: {mode}")
     rows = db._confirmed_materials(conn, domain_code=domain_code, material_type=material_type)
     q = query.strip().lower()
     route_filter = process_route.strip()
@@ -266,6 +270,10 @@ def build_library_wide_table(
         merged_samples: dict[str, dict] = {}
         for _uid, unit in units.items():
             u_question = str(unit.get("question", "")).strip()
+            u_confounders = str(unit.get("confounders") or "").strip()
+            u_missing = [
+                str(mp).strip() for mp in (unit.get("missing_params") or []) if str(mp).strip()
+            ]
             for sample in unit.get("samples", []):
                 if not isinstance(sample, dict) or not sample.get("sample_id"):
                     continue
@@ -287,6 +295,8 @@ def build_library_wide_table(
                         "process_params": [],
                         "pp_seen": set(),
                         "unit_questions": [],
+                        "confounders": [],
+                        "missing_params": [],
                     }
                     merged_samples[sid] = entry
                 else:
@@ -298,6 +308,11 @@ def build_library_wide_table(
                             entry[fld] = str(sample.get(fld) or "").strip()
                 if u_question and u_question not in entry["unit_questions"]:
                     entry["unit_questions"].append(u_question)
+                if u_confounders and u_confounders not in entry["confounders"]:
+                    entry["confounders"].append(u_confounders)
+                for mp in u_missing:
+                    if mp not in entry["missing_params"]:
+                        entry["missing_params"].append(mp)
                 for ing in sample.get("ingredients") or []:
                     if not isinstance(ing, dict) or not str(ing.get("name") or "").strip():
                         continue
@@ -405,6 +420,7 @@ def build_library_wide_table(
                     continue
 
             raw_cells: dict[tuple[str, str], list[str]] = {}
+            raw_ml_cells: dict[tuple[str, str], list[tuple[float | None, str, str]]] = {}
             pages: set[int] = set()
             for m in sample_meas:
                 clean_m, extracted_u = schemas.strip_metric_unit_parens(
@@ -471,6 +487,7 @@ def build_library_wide_table(
                 if basis and basis not in cond_disp:
                     cell_text = f"{cell_text} [{basis}]"
                 ts_id = str(m.get("test_system_id") or "").strip()
+                ts_short = ""
                 if ts_id and ts_id in test_systems:
                     ts = test_systems[ts_id]
                     ts_short = str(
@@ -483,6 +500,27 @@ def build_library_wide_table(
                 if cond_disp:
                     cell_text = f"{cell_text} [{cond_disp}]"
                 raw_cells.setdefault((m_name, m_obj), []).append(cell_text)
+
+                ml_num = canon_val if (canon_val is not None and math.isfinite(canon_val)) else None
+                prov_parts: list[str] = []
+                origin_label = schemas.DATA_ORIGIN_LABELS.get(origin, origin)
+                if origin_label:
+                    prov_parts.append(origin_label)
+                if basis:
+                    prov_parts.append(basis)
+                if ts_short:
+                    prov_parts.append(ts_short)
+                if cond_disp:
+                    prov_parts.append(cond_disp)
+                if unc:
+                    prov_parts.append(unc if unc.startswith("±") else f"±{unc}")
+                if reps:
+                    prov_parts.append(reps)
+                if m.get("is_approx") is True:
+                    prov_parts.append("约值")
+                raw_ml_cells.setdefault((m_name, m_obj), []).append(
+                    (ml_num, canon_u, " | ".join(prov_parts))
+                )
                 for lid in m.get("locator_ids", []):
                     if lid in locators:
                         pages.add(int(locators[lid]["page"]))
@@ -542,10 +580,14 @@ def build_library_wide_table(
                     "sample_material_family": sample_family,
                     "sample_composition": sample["composition"],
                     "process_summary": "；".join(pp_summaries),
+                    "confounders": "；".join(sample["confounders"]),
+                    "missing_params": "；".join(sample["missing_params"]),
                     "ing_cols": {k: "；".join(v) for k, v in ing_cols.items()},
                     "pp_cols": {k: "；".join(v) for k, v in pp_cols.items()},
                     "raw_cells": raw_cells,
+                    "raw_ml_cells": raw_ml_cells,
                     "cells": {},
+                    "ml_cells": {},
                     "pages": "、".join(str(p) for p in sorted(pages)),
                 }
             )
@@ -562,6 +604,25 @@ def build_library_wide_table(
             metric_counts[col_name] += len(vals)
             resolved_cells.setdefault(col_name, []).extend(vals)
         rec["cells"] = {k: "；".join(v) for k, v in resolved_cells.items()}
+
+        resolved_ml: dict[str, list[tuple[float | None, str, str]]] = {}
+        for (m_name, m_obj), entries in rec.pop("raw_ml_cells").items():
+            if m_name in multi_object_metrics and m_obj in schemas.MEASUREMENT_OBJECT_LABELS:
+                col_name = f"{m_name}({schemas.MEASUREMENT_OBJECT_LABELS[m_obj]})"
+            else:
+                col_name = m_name
+            resolved_ml.setdefault(col_name, []).extend(entries)
+        ml_cells: dict[str, tuple[str, str, str]] = {}
+        for col_name, entries in resolved_ml.items():
+            valid_strs = [f"{v:g}" for v, _, _ in entries if v is not None]
+            if len(valid_strs) == len(entries) and len(set(valid_strs)) == 1:
+                num_str = valid_strs[0]
+            else:
+                num_str = ""
+            unit_str = "；".join(dict.fromkeys(u for _, u, _ in entries if u))
+            prov_str = "；".join(dict.fromkeys(p for _, _, p in entries if p))
+            ml_cells[col_name] = (num_str, unit_str, prov_str)
+        rec["ml_cells"] = ml_cells
 
     structured_count = sum(1 for rec in sample_records if rec["ing_cols"] or rec["pp_cols"])
     has_any_process = any(rec["process_summary"] for rec in sample_records)
@@ -597,7 +658,20 @@ def build_library_wide_table(
     ]
     if has_any_process:
         fixed_headers.append("工艺参数")
-    headers = fixed_headers + ordered_ing_cols + ordered_pp_cols + ordered_metrics + ["页码溯源"]
+    if mode == "ml":
+        fixed_headers.extend(["混杂警示", "缺失参数"])
+        metric_headers: list[str] = []
+        for m_name in ordered_metrics:
+            metric_headers.extend(
+                [
+                    f"{m_name}（数值）",
+                    f"{m_name}（单位）",
+                    f"{m_name}（来源与口径）",
+                ]
+            )
+    else:
+        metric_headers = ordered_metrics
+    headers = fixed_headers + ordered_ing_cols + ordered_pp_cols + metric_headers + ["页码溯源"]
 
     table_rows: list[list[str]] = []
     for rec in sample_records:
@@ -618,9 +692,15 @@ def build_library_wide_table(
         ]
         if has_any_process:
             row_vals.append(rec["process_summary"])
+        if mode == "ml":
+            row_vals.extend([rec["confounders"], rec["missing_params"]])
         row_vals.extend(rec["ing_cols"].get(col, "") for col in ordered_ing_cols)
         row_vals.extend(rec["pp_cols"].get(col, "") for col in ordered_pp_cols)
-        row_vals.extend(rec["cells"].get(m_name, "") for m_name in ordered_metrics)
+        if mode == "ml":
+            for m_name in ordered_metrics:
+                row_vals.extend(rec["ml_cells"].get(m_name, ("", "", "")))
+        else:
+            row_vals.extend(rec["cells"].get(m_name, "") for m_name in ordered_metrics)
         row_vals.append(rec["pages"])
         table_rows.append(row_vals)
     return headers, table_rows

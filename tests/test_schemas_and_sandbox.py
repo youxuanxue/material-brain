@@ -1038,7 +1038,7 @@ def test_expert_note_closure_evidence_basis_and_prompts(tmp_path: Path):
     )
     lines = captured_tsv["findings"].splitlines()
     assert lines[0] == (
-        "material_id\tdomain_code\tfinding_id\trelation\tassessment\tevidence_basis\tstatement\tconditions"
+        "material_id\tdomain_code\tfinding_id\trelation\tassessment\tevidence_basis\tstatement\tconditions\tclaim_type\tapplicable_scope\tconfounder_note"
     )
     assert any(
         "mat-expert-1\telastomer-compound\tf1\tsupports\tsupported_limited\tmechanistic_prior\t"
