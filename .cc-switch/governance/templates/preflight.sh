@@ -17,7 +17,7 @@ errors=0
 run_check() {
     name="$1"
     shift
-    if "$PYTHON_BIN" "$GOVERNANCE_ROOT/scripts/$name" "$@"; then
+    if PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -B "$GOVERNANCE_ROOT/scripts/$name" "$@"; then
         printf 'ok: %s\n' "$name"
     else
         printf 'FAIL: %s\n' "$name" >&2
