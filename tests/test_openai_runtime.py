@@ -69,13 +69,16 @@ def test_protocol_normalization_and_auto_routing():
     assert openai_runtime.normalize_protocol(None) == "auto"
     assert openai_runtime.normalize_protocol("") == "auto"
     assert openai_runtime.normalize_protocol("  OPENAI_RESPONSES ") == "openai_responses"
+    assert openai_runtime.normalize_protocol("  GEMINI_V1BETA ") == "gemini_v1beta"
 
     with pytest.raises(ValueError, match="不支持的请求协议"):
         openai_runtime.normalize_protocol("gemini_native")
 
-    # Auto routing: claude* -> anthropic_cli; everything else -> openai_responses
+    # Auto routing: claude* -> anthropic_cli; gemini* -> gemini_v1beta; others -> openai_responses
     assert openai_runtime.resolve_endpoint_protocol("auto", "claude-sonnet-4-6") == "anthropic_cli"
     assert openai_runtime.resolve_endpoint_protocol("auto", "Claude-Opus-4") == "anthropic_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "gemini-4-neon") == "gemini_v1beta"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "Gemini-2.5-Pro") == "gemini_v1beta"
     assert openai_runtime.resolve_endpoint_protocol("auto", "gpt-6.3-astra") == "openai_responses"
     assert openai_runtime.resolve_endpoint_protocol("auto", "gpt-5.4") == "openai_responses"
     assert openai_runtime.resolve_endpoint_protocol("auto", "o3-mini") == "openai_responses"
@@ -84,6 +87,10 @@ def test_protocol_normalization_and_auto_routing():
     assert (
         openai_runtime.resolve_endpoint_protocol("openai_chat", "claude-sonnet-4-6")
         == "openai_chat"
+    )
+    assert (
+        openai_runtime.resolve_endpoint_protocol("gemini_v1beta", "gpt-6.3-astra")
+        == "gemini_v1beta"
     )
     assert (
         openai_runtime.resolve_endpoint_protocol("anthropic_cli", "gpt-6.3-astra")
@@ -105,6 +112,24 @@ def test_protocol_normalization_and_auto_routing():
     assert (
         openai_runtime._resolve_api_url("https://api.tokenkey.dev", "openai_chat")
         == "https://api.tokenkey.dev/v1/chat/completions"
+    )
+    assert (
+        openai_runtime._resolve_api_url(
+            "https://tk.yqyq.org", "gemini_v1beta", model="gemini-4-neon"
+        )
+        == "https://tk.yqyq.org/v1beta/models/gemini-4-neon:generateContent"
+    )
+    assert (
+        openai_runtime._resolve_api_url(
+            "https://tk.yqyq.org/v1", "gemini_v1beta", model="gemini-4-neon"
+        )
+        == "https://tk.yqyq.org/v1beta/models/gemini-4-neon:generateContent"
+    )
+    assert (
+        openai_runtime._resolve_api_url(
+            "https://tk.yqyq.org/v1beta", "gemini_v1beta", model="gemini-4-neon"
+        )
+        == "https://tk.yqyq.org/v1beta/models/gemini-4-neon:generateContent"
     )
 
 
@@ -988,3 +1013,247 @@ def test_openai_responses_and_chat_multi_turn_usage_cost():
         opener_factory=lambda _p: no_cost_opener,
     )
     assert env_none["total_cost_usd"] is None
+
+
+def test_gemini_v1beta_parallel_tool_loop_thought_signature_png_and_usage():
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+
+    def _setup(work_dir: Path) -> None:
+        src = work_dir / "source"
+        (src / "page_images").mkdir(parents=True)
+        (src / "metadata.json").write_text('{"id":"p106"}', encoding="utf-8")
+        (src / "fulltext.md").write_text("## Page 1\nThermal shrinkage 10%", encoding="utf-8")
+        (src / "page_images" / "page-001.png").write_bytes(png_bytes)
+
+    final_json = {
+        "precision_rate": 0.99,
+        "recall_rate": 0.98,
+        "summary": "Gemini v1beta 并行工具调用验收通过",
+        "flagged_items": [],
+        "missed_candidates": [],
+    }
+
+    opener = _ScriptedOpener(
+        [
+            # Turn 1: 3 parallel function calls (including PNG Read) with thoughtSignature
+            _FakeHTTPResponse(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"text": "thinking...", "thought": True},
+                                    {
+                                        "functionCall": {
+                                            "id": "fc_1",
+                                            "name": "Read",
+                                            "args": {"file_path": "source/metadata.json"},
+                                        },
+                                        "thoughtSignature": "SIG_ABC_123",
+                                    },
+                                    {
+                                        "functionCall": {
+                                            "name": "Read",
+                                            "args": {"file_path": "source/fulltext.md"},
+                                        }
+                                    },
+                                    {
+                                        "functionCall": {
+                                            "name": "Read",
+                                            "args": {
+                                                "file_path": "source/page_images/page-001.png"
+                                            },
+                                        }
+                                    },
+                                ],
+                            }
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 500,
+                        "candidatesTokenCount": 40,
+                        "thoughtsTokenCount": 60,
+                        "cachedContentTokenCount": 120,
+                        "cost": 0.004,
+                    },
+                }
+            ),
+            # Turn 2: final structured JSON output
+            _FakeHTTPResponse(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"text": "internal thought", "thought": True},
+                                    {"text": json.dumps(final_json, ensure_ascii=False)},
+                                ],
+                            }
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 900,
+                        "candidatesTokenCount": 80,
+                        "thoughtsTokenCount": 20,
+                        "cost": 0.006,
+                    },
+                }
+            ),
+        ]
+    )
+
+    env, output, _prompt, _eid, _started, _dur = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "读取文件与图片后返回审计 JSON",
+        schemas.AUDIT_REPORT_SCHEMA,
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://tk.yqyq.org",
+        api_key="sk-gem-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read", "Grep", "Glob"],
+        effort="medium",
+        system_prompt="只输出 JSON",
+        opener_factory=lambda _p: opener,
+    )
+
+    assert output["summary"] == "Gemini v1beta 并行工具调用验收通过"
+    assert env["_protocol"] == "gemini_v1beta"
+    assert env["turns"] == 2
+    assert env["_images_loaded"] == 1
+    assert env["_page_image_count"] == 1
+    assert env["usage"] == {
+        "input_tokens": 1400,
+        "output_tokens": 200,
+        "cache_read_input_tokens": 120,
+    }
+    assert env["total_cost_usd"] == 0.01
+
+    assert len(opener.requests) == 2
+    req1_url = opener.requests[0]["url"]
+    req1_body = opener.requests[0]["body"]
+    req1_headers = opener.requests[0]["headers"]
+    assert req1_url == "https://tk.yqyq.org/v1beta/models/gemini-4-neon:generateContent"
+    hdrs_low = {k.lower(): v for k, v in req1_headers.items()}
+    assert hdrs_low.get("x-goog-api-key") == "sk-gem-secret"
+    assert "authorization" not in hdrs_low
+    assert req1_body["generationConfig"]["responseMimeType"] == "application/json"
+    assert req1_body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MEDIUM"}
+    assert "functionDeclarations" in req1_body["tools"][0]
+    # additionalProperties must be stripped from Gemini tool parameters
+    for decl in req1_body["tools"][0]["functionDeclarations"]:
+        assert "additionalProperties" not in decl["parameters"]
+
+    # Turn 2 must echo model parts verbatim (including thoughtSignature) + 3 functionResponse + inlineData PNG
+    req2_body = opener.requests[1]["body"]
+    assert len(req2_body["contents"]) == 3
+    model_turn = req2_body["contents"][1]
+    assert model_turn["role"] == "model"
+    assert model_turn["parts"][1]["thoughtSignature"] == "SIG_ABC_123"
+    user_turn = req2_body["contents"][2]
+    assert user_turn["role"] == "user"
+    fn_resps = [p["functionResponse"] for p in user_turn["parts"] if "functionResponse" in p]
+    assert len(fn_resps) == 3
+    assert fn_resps[0]["id"] == "fc_1"
+    assert "p106" in fn_resps[0]["response"]["content"]
+    assert "Thermal shrinkage 10%" in fn_resps[1]["response"]["content"]
+    inline_imgs = [p["inlineData"] for p in user_turn["parts"] if "inlineData" in p]
+    assert len(inline_imgs) == 1
+    assert inline_imgs[0]["mimeType"] == "image/png"
+
+    # Error path: AGENT_MAX_TURNS preserves accumulated usage/cost; HTTP 400 surfaces Gemini status/message
+    max_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {
+                                        "functionCall": {
+                                            "name": "Read",
+                                            "args": {"file_path": "source/metadata.json"},
+                                        }
+                                    }
+                                ],
+                            }
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 100,
+                        "candidatesTokenCount": 10,
+                        "cost": 0.002,
+                    },
+                }
+            )
+        ]
+    )
+    with pytest.raises(agent.AgentExecutionError) as max_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "test",
+            schemas.AUDIT_REPORT_SCHEMA,
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://tk.yqyq.org",
+            api_key="sk-gem-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            max_turns=1,
+            opener_factory=lambda _p: max_opener,
+        )
+    assert max_exc.value.code == "AGENT_MAX_TURNS"
+    assert max_exc.value.failed_provenance == {
+        "usage": {"input_tokens": 100, "output_tokens": 10},
+        "total_cost_usd": 0.002,
+    }
+
+    err_opener = _ScriptedOpener(
+        [
+            _make_http_error(
+                400,
+                {
+                    "error": {
+                        "code": 400,
+                        "status": "INVALID_ARGUMENT",
+                        "message": "bad schema for sk-gem-secret",
+                    }
+                },
+                url="https://tk.yqyq.org/v1beta/models/gemini-4-neon:generateContent",
+            )
+        ]
+    )
+    with pytest.raises(agent.AgentExecutionError) as err_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "test",
+            schemas.AUDIT_REPORT_SCHEMA,
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://tk.yqyq.org",
+            api_key="sk-gem-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: err_opener,
+        )
+    assert "INVALID_ARGUMENT" in str(err_exc.value)
+    assert "sk-gem-secret" not in str(err_exc.value)
+    assert "[REDACTED]" in str(err_exc.value)

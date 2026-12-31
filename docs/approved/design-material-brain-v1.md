@@ -19,7 +19,7 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 - `materials`：素材资产与三层草稿（`material_id`、`domain_code` 主领域、`material_type`、`origin_kind`、`origin_task_id`、`title`、`parsed_markdown`、`file_bytes`、`three_layer_draft` JSONB、`audit_report` JSONB、`reference_payload` JSONB、`status`、`revision`）；配合局部唯一索引 `idx_materials_active_sha256`（非删除态全局 SHA-256 唯一）与 `material_domains(material_id, domain_code, is_primary)` 多域关联表（含 `AFTER INSERT OR UPDATE OF domain_code` 同步触发器）；`db.get_material` 默认 `include_bytes=False` 按需延迟加载 `file_bytes` TOAST 列并在 SQL 层计算 `has_file` 与 `is_pdf`。
 - `rd_tasks`：研发任务与方案（`task_id` `MB-RD-XXXX`、`domain_code`、`reference_domains` JSONB、`goal_input`、`title`、`title_customized`、`plan_draft` JSONB、`plan_status`、`feedback_input` JSONB、`iteration_summary` JSONB、`produced_material_id`、`revision`）。
 - `agent_runs`：异步任务队列与版本栅栏（`run_id`、`target_kind`、`target_id`、`expected_revision`、`instruction`、`state`、`stage_detail`、`provenance` JSONB、`error_code`、`error_message`）。
-- `instance_config` / `model_settings` / `model_endpoints`（含 `protocol` 字段：`auto` / `openai_responses` / `openai_chat` / `anthropic_cli`）/ `agent_profiles` / `accounts`：单例 Fernet 密钥、多节点排序多协议 Failover 模型服务（支持专家专属模型异构节点自适应降级）、运行容错策略（`worker_concurrency` `1–8`、`max_attempts` `1–8`、`auto_refine_rounds` `0–3`、`extract_mode` `staged`/`single`）与全产品 8 位 Agent 专家热配置。
+- `instance_config` / `model_settings` / `model_endpoints`（含 `protocol` 字段：`auto` / `openai_responses` / `openai_chat` / `gemini_v1beta` / `anthropic_cli`）/ `agent_profiles` / `accounts`：单例 Fernet 密钥、多节点排序多协议 Failover 模型服务（支持专家专属模型异构节点自适应降级）、运行容错策略（`worker_concurrency` `1–8`、`max_attempts` `1–8`、`auto_refine_rounds` `0–3`、`extract_mode` `staged`/`single`）与全产品 8 位 Agent 专家热配置。
 
 ## 3. 正交三层契约与确定性校验
 所有抽取、自动修复、回流生成与人工直编均必须通过 `material_brain/schemas.py` 的 `validate_three_layer`（及落盘前 `sanitize_three_layer_metrics` 去指标尾部单位括号清洗与 `metric_direction` 补全）：
@@ -45,7 +45,7 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 ## 5. 安全边界
 - **只读沙箱（多协议）**：
   - **Claude CLI（`anthropic_cli`）**：`claude -p` 运行于 `0700` 临时目录，输入文件只读 `0444`，启用 `--bare --safe-mode --restricted --permission-mode dontAsk --permission-prompts none --strict-mcp-config`，工具白名单硬性限制为 `("Read", "Grep", "Glob")` 子集；
-  - **OpenAI 原生运行时（`material_brain/openai_runtime.py`，`openai_responses` / `openai_chat`）**：仅使用 Python 标准库调用 `<base>/v1/responses` 或 `<base>/v1/chat/completions`，在 `0700` 临时沙箱 `work_dir` 内执行只读工具循环（`Read`/`Grep`/`Glob`），强制 `Path.resolve().is_relative_to(root)` 拦截 `..`、绝对路径、空字节与 symlink 逃逸，限制工具输出/图片数量与体积上限（`MAX_OUTPUT_BYTES`、`MAX_IMAGES_PER_RUN`），过滤 `socks*` 代理并在异常中自动脱敏 API Key。
+  - **多协议 HTTP 原生运行时（`material_brain/openai_runtime.py`，`openai_responses` / `openai_chat` / `gemini_v1beta`）**：仅使用 Python 标准库调用 `<base>/v1/responses`、`<base>/v1/chat/completions` 或 `<base>/v1beta/models/<model>:generateContent`（`x-goog-api-key`，原生保留 `thoughtSignature` 与并行 `functionCall`），在 `0700` 临时沙箱 `work_dir` 内执行只读工具循环（`Read`/`Grep`/`Glob`），强制 `Path.resolve().is_relative_to(root)` 拦截 `..`、绝对路径、空字节与 symlink 逃逸，限制工具输出/图片数量与体积上限（`MAX_OUTPUT_BYTES`、`MAX_IMAGES_PER_RUN`），过滤 `socks*` 代理并在异常中自动脱敏 API Key。
 - **SSRF 逐跳防护**：公开 URL 抓取禁止内网/保留/回环地址与 URL 凭据，且通过自定义 `_SafeRedirectHandler` 限制最多 5 跳并在每一跳重定向目标上重新执行 DNS 解析与私有 IP 拦截。
 - **离线文档解析防线**：`.docx` / `.xlsx` 基于标准库 `zipfile` + `xml.etree.ElementTree` 解析，限制压缩包条目数与解压总字节上限（防 zip bomb），并在 XML 解析前显式拒绝 `<!DOCTYPE` / `<!ENTITY`（防 XXE / 实体扩展）；DOCX `styles.xml` 同样经过防 XXE 解析。
 - **凭证安全与脱敏核对**：API Key 经 Fernet 加密存库（不隐性回退读取环境变量密钥），仅注入最小化白名单子进程环境变量或受控请求头；界面与状态栏仅脱敏展示前 4 位与后 4 位（如 `sk-s****t-mb`）供运营核对，永不回显完整明文或写入日志。

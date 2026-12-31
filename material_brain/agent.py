@@ -700,7 +700,7 @@ def _invoke_single_endpoint(
     protocol: str = DEFAULT_PROTOCOL,
 ) -> tuple[dict, dict, str, str, str, int]:
     effective_protocol = resolve_endpoint_protocol(protocol, model)
-    if effective_protocol in ("openai_responses", "openai_chat"):
+    if effective_protocol in ("openai_responses", "openai_chat", "gemini_v1beta"):
         return invoke_openai_sandbox_endpoint(
             final_prompt_builder,
             schema,
