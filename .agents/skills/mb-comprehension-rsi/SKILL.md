@@ -26,13 +26,13 @@ description: "MB 第一道「科学认知理解 RSI」闭环剧本（v4.2 闭环
    ```
 2. **拉取黑匣子摘要（零 LLM 成本）**：
    ```bash
-   python3 -m material_brain rsi-check --json --state <state.json>
+   uv run python -m material_brain rsi-check --json --state <state.json>
    ```
    检查返回字段：
-   - **Open `[RSI]` PR 单并发互斥**：若 `blocked_by_open_pr` 为 `true`（`open_rsi_prs` 非空），检查对应 Open PR 状态；若健康未超时则直接退出，禁止新开竞争 `[RSI]` PR。
+   - **Open `[RSI]` PR 单并发互斥**：先检查 `open_pr_check_error`（非空时排查 `gh` 鉴权/网络，禁止盲目并发）；若 `blocked_by_open_pr` 为 `true`（`open_rsi_prs` 非空），检查对应 Open PR 状态；若健康未超时则直接退出，禁止新开竞争 `[RSI]` PR。
    - **零成本 `clean_skip`**：若 `needs_rsi` 为 `false`（无未处理 `hitl_revisions`、无失败/超时 `agent_runs`、无 `step_a_diagnostics.blocking`、且 `chronic_refine_regression` 为 `false`），推进水位线后立即退出：
      ```bash
-     python3 -m material_brain rsi-check --mark-processed <next_watermark_ts> --status clean_skip --state <state.json>
+     uv run python -m material_brain rsi-check --mark-processed <next_watermark_ts> --status clean_skip --state <state.json>
      ```
 
 ## Stage 1：隔离 Worktree
@@ -80,7 +80,7 @@ description: "MB 第一道「科学认知理解 RSI」闭环剧本（v4.2 闭环
    ```
 2. **离线金标准配对 Replay 评测**（严格只读，不修改 `materials` 表）：
    ```bash
-   python3 -m material_brain eval-replay \
+   uv run python -m material_brain eval-replay \
      --benchmark <gold_benchmark.json> \
      --baseline <baseline_run.json> \
      --output <candidate_run.json> \
@@ -98,7 +98,7 @@ description: "MB 第一道「科学认知理解 RSI」闭环剧本（v4.2 闭环
 
 1. 记录水位线与指标：
    ```bash
-   python3 -m material_brain rsi-check \
+   uv run python -m material_brain rsi-check \
      --mark-processed <next_watermark_ts> \
      --status pr_ready \
      --pr-url <pr_url> \

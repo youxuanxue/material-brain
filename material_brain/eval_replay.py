@@ -927,6 +927,11 @@ def _apply_model_override_in_memory(settings: dict, model_override: str) -> dict
     for ep in updated.get("endpoints") or []:
         if isinstance(ep, dict) and ep.get("enabled"):
             ep["model"] = m
+    profiles = updated.get("agent_profiles")
+    if isinstance(profiles, dict):
+        for prof in profiles.values():
+            if isinstance(prof, dict):
+                prof["model_override"] = ""
     return updated
 
 
@@ -986,11 +991,21 @@ def run_eval_replay(
                     runner=runner or agent.invoke_claude_sandbox,
                 )
                 auto_refined_rounds = int((audit_rep or {}).get("auto_refined_rounds") or 0)
-                cost_usd = sum(
-                    float(p.get("cost_usd") or 0.0)
-                    for p in (provenances or [])
-                    if isinstance(p, dict)
-                )
+                cost_usd = 0.0
+                for p in provenances or []:
+                    if not isinstance(p, dict):
+                        continue
+                    raw_cost = (
+                        p.get("total_cost_usd")
+                        if p.get("total_cost_usd") is not None
+                        else p.get("cost_usd")
+                    )
+                    if (
+                        isinstance(raw_cost, (int, float))
+                        and not isinstance(raw_cost, bool)
+                        and math.isfinite(float(raw_cost))
+                    ):
+                        cost_usd += float(raw_cost)
             except Exception as exc:
                 candidate_draft = {}
                 error_msg = str(exc)
@@ -1060,8 +1075,8 @@ def run_eval_replay(
     return result
 
 
-def find_open_rsi_prs(repo_dir: Path | None = None) -> list[dict]:
-    """Return open [RSI] pull requests via gh CLI; gracefully returns [] when unavailable."""
+def _query_open_rsi_prs(repo_dir: Path | None = None) -> tuple[list[dict], str]:
+    """Query open [RSI] pull requests via gh CLI, returning (prs, error_message)."""
     try:
         proc = subprocess.run(
             [
@@ -1079,12 +1094,15 @@ def find_open_rsi_prs(repo_dir: Path | None = None) -> list[dict]:
             timeout=15,
             check=False,
         )
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return []
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+            return [], f"gh pr list failed: {err[:200]}"
+        if not proc.stdout.strip():
+            return [], ""
         raw_prs = json.loads(proc.stdout)
         if not isinstance(raw_prs, list):
-            return []
-        return [
+            return [], "gh pr list returned non-list JSON"
+        prs = [
             pr
             for pr in raw_prs
             if isinstance(pr, dict)
@@ -1093,8 +1111,15 @@ def find_open_rsi_prs(repo_dir: Path | None = None) -> list[dict]:
                 or str(pr.get("headRefName") or "").startswith("rsi/")
             )
         ]
-    except Exception:
-        return []
+        return prs, ""
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        return [], f"gh pr list error: {exc}"
+
+
+def find_open_rsi_prs(repo_dir: Path | None = None) -> list[dict]:
+    """Return open [RSI] pull requests via gh CLI; returns [] when unavailable."""
+    prs, _err = _query_open_rsi_prs(repo_dir=repo_dir)
+    return prs
 
 
 def _load_rsi_state(state_path: Path | None) -> dict:
@@ -1105,9 +1130,11 @@ def _load_rsi_state(state_path: Path | None) -> dict:
         return {}
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"RSI 水位线状态文件损坏: {p}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"RSI 水位线状态文件格式无效（非 JSON 对象）: {p}")
+    return data
 
 
 def mark_rsi_processed(
@@ -1190,7 +1217,10 @@ def build_comprehension_digest(
     run_clauses = ["ar.target_kind = 'material_extract'", "ar.state = 'failed'"]
     run_params: list[object] = []
     if domain_code:
-        run_clauses.append("m.domain_code = %s")
+        run_clauses.append(
+            "EXISTS (SELECT 1 FROM material_domains md "
+            "WHERE md.material_id = m.material_id AND md.domain_code = %s)"
+        )
         run_params.append(domain_code.strip())
     if since_ts:
         run_clauses.append("COALESCE(ar.completed_at, ar.started_at) > %s")
@@ -1227,7 +1257,10 @@ def build_comprehension_digest(
     mat_clauses = ["m.status <> 'deleted'", "m.audit_report IS NOT NULL"]
     mat_params: list[object] = []
     if domain_code:
-        mat_clauses.append("m.domain_code = %s")
+        mat_clauses.append(
+            "EXISTS (SELECT 1 FROM material_domains md "
+            "WHERE md.material_id = m.material_id AND md.domain_code = %s)"
+        )
         mat_params.append(domain_code.strip())
     if since_ts:
         mat_clauses.append("m.updated_at > %s")
@@ -1291,7 +1324,11 @@ def build_comprehension_digest(
         high_freq_in_window or (auto_refined_count >= 1 and recent_two_had_refine)
     )
 
-    prs = list(open_rsi_prs) if open_rsi_prs is not None else find_open_rsi_prs()
+    if open_rsi_prs is not None:
+        prs = list(open_rsi_prs)
+        pr_check_err = ""
+    else:
+        prs, pr_check_err = _query_open_rsi_prs()
     blocked_by_open_pr = len(prs) > 0
     needs_rsi = bool(
         serialized_revisions or failed_runs or blocking_materials or chronic_refine_regression
@@ -1316,6 +1353,7 @@ def build_comprehension_digest(
         "auto_refined_materials": auto_refined_materials,
         "chronic_refine_regression": chronic_refine_regression,
         "open_rsi_prs": prs,
+        "open_pr_check_error": pr_check_err,
         "blocked_by_open_pr": blocked_by_open_pr,
         "needs_rsi": needs_rsi,
     }

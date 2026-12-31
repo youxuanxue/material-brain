@@ -558,7 +558,11 @@ def test_freeze_replay_dry_run_stubbed_and_never_writes_materials(temp_pg, tmp_p
         assert dry_report["summary"]["total_cost_usd"] == 0.0
 
         # Stubbed live replay (extract_mode="single", refine_mode="fast")
+        # Uses real provenance key `total_cost_usd` (matching agent.py / openai_runtime.py)
+        seen_settings: list[dict] = []
+
         def _stub_runner(prompt, schema, sandbox_setup, settings, *, stage=""):
+            seen_settings.append(copy.deepcopy(settings))
             if stage == "material_audit":
                 return (
                     {
@@ -568,9 +572,26 @@ def test_freeze_replay_dry_run_stubbed_and_never_writes_materials(temp_pg, tmp_p
                         "flagged_items": [],
                         "missed_candidates": [],
                     },
-                    {"stage": stage, "cost_usd": 0.01},
+                    {"stage": stage, "total_cost_usd": 0.0123},
                 )
-            return copy.deepcopy(gold_doc), {"stage": stage, "cost_usd": 0.04}
+            return copy.deepcopy(gold_doc), {"stage": stage, "total_cost_usd": 0.0456}
+
+        # Verify _apply_model_override_in_memory clears per-stage profile model_override
+        overridden = eval_replay._apply_model_override_in_memory(
+            {
+                "model": "old-model",
+                "endpoints": [{"endpoint_id": "ep1", "model": "old-model", "enabled": True}],
+                "agent_profiles": {
+                    "material_extract": {"model_override": "stale-stage-model"},
+                    "material_audit": {"model_override": "stale-audit-model"},
+                },
+            },
+            "new-replay-model",
+        )
+        assert overridden["model"] == "new-replay-model"
+        assert overridden["endpoints"][0]["model"] == "new-replay-model"
+        assert overridden["agent_profiles"]["material_extract"]["model_override"] == ""
+        assert overridden["agent_profiles"]["material_audit"]["model_override"] == ""
 
         cand_out = tmp_path / "candidate.json"
         live_report = eval_replay.run_eval_replay(
@@ -586,8 +607,9 @@ def test_freeze_replay_dry_run_stubbed_and_never_writes_materials(temp_pg, tmp_p
         )
         assert live_report["dry_run"] is False
         assert live_report["summary"]["mean_score"] == 1.0
-        assert live_report["summary"]["total_cost_usd"] == pytest.approx(0.05)
-        assert "comparison" in live_report
+        assert live_report["summary"]["total_cost_usd"] == pytest.approx(0.0579)
+        assert live_report["comparison"]["cost_usd_delta"] == pytest.approx(0.0579)
+        assert seen_settings and seen_settings[0]["model"] == "stub-model"
         assert cand_out.is_file()
 
         after_row = db.get_material(conn, m_upgraded["material_id"])
@@ -596,7 +618,7 @@ def test_freeze_replay_dry_run_stubbed_and_never_writes_materials(temp_pg, tmp_p
         assert after_row["three_layer_draft"] == before_row["three_layer_draft"]
 
 
-def test_digest_watermark_chronic_refine_and_web_hitl_capture(temp_pg, tmp_path: Path):
+def test_digest_watermark_chronic_refine_and_web_hitl_capture(temp_pg, tmp_path: Path, monkeypatch):
     gold_doc = _sample_gold_doc()
     with db.connect() as conn:
         mat = db.create_material(
@@ -648,7 +670,19 @@ def test_digest_watermark_chronic_refine_and_web_hitl_capture(temp_pg, tmp_path:
     with client.session_transaction() as sess:
         csrf = sess["csrf"]
 
-    # 1) source_edit records inline_edit with diff_summary
+    # 0) No-op source_edit (identical draft & title) does NOT record hitl_revisions
+    resp_noop_edit = client.post(
+        f"/sources/{mat['material_id']}/edit",
+        data={
+            "_csrf": csrf,
+            "title": mat["title"],
+            "draft_json": json.dumps(gold_doc, ensure_ascii=False),
+        },
+        follow_redirects=False,
+    )
+    assert resp_noop_edit.status_code == 303
+
+    # 1) source_edit with actual change records inline_edit with diff_summary
     edited_doc = copy.deepcopy(gold_doc)
     edited_doc["measurements"][0]["value_text"] = "1.25"
     edited_doc["measurements"][0]["value_num"] = 1.25
@@ -663,13 +697,24 @@ def test_digest_watermark_chronic_refine_and_web_hitl_capture(temp_pg, tmp_path:
     )
     assert resp_edit.status_code == 303
 
-    # 2) source_confirm WITHOUT inline edit does NOT record hitl_revisions
+    # 2) source_confirm WITHOUT inline edit (and no-op with draft_json) does NOT record hitl_revisions
     resp_confirm_plain = client.post(
         f"/sources/{mat['material_id']}/confirm",
         data={"_csrf": csrf},
         follow_redirects=False,
     )
     assert resp_confirm_plain.status_code == 303
+
+    resp_confirm_noop = client.post(
+        f"/sources/{mat['material_id']}/confirm",
+        data={
+            "_csrf": csrf,
+            "title": mat["title"],
+            "draft_json": json.dumps(edited_doc, ensure_ascii=False),
+        },
+        follow_redirects=False,
+    )
+    assert resp_confirm_noop.status_code == 303
 
     # 3) source_confirm WITH inline edit records confirm_with_edit
     edited_doc2 = copy.deepcopy(edited_doc)
@@ -685,6 +730,18 @@ def test_digest_watermark_chronic_refine_and_web_hitl_capture(temp_pg, tmp_path:
     )
     assert resp_confirm_edit.status_code == 303
 
+    # 3b) source_confirm with title-only change records confirm_with_edit with title_changed=True
+    resp_confirm_title = client.post(
+        f"/sources/{mat['material_id']}/confirm",
+        data={
+            "_csrf": csrf,
+            "title": mat["title"] + " (Revised)",
+            "draft_json": json.dumps(edited_doc2, ensure_ascii=False),
+        },
+        follow_redirects=False,
+    )
+    assert resp_confirm_title.status_code == 303
+
     # 4) source_revise records nl_revise with instruction
     resp_revise = client.post(
         f"/sources/{mat['material_id']}/revise",
@@ -698,11 +755,47 @@ def test_digest_watermark_chronic_refine_and_web_hitl_capture(temp_pg, tmp_path:
         revs = db.list_hitl_revisions(conn, domain_code="separator-coating", target_kind="material")
         actions = [r["action_type"] for r in revs]
         assert actions.count("inline_edit") == 1
-        assert actions.count("confirm_with_edit") == 1
+        assert actions.count("confirm_with_edit") == 2
         assert actions.count("nl_revise") == 1
-        assert len(revs) == 3
+        assert len(revs) == 4
+        title_revs = [
+            r
+            for r in revs
+            if r["action_type"] == "confirm_with_edit"
+            and (r.get("diff_summary") or {}).get("title_changed") is True
+        ]
+        assert len(title_revs) == 1
         nl_rev = next(r for r in revs if r["action_type"] == "nl_revise")
         assert "固含量" in nl_rev["instruction"]
+
+        # Corrupted state.json must raise ValueError instead of silently resetting watermark
+        bad_state = tmp_path / "corrupt_state.json"
+        bad_state.write_text("{not valid json", encoding="utf-8")
+        with pytest.raises(ValueError, match="损坏"):
+            eval_replay.build_comprehension_digest(
+                conn, domain_code="separator-coating", state_path=bad_state, open_rsi_prs=[]
+            )
+
+        # Multi-domain SSOT: attaching secondary domain exposes material in secondary domain digest
+        db.attach_material_domain(conn, mat["material_id"], "elastomer-compound", "tester")
+        conn.commit()
+        sec_digest = eval_replay.build_comprehension_digest(
+            conn, domain_code="elastomer-compound", state_path=None, open_rsi_prs=[]
+        )
+        assert sec_digest["auto_refined_count"] == 1
+        assert sec_digest["auto_refined_materials"][0]["material_id"] == mat["material_id"]
+
+        # gh CLI failure must surface open_pr_check_error rather than silent swallow
+        monkeypatch.setattr(
+            eval_replay,
+            "_query_open_rsi_prs",
+            lambda repo_dir=None: ([], "gh pr list failed: auth required"),
+        )
+        err_digest = eval_replay.build_comprehension_digest(
+            conn, domain_code="separator-coating", state_path=None
+        )
+        assert err_digest["open_pr_check_error"] == "gh pr list failed: auth required"
+        assert err_digest["blocked_by_open_pr"] is False
 
         # Seed 2 previous windows with auto_refined_count >= 1 to trigger chronic_refine_regression
         eval_replay.mark_rsi_processed(
@@ -724,10 +817,11 @@ def test_digest_watermark_chronic_refine_and_web_hitl_capture(temp_pg, tmp_path:
             state_path=state_path,
             open_rsi_prs=[{"number": 99, "title": "[RSI] 已有打开的 PR"}],
         )
-        assert digest["hitl_revision_count"] == 3
+        assert digest["hitl_revision_count"] == 4
         assert digest["auto_refined_count"] == 1
         assert digest["chronic_refine_regression"] is True
         assert digest["blocked_by_open_pr"] is True
+        assert digest["open_pr_check_error"] == ""
         assert digest["needs_rsi"] is True
 
         # Advance watermark past all current events -> needs_rsi becomes False
