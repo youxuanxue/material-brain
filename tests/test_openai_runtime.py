@@ -1835,3 +1835,60 @@ def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage()
             opener_factory=lambda _p: huge_opener,
         )
     assert huge_exc.value.code == "AGENT_OUTPUT_LIMIT"
+
+    # SSE transient TimeoutError on attempt 1 automatically retries and succeeds on attempt 2
+    ok_sse = _encode_sse(
+        [
+            {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {"role": "model", "parts": [{"text": '{"ok": true}'}]},
+                    }
+                ]
+            }
+        ]
+    )
+    retry_opener = _ScriptedOpener(
+        [TimeoutError("stalled upstream SSE"), _FakeHTTPResponse(ok_sse, headers=sse_hdrs)]
+    )
+    _env_r, out_r, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "retry on sse timeout",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: retry_opener,
+    )
+    assert out_r == {"ok": True}
+    assert len(retry_opener.requests) == 2
+
+    # Exhausted SSE TimeoutErrors raise AGENT_TIMEOUT
+    exhausted_opener = _ScriptedOpener([TimeoutError("t1"), TimeoutError("t2"), TimeoutError("t3")])
+    with pytest.raises(agent.AgentExecutionError) as to_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "exhausted timeout",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-sse-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: exhausted_opener,
+        )
+    assert to_exc.value.code == "AGENT_TIMEOUT"
+    assert len(exhausted_opener.requests) == openai_runtime.TRANSPORT_MAX_RETRIES + 1

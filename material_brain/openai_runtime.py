@@ -58,6 +58,8 @@ MAX_READ_LIMIT = 2000
 MAX_IMAGE_BYTES = 10_000_000
 MAX_IMAGES_PER_RUN = 12
 TRANSPORT_MAX_RETRIES = 2
+SSE_TTFB_TIMEOUT_SECONDS = 90.0
+SSE_CHUNK_IDLE_TIMEOUT_SECONDS = 60.0
 
 _IMAGE_MIME_BY_EXT = {
     ".png": "image/png",
@@ -737,6 +739,18 @@ def _parse_sse_json_events(raw_bytes: bytes) -> list[dict[str, Any]]:
     return events
 
 
+def _set_resp_socket_timeout(resp: Any, timeout_sec: float) -> None:
+    """Best-effort per-chunk socket timeout for SSE streams; no-op on non-socket mocks."""
+    raw_fp = getattr(resp, "fp", None)
+    raw_stream = getattr(raw_fp, "raw", None)
+    sock = getattr(raw_stream, "_sock", None)
+    if sock is not None and hasattr(sock, "settimeout"):
+        try:
+            sock.settimeout(timeout_sec)
+        except OSError:
+            pass
+
+
 def _read_http_body_bounded(
     resp: Any,
     *,
@@ -752,12 +766,14 @@ def _read_http_body_bounded(
     chunks: list[bytes] = []
     total = 0
     while True:
-        if deadline - time.monotonic() <= 0:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
             raise _make_agent_error(
                 "AGENT_TIMEOUT",
                 f"Agent 执行超时（>{timeout_total:g}s）",
                 failed_provenance=failed_provenance,
             )
+        _set_resp_socket_timeout(resp, min(SSE_CHUNK_IDLE_TIMEOUT_SECONDS, max(1.0, rem)))
         line = resp.readline(65536)
         if not line:
             break
@@ -812,8 +828,9 @@ def _post_json(
             method="POST",
         )
         content_type = ""
+        open_timeout = min(remaining, SSE_TTFB_TIMEOUT_SECONDS) if accept_sse else remaining
         try:
-            with opener.open(req, timeout=max(1.0, remaining)) as resp:
+            with opener.open(req, timeout=max(1.0, open_timeout)) as resp:
                 resp_headers = getattr(resp, "headers", None)
                 if resp_headers is not None and hasattr(resp_headers, "get"):
                     content_type = str(resp_headers.get("Content-Type") or "").lower()
@@ -836,7 +853,13 @@ def _post_json(
                 f"HTTP {code}{': ' + detail if detail else ''}",
                 failed_provenance=failed_provenance,
             ) from None
-        except TimeoutError:
+        except TimeoutError as exc:
+            last_exc = exc
+            if accept_sse and attempt < TRANSPORT_MAX_RETRIES:
+                backoff = min(1.5, 0.5 * (attempt + 1))
+                if deadline - time.monotonic() > backoff + 2.0:
+                    time.sleep(backoff)
+                    continue
             raise _make_agent_error(
                 "AGENT_TIMEOUT",
                 f"Agent 执行超时（>{timeout_total:g}s）",
@@ -844,6 +867,12 @@ def _post_json(
             ) from None
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                last_exc = exc
+                if accept_sse and attempt < TRANSPORT_MAX_RETRIES:
+                    backoff = min(1.5, 0.5 * (attempt + 1))
+                    if deadline - time.monotonic() > backoff + 2.0:
+                        time.sleep(backoff)
+                        continue
                 raise _make_agent_error(
                     "AGENT_TIMEOUT",
                     f"Agent 执行超时（>{timeout_total:g}s）",
