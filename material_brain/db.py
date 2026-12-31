@@ -18,9 +18,11 @@ from werkzeug.security import generate_password_hash
 
 from .agent import (
     ALLOWED_EFFORTS,
+    ALLOWED_EXTRACT_MODES,
     DEFAULT_AGENT_PROFILES,
     DEFAULT_AUTO_REFINE_ROUNDS,
     DEFAULT_BASE_URL,
+    DEFAULT_EXTRACT_MODE,
     DEFAULT_MAX_ATTEMPTS,
     DEFAULT_MAX_BUDGET_USD,
     DEFAULT_MODEL,
@@ -540,7 +542,9 @@ def load_model_settings(conn, *, include_secret: bool = False) -> dict:
     raw_attempts = row.get("max_attempts")
     raw_refine = row.get("auto_refine_rounds")
     raw_extract_mode = (row.get("extract_mode") or "").strip()
-    extract_mode = raw_extract_mode if raw_extract_mode in ("staged", "single") else "staged"
+    extract_mode = (
+        raw_extract_mode if raw_extract_mode in ALLOWED_EXTRACT_MODES else DEFAULT_EXTRACT_MODE
+    )
     result = {
         "provider_base_url": effective_url,
         "provider_base_url_source": url_source,
@@ -721,8 +725,8 @@ def _validate_extract_mode(extract_mode: str | None) -> str | None:
     if extract_mode is None:
         return None
     mode = str(extract_mode).strip()
-    if mode not in ("staged", "single"):
-        raise ValueError("不支持的抽取模式，允许值为 staged 或 single")
+    if mode not in ALLOWED_EXTRACT_MODES:
+        raise ValueError("不支持的抽取模式，允许值为 " + " 或 ".join(ALLOWED_EXTRACT_MODES))
     return mode
 
 

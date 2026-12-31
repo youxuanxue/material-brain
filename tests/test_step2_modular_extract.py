@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import io
 from pathlib import Path
 
 from material_brain import agent, schemas
@@ -552,3 +553,211 @@ def test_domain_rules_injection_and_fallback_in_material_and_rd_plan(tmp_path: P
     empty_rules_domain = {**domain_info, "domain_rules": ""}
     agent.run_material_pipeline(material, empty_rules_domain, settings, runner=_capture_runner)
     assert "【领域专属抽取与校验规则】" not in seen_prompts["material_extract"]
+
+
+def test_merge_chart_patch_handles_none_observations_and_filters_extra_obs_keys():
+    base = _base_doc()
+    base["observations"] = None
+    patch = {
+        "locators": [
+            {
+                "locator_id": "L_c1",
+                "page": 2,
+                "section": "Fig. 2",
+                "quote": "SEM surface",
+                "evidence_role": "supports",
+            }
+        ],
+        "measurements": [
+            {
+                "measurement_id": "M_c1",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "拉伸强度",
+                "value_text": "25",
+                "unit": "MPa",
+                "conditions": "25°C",
+                "baseline_delta": "",
+                "test_system_id": 123,  # non-string must be stripped
+                "locator_ids": ["L_c1"],
+            }
+        ],
+        "observations": [
+            {
+                "observation_id": "O_c1",
+                "unit_id": "u1",
+                "sample_ids": ["s1"],
+                "method": "FE-SEM",
+                "observation_object": "coating_layer",
+                "summary": "均匀多孔涂层",
+                "test_system_id": "TS_MISSING",
+                "unknown_extra_key": "must_be_stripped",
+                "locator_ids": ["L_c1"],
+            }
+        ],
+        "skipped_figures": [],
+    }
+    merged = schemas.merge_chart_patch(base, patch)
+    assert schemas.validate_three_layer(merged) == []
+    assert len(merged["measurements"]) == 2
+    assert "test_system_id" not in merged["measurements"][1]
+    assert len(merged["observations"]) == 1
+    assert "unknown_extra_key" not in merged["observations"][0]
+    assert "test_system_id" not in merged["observations"][0]
+
+    base_no_meas = _base_doc()
+    base_no_meas["measurements"] = None
+    base_no_meas["findings"] = []
+    merged_no_meas = schemas.merge_chart_patch(base_no_meas, patch)
+    assert schemas.validate_three_layer(merged_no_meas) == []
+    assert len(merged_no_meas["measurements"]) == 1
+
+
+def test_rd_feedback_and_audit_inject_domain_rules():
+    domain_info = {
+        "domain_code": "elastomer-compound",
+        "name": "弹性体混炼胶",
+        "standard_metrics": "拉伸强度 (MPa)",
+        "formulation_slots": "基体生胶、硫化剂",
+        "domain_rules": "FEEDBACK_RULE_TOKEN: 硫化参数归入 process_params[]。",
+    }
+    task = {
+        "task_id": "MB-RD-0099",
+        "domain_code": "elastomer-compound",
+        "title": "配方验证",
+        "goal_input": "提升拉伸强度",
+        "plan_draft": {"generated_title": "方案"},
+        "feedback_input": {"notes": "实测 22 MPa", "attachment_markdown": ""},
+    }
+    settings = {
+        "agent_profiles": {
+            "rd_feedback": {"prompt_template": "CUSTOM_FB {domain_name}"},
+            "rd_feedback_audit": {"prompt_template": "CUSTOM_FB_AUDIT {domain_name}"},
+        }
+    }
+    seen: dict[str, str] = {}
+
+    def _runner(prompt, schema, sandbox_setup, s, *, stage="agent"):
+        seen[stage] = prompt
+        if stage == "rd_feedback":
+            return {
+                "goal_achieved": "achieved",
+                "evaluation_summary": "达标",
+                "next_iteration_advice": "继续",
+                "new_material": _base_doc(),
+            }, {"stage": stage}
+        if stage == "rd_feedback_audit":
+            return {
+                "precision_rate": 0.99,
+                "recall_rate": 0.99,
+                "summary": "ok",
+                "flagged_items": [],
+                "missed_candidates": [],
+            }, {"stage": stage}
+        raise AssertionError(f"Unexpected stage: {stage}")
+
+    agent.run_rd_feedback_pipeline(task, domain_info, settings, runner=_runner)
+    for st in ("rd_feedback", "rd_feedback_audit"):
+        assert "【领域专属抽取与校验规则】" in seen[st]
+        assert "FEEDBACK_RULE_TOKEN" in seen[st]
+
+
+def test_fast_and_instruction_fallback_to_single_and_patch_invalid_errors(tmp_path: Path):
+    import pytest
+
+    domain_info = {
+        "domain_code": "separator-coating",
+        "name": "电池隔膜",
+        "description": "desc",
+        "focus_hints": "hints",
+        "standard_metrics": "厚度 (μm)",
+        "formulation_slots": "基膜",
+        "domain_rules": "SEP_RULE_TOKEN",
+    }
+    material = {
+        "material_id": "mat-mode-1",
+        "domain_code": "separator-coating",
+        "material_type": "paper",
+        "title": "Mode Test",
+        "parsed_markdown": "## Page 1\ntext",
+    }
+    settings = {"auto_refine_rounds": 0, "extract_mode": "staged"}
+
+    stages: list[str] = []
+
+    def _single_check_runner(prompt, schema, sandbox_setup, s, *, stage="agent"):
+        stages.append(stage)
+        if stage == "material_extract":
+            return _base_doc(), {"stage": stage}
+        if stage == "material_audit":
+            return {
+                "precision_rate": 0.99,
+                "recall_rate": 0.99,
+                "summary": "ok",
+                "flagged_items": [],
+                "missed_candidates": [],
+            }, {"stage": stage}
+        raise AssertionError(f"Unexpected stage: {stage}")
+
+    # 1. fast mode defaults to single
+    _, audit_fast, _ = agent.run_material_pipeline(
+        material,
+        domain_info,
+        settings,
+        run_options={"refine_mode": "fast"},
+        runner=_single_check_runner,
+    )
+    assert stages == ["material_extract", "material_audit"]
+    assert audit_fast["extract_mode"] == "single"
+
+    # 2. instruction forces single
+    stages.clear()
+    _, audit_instr, _ = agent.run_material_pipeline(
+        {**material, "three_layer_draft": _base_doc()},
+        domain_info,
+        settings,
+        instruction="修正单位",
+        runner=_single_check_runner,
+    )
+    assert stages == ["material_extract", "material_audit"]
+    assert audit_instr["extract_mode"] == "single"
+
+    # 3. CHART_PATCH_INVALID & INSIGHT_PATCH_INVALID error paths
+    import pypdfium2 as pdfium
+
+    pdf_doc = pdfium.PdfDocument.new()
+    pdf_doc.new_page(200, 200)
+    buf = io.BytesIO()
+    pdf_doc.save(buf)
+    pdf_material = {
+        **material,
+        "file_name": "p.pdf",
+        "file_bytes": buf.getvalue(),
+    }
+
+    def _bad_chart_runner(prompt, schema, sandbox_setup, s, *, stage="agent"):
+        if stage == "material_extract":
+            return _base_doc(), {"stage": stage}
+        if stage == "material_chart_extract":
+            return {"measurements": "not-a-list"}, {"stage": stage}
+        raise AssertionError(stage)
+
+    with pytest.raises(agent.AgentExecutionError, match="CHART_PATCH_INVALID"):
+        agent.run_material_pipeline(pdf_material, domain_info, settings, runner=_bad_chart_runner)
+
+    def _bad_insight_runner(prompt, schema, sandbox_setup, s, *, stage="agent"):
+        if stage == "material_extract":
+            return _base_doc(), {"stage": stage}
+        if stage == "material_chart_extract":
+            return {
+                "measurements": [],
+                "observations": [],
+                "locators": [],
+                "skipped_figures": [],
+            }, {"stage": stage}
+        if stage == "material_insight_synth":
+            return {"findings": "not-a-list"}, {"stage": stage}
+        raise AssertionError(stage)
+
+    with pytest.raises(agent.AgentExecutionError, match="INSIGHT_PATCH_INVALID"):
+        agent.run_material_pipeline(pdf_material, domain_info, settings, runner=_bad_insight_runner)

@@ -272,6 +272,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "你是 MaterialBrain（MB）材料研发方案设计专家。目标主领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
             "主领域推荐标准指标与单位：{standard_metrics}\n"
             "主领域样品配方与体系要素：{formulation_slots}\n"
+            "主领域专属约束：{domain_rules}\n"
             "请按 L0 / L1 / L2 三级轻量检索方式查阅已确认知识（严禁猜测或编造未检索到的数据）：\n"
             "1. **L0 全局目录**：先用 `Read` 读取 `source/fulltext.md`（研发目标）与 `source/00_catalog.md`（分区列出「主领域素材」与「跨领域参考素材」及高频指标）；\n"
             "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（含 `domain_code`、`measurement_object`、`measurement_basis`、`test_system_id`、`is_approx`、`uncertainty`、`replicates` 列的实测数据表）、`source/observations.tsv`（定性表征观察表，含 `observation_object` 与 `samples`）与 `source/findings.tsv`（含 `domain_code`、`evidence_basis`、`claim_type`、`applicable_scope`、`confounder_note` 列的科学结论表；引用 `mechanistic_prior` 机理先验时须注明待本轮实验验证，勿与实测基线混淆）按目标指标、聚合物或填料关键词检索匹配记录；\n"
@@ -288,7 +289,12 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "group": "核心专家（常用）",
         "short_desc": "评估实测结果并整理新实验记录",
         "description": "对比实验方案与实测数据，评估目标达成情况、给出下轮建议，并整理为新实验素材。",
-        "variables": ("{domain_name}", "{standard_metrics}", "{formulation_slots}"),
+        "variables": (
+            "{domain_name}",
+            "{standard_metrics}",
+            "{formulation_slots}",
+            "{domain_rules}",
+        ),
         "schema_name": "RD_FEEDBACK_EVAL_SCHEMA",
         "schema_label": "实验结果分析数据格式",
         "schema_preview": json.dumps(RD_FEEDBACK_EVAL_SCHEMA, ensure_ascii=False, indent=2),
@@ -299,6 +305,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "你是 MaterialBrain（MB）研发数据分析专家。领域：{domain_name}。\n"
             "领域推荐标准指标与单位：{standard_metrics}\n"
             "领域样品配方与体系要素：{formulation_slots}\n"
+            "领域专属约束：{domain_rules}\n"
             "请读取 `source/fulltext.md`（包含研发目标、锁定方案与本次实验回流实测数据）。\n"
             "完成两件事：\n"
             "1. 评估本次实验对目标的达成度（achieved / partial / not_achieved）、evaluation_summary 与 next_iteration_advice；\n"
@@ -334,7 +341,12 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "group": "核对与修正专家（少用）",
         "short_desc": "核查新实验记录与实测是否一致",
         "description": "对照原始实测记录，核查自动整理的实验素材是否准确完整。",
-        "variables": ("{domain_name}", "{standard_metrics}", "{formulation_slots}"),
+        "variables": (
+            "{domain_name}",
+            "{standard_metrics}",
+            "{formulation_slots}",
+            "{domain_rules}",
+        ),
         "schema_name": "AUDIT_REPORT_SCHEMA",
         "schema_label": "内容核对报告格式",
         "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
@@ -342,7 +354,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_effort": "",
         "default_system_prompt": "",
         "default_prompt_template": (
-            "请对照 `source/fulltext.md`（原始实验方案与回流记录，领域：{domain_name}；标准指标：{standard_metrics}；配方要素：{formulation_slots}）与 `source/extracted_draft.json`（新生成的实验记录三层草稿），核验 precision_rate、recall_rate、flagged_items 与 missed_candidates：\n"
+            "请对照 `source/fulltext.md`（原始实验方案与回流记录，领域：{domain_name}；标准指标：{standard_metrics}；配方要素：{formulation_slots}；领域专属约束：{domain_rules}）与 `source/extracted_draft.json`（新生成的实验记录三层草稿），核验 precision_rate、recall_rate、flagged_items 与 missed_candidates：\n"
             + _THREE_LAYER_AUDIT_CORE_RULES
         ),
     },
@@ -1336,7 +1348,7 @@ def run_material_pipeline(
     use_staged = (
         raw_mode == "staged"
         and not instruction
-        and (not is_fast or opts.get("extract_mode") == "staged")
+        and (not is_fast or str(opts.get("extract_mode") or "").strip().lower() == "staged")
     )
     effective_extract_mode = "staged" if use_staged else "single"
 
@@ -2221,14 +2233,17 @@ def run_rd_feedback_pipeline(
     form_slots = (
         domain_info.get("formulation_slots") or ""
     ).strip() or "写明基材、各组分具体化学名/牌号/比例及测试载体"
+    domain_rules = (domain_info.get("domain_rules") or "").strip()
     tpl_vars = {
         "domain_name": domain_info["name"],
         "standard_metrics": std_metrics,
         "formulation_slots": form_slots,
+        "domain_rules": domain_rules,
     }
 
     fb_tpl = _profile_for(settings, "rd_feedback")["prompt_template"]
     prompt = render_prompt_template(fb_tpl, tpl_vars)
+    prompt = _append_domain_rules_if_missing(prompt, fb_tpl, domain_rules)
     eval_out, prov1 = runner(prompt, RD_FEEDBACK_EVAL_SCHEMA, _setup, settings, stage="rd_feedback")
     provenances.append(prov1)
     errs = validate_rd_feedback_eval(eval_out)
@@ -2253,6 +2268,7 @@ def run_rd_feedback_pipeline(
 
     audit_tpl = _profile_for(settings, "rd_feedback_audit")["prompt_template"]
     audit_prompt = render_prompt_template(audit_tpl, tpl_vars)
+    audit_prompt = _append_domain_rules_if_missing(audit_prompt, audit_tpl, domain_rules)
     audit_raw, prov2 = runner(
         audit_prompt, AUDIT_REPORT_SCHEMA, _audit_setup, settings, stage="rd_feedback_audit"
     )

@@ -1667,7 +1667,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                 worker_concurrency=int(request.form.get("worker_concurrency", "3")),
                 max_attempts=int(request.form.get("max_attempts", "3")),
                 auto_refine_rounds=int(request.form.get("auto_refine_rounds", "2")),
-                extract_mode=request.form.get("extract_mode", "staged"),
+                extract_mode=request.form.get("extract_mode"),
                 expected_version=int(request.form.get("version", "1")),
                 actor=current_actor(),
             )
@@ -1845,7 +1845,7 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             worker_concurrency=int(request.form.get("worker_concurrency", "3")),
             max_attempts=int(request.form.get("max_attempts", "3")),
             auto_refine_rounds=int(request.form.get("auto_refine_rounds", "2")),
-            extract_mode=request.form.get("extract_mode", "staged"),
+            extract_mode=request.form.get("extract_mode"),
             expected_version=int(request.form.get("version", "1")),
             actor=current_actor(),
         )

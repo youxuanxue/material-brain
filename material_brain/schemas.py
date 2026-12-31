@@ -2293,7 +2293,9 @@ def _merge_patch_locators(
     locator_remap: dict[str, str] = {}
     if not isinstance(patch_locators, list):
         return locator_remap
-    doc_locators = doc.setdefault("locators", [])
+    if not isinstance(doc.get("locators"), list):
+        doc["locators"] = []
+    doc_locators = doc["locators"]
     for loc in patch_locators:
         if not isinstance(loc, dict):
             continue
@@ -2426,7 +2428,9 @@ def merge_chart_patch(base_doc: dict, patch: dict) -> dict:
         doc, patch.get("locators"), prefix="L_chart_", existing_locator_ids=existing_locator_ids
     )
 
-    doc_meas = doc.setdefault("measurements", [])
+    if not isinstance(doc.get("measurements"), list):
+        doc["measurements"] = []
+    doc_meas = doc["measurements"]
     existing_meas_keys = {_meas_dedup_key(m) for m in doc_meas if isinstance(m, dict)}
 
     for raw_m in patch.get("measurements") or []:
@@ -2463,12 +2467,16 @@ def merge_chart_patch(base_doc: dict, patch: dict) -> dict:
         if "metric_direction" in m and m["metric_direction"] not in METRIC_DIRECTION_VALUES:
             m.pop("metric_direction", None)
         ts_id = m.get("test_system_id")
-        if isinstance(ts_id, str) and ts_id.strip() and ts_id not in test_system_ids:
+        if ts_id is not None and (
+            not isinstance(ts_id, str) or (ts_id.strip() and ts_id not in test_system_ids)
+        ):
             m.pop("test_system_id", None)
         doc_meas.append(m)
         existing_meas_keys.add(key)
 
-    doc_obs = doc.setdefault("observations", [])
+    if not isinstance(doc.get("observations"), list):
+        doc["observations"] = []
+    doc_obs = doc["observations"]
     for raw_o in patch.get("observations") or []:
         if not isinstance(raw_o, dict):
             continue
@@ -2485,7 +2493,7 @@ def merge_chart_patch(base_doc: dict, patch: dict) -> dict:
         if not valid_lids:
             continue
 
-        obs = copy.deepcopy(raw_o)
+        obs = {k: copy.deepcopy(v) for k, v in raw_o.items() if k in _OBSERVATION_KEYS}
         obs["observation_id"] = _alloc_patch_id(
             str(obs.get("observation_id") or ""), "O_chart_", existing_observation_ids
         )
@@ -2501,7 +2509,9 @@ def merge_chart_patch(base_doc: dict, patch: dict) -> dict:
         ):
             obs.pop("observation_object", None)
         ts_id = obs.get("test_system_id")
-        if isinstance(ts_id, str) and ts_id.strip() and ts_id not in test_system_ids:
+        if ts_id is not None and (
+            not isinstance(ts_id, str) or (ts_id.strip() and ts_id not in test_system_ids)
+        ):
             obs.pop("test_system_id", None)
         doc_obs.append(obs)
 

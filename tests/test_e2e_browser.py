@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from material_brain import db, web, worker
+from material_brain import agent, db, web, worker
 from tests.test_dual_loop_workflows import _fake_runner, temp_pg  # noqa: F401
 
 
@@ -1495,8 +1495,6 @@ def test_step1_ui_progressive_disclosure_and_library_e2e(live_server: str):
 
 def test_step2_settings_ui_e2e(live_server: str):
     """Step 2 Playwright E2E: /settings?tab=agents (8 experts + {domain_rules}), runtime extract_mode, domains domain_rules."""
-    import inspect
-
     errors: list[str] = []
     with sync_playwright() as p:
         exe = _find_chromium_executable(p.chromium.executable_path)
@@ -1526,13 +1524,13 @@ def test_step2_settings_ui_e2e(live_server: str):
             page.get_by_role("button", name="进入工作台").click()
             page.wait_for_url(f"{live_server}/sources")
 
-            # 2. /settings?tab=agents: verify 8 experts + {domain_rules} var-pill when Step 2 backend is present
+            # 2. /settings?tab=agents: verify 8 experts + {domain_rules} var-pill
             page.goto(f"{live_server}/settings?tab=agents", wait_until="networkidle")
-            if page.locator(".agent-item").count() >= 8:
-                agent_list_text = page.locator(".agent-list").inner_text()
-                assert "图表视觉专家" in agent_list_text
-                assert "洞察裁决专家" in agent_list_text
-                assert page.locator('button.var-pill[title="{domain_rules}"]').is_visible()
+            assert page.locator(".agent-item").count() == len(agent.DEFAULT_AGENT_PROFILES)
+            agent_list_text = page.locator(".agent-list").inner_text()
+            assert "图表视觉专家" in agent_list_text
+            assert "洞察裁决专家" in agent_list_text
+            assert page.locator('button.var-pill[title="{domain_rules}"]').is_visible()
 
             # 3. /settings?tab=runtime: verify extract_mode select & persistence
             page.goto(f"{live_server}/settings?tab=runtime", wait_until="networkidle")
@@ -1540,22 +1538,20 @@ def test_step2_settings_ui_e2e(live_server: str):
             assert extract_select.is_visible()
             assert "多阶段拆解" in page.locator(".settings-statusbar").inner_text()
 
-            web_src = inspect.getsource(web.create_app)
-            if "extract_mode" in web_src:
-                extract_select.select_option("single")
-                page.locator('form[action="/settings/runtime"]').get_by_role(
-                    "button", name="保存设置"
-                ).click()
-                page.wait_for_load_state("networkidle")
-                page.goto(f"{live_server}/settings?tab=runtime", wait_until="networkidle")
-                assert page.locator('select[name="extract_mode"]').input_value() == "single"
-                assert "单阶段直出" in page.locator(".settings-statusbar").inner_text()
+            extract_select.select_option("single")
+            page.locator('form[action="/settings/runtime"]').get_by_role(
+                "button", name="保存设置"
+            ).click()
+            page.wait_for_load_state("networkidle")
+            page.goto(f"{live_server}/settings?tab=runtime", wait_until="networkidle")
+            assert page.locator('select[name="extract_mode"]').input_value() == "single"
+            assert "单阶段直出" in page.locator(".settings-statusbar").inner_text()
 
-                page.locator('select[name="extract_mode"]').select_option("staged")
-                page.locator('form[action="/settings/runtime"]').get_by_role(
-                    "button", name="保存设置"
-                ).click()
-                page.wait_for_load_state("networkidle")
+            page.locator('select[name="extract_mode"]').select_option("staged")
+            page.locator('form[action="/settings/runtime"]').get_by_role(
+                "button", name="保存设置"
+            ).click()
+            page.wait_for_load_state("networkidle")
 
             # 4. /settings?tab=domains: verify domain_rules textarea in drawer & edit form, and persistence
             page.goto(f"{live_server}/settings?tab=domains", wait_until="networkidle")
@@ -1568,17 +1564,16 @@ def test_step2_settings_ui_e2e(live_server: str):
             edit_rules = first_details.locator('textarea[name="domain_rules"]')
             assert edit_rules.is_visible()
 
-            if "domain_rules" in web_src:
-                test_rule = "E2E 约束：正负极与电解液归入 test_systems[]，严禁塞入隔膜配方。"
-                edit_rules.fill(test_rule)
-                first_details.get_by_role("button", name="保存").click()
-                page.wait_for_load_state("networkidle")
+            test_rule = "E2E 约束：正负极与电解液归入 test_systems[]，严禁塞入隔膜配方。"
+            edit_rules.fill(test_rule)
+            first_details.get_by_role("button", name="保存").click()
+            page.wait_for_load_state("networkidle")
 
-                page.goto(f"{live_server}/settings?tab=domains", wait_until="networkidle")
-                first_row = page.locator(".settings-panel table tbody tr").first
-                assert test_rule in first_row.inner_text()
-                first_row.locator("details summary").click()
-                assert first_row.locator('textarea[name="domain_rules"]').input_value() == test_rule
+            page.goto(f"{live_server}/settings?tab=domains", wait_until="networkidle")
+            first_row = page.locator(".settings-panel table tbody tr").first
+            assert test_rule in first_row.inner_text()
+            first_row.locator("details summary").click()
+            assert first_row.locator('textarea[name="domain_rules"]').input_value() == test_rule
 
             # 5. Mobile viewport: no horizontal overflow on /settings?tab=runtime and /settings?tab=domains
             page.set_viewport_size({"width": 390, "height": 844})

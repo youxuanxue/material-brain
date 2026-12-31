@@ -337,3 +337,38 @@ def test_settings_http_routes_persist_domain_rules_and_extract_mode(pg_dsn):
             db.get_domain(conn, "thermal-pad")["domain_rules"]
             == "1. 填料粒径分布必须写入 specs\n2. 热阻需标明测试压力"
         )
+
+    # POST /settings/runtime omitting extract_mode must preserve persisted 'single'
+    with db.connect() as conn:
+        cfg_cur = db.load_model_settings(conn, include_secret=False)
+        db.save_runtime_globals(
+            conn,
+            timeout_seconds=cfg_cur["timeout_seconds"],
+            max_budget_usd=cfg_cur["max_budget_usd"],
+            worker_concurrency=cfg_cur["worker_concurrency"],
+            max_attempts=cfg_cur["max_attempts"],
+            auto_refine_rounds=cfg_cur["auto_refine_rounds"],
+            extract_mode="single",
+            expected_version=cfg_cur["version"],
+            actor="researcher",
+        )
+        conn.commit()
+        cfg_single = db.load_model_settings(conn, include_secret=False)
+        assert cfg_single["extract_mode"] == "single"
+
+    omit_resp = client.post(
+        "/settings/runtime",
+        data={
+            "_csrf": csrf,
+            "timeout_seconds": str(cfg_single["timeout_seconds"]),
+            "max_budget_usd": str(cfg_single["max_budget_usd"]),
+            "worker_concurrency": str(cfg_single["worker_concurrency"]),
+            "max_attempts": str(cfg_single["max_attempts"]),
+            "auto_refine_rounds": str(cfg_single["auto_refine_rounds"]),
+            "version": str(cfg_single["version"]),
+        },
+        follow_redirects=False,
+    )
+    assert omit_resp.status_code == 303
+    with db.connect() as conn:
+        assert db.load_model_settings(conn, include_secret=False)["extract_mode"] == "single"
