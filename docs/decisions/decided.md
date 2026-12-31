@@ -40,7 +40,7 @@
 - **结论**：日常素材录入优先通过产品页面（`/sources` 支持多文件批量上传、`<stem>-SI.pdf` 自动归并、SHA256 去重与解析精度档位选择）；若未来有外部离线批量导入，须由外部按 MB 标准格式整理，主仓不再维护一次性历史异构宽表或旧库迁移脚本。
 
 ## 11. 多协议运行时、全局多域关联、结构化配方与专家机理笔记
-- **结论**：模型节点支持 `protocol` 路由（`auto` / `openai_responses` / `openai_chat` / `gemini_v1beta` / `anthropic_cli`），`auto` 下 `claude*` 走 CLI、`gemini*` 走 Google 原生 `/v1beta/models/<model>:generateContent`、其余（如 `gpt-6.3-astra`）走 `/v1/responses` 只读沙箱工具循环，支持异构多节点 Failover。
+- **结论**：模型节点支持 `protocol` 路由（`auto` / `openai_responses` / `openai_chat` / `gemini_v1beta` / `anthropic_cli`），`auto` 下 `claude*` 走 CLI、`gemini*` 走 Google 原生 `/v1beta/models/<model>:streamGenerateContent?alt=sse`、其余（如 `gpt-6.3-astra`）走 `/v1/responses` 只读沙箱工具循环，支持异构多节点 Failover。
 - **结论**：`file_sha256` 升级为非删除态全局唯一（`idx_materials_active_sha256`），引入 `material_domains` 支持单素材 1 主域 + N 关联域（跨域同 SHA 零费用自动挂接），`rd_tasks.reference_domains` 支持跨领域检索参考（验收标准严格对齐主领域）。
 - **结论**：`samples[]` 扩展领域无关的可选 `ingredients[]` + `process_params[]` + `sample_type`，`measurements[]` 增加 `data_origin` 与去单位括号清洗，`export.py` 升级为 `X（配方+工艺）+ Y（性能）` 建模宽表；解耦 PDF `render_images` 与 `fast` 模式，并在 `fast` 模式检出有效 `flagged_items` 时触发 1 轮定点轻修。
 - **结论**：新增 `expert_note` 素材类型与 `findings[].evidence_basis`（`experimental` / `mechanistic_prior` / `literature_review`），DOCX 解析保留 `word/styles.xml` 标题与列表层级，统一走素材库三层抽取与 HITL 确认闭环。
