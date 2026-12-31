@@ -85,44 +85,6 @@ VAR_LABELS = {
 }
 
 
-_FALLBACK_EVIDENCE_PROFILE_KEYS = (
-    "control_adequacy",
-    "repeatability",
-    "variable_control",
-)
-_FALLBACK_EVIDENCE_PROFILE_LABELS = {
-    "control_adequacy": {
-        "label": "对照充分性",
-        "values": {
-            "complete": "对照完整",
-            "partial": "部分对照",
-            "none": "缺对照",
-        },
-    },
-    "repeatability": {
-        "label": "重复与误差",
-        "values": {
-            "replicated_with_error": "含重复与误差",
-            "replicated_no_error": "含重复无误差",
-            "single_or_unreported": "单次或未报告",
-        },
-    },
-    "variable_control": {
-        "label": "变量控制",
-        "values": {
-            "single_variable": "单变量受控",
-            "multi_variable_coupled": "多变量耦合",
-            "unclear": "未说明",
-        },
-    },
-}
-_FALLBACK_AUDIT_SEVERITY_LABELS = {
-    "P0_fact_error": "P0 事实/口径硬伤",
-    "P1_key_omission": "P1 关键遗漏",
-    "P2_minor": "P2 细节完善",
-}
-
-
 def create_app(*, conn_factory=db.connect) -> Flask:
     app = Flask(__name__)
     with conn_factory() as conn:
@@ -267,15 +229,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             test_system_type_labels=schemas.TEST_SYSTEM_TYPE_LABELS,
             evidence_quality_keys=schemas.EVIDENCE_QUALITY_KEYS,
             evidence_quality_labels=EVIDENCE_QUALITY_LABELS,
-            evidence_profile_keys=getattr(
-                schemas, "EVIDENCE_PROFILE_KEYS", _FALLBACK_EVIDENCE_PROFILE_KEYS
-            ),
-            evidence_profile_labels=getattr(
-                schemas, "EVIDENCE_PROFILE_LABELS", _FALLBACK_EVIDENCE_PROFILE_LABELS
-            ),
-            audit_severity_labels=getattr(
-                schemas, "AUDIT_SEVERITY_LABELS", _FALLBACK_AUDIT_SEVERITY_LABELS
-            ),
+            evidence_profile_keys=schemas.EVIDENCE_PROFILE_KEYS,
+            evidence_profile_labels=schemas.EVIDENCE_PROFILE_LABELS,
+            audit_severity_labels=schemas.AUDIT_SEVERITY_LABELS,
             infer_metric_direction=schemas.infer_metric_direction,
             **ctx,
         )

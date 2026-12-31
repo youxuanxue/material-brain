@@ -533,8 +533,6 @@ def test_web_routes_library_export_context_and_edit_preserves_evidence_profile(m
     assert res_bad_mode.status_code == 400
 
     # 3. source_detail structured edit preserves study_units[].evidence_profile
-    # Note: schemas.py is owned by core-pipeline; stub validate_three_layer here so
-    # evidence_profile is accepted before branch merge.
     monkeypatch.setattr(schemas, "validate_three_layer", lambda doc: [])
     monkeypatch.setattr(web, "render_template", real_render)
     res_edit = client.post(
