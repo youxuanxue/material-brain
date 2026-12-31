@@ -50,3 +50,6 @@
 - **结论**：Step A+（`R1–R10`）进一步完善 `ingredients[].properties[]` 结构化数值物性、`data_origin` 细分为 `text_reported`（正文报告）与 `vendor_spec`（厂商/材料规格）、`measurements[]` 的 `value_num` / `is_approx` / `uncertainty` / `replicates`、独立 `observations[]` 表征观察实体以及 `findings[].evidence_quality` 6 维证据质量；前端素材详情页重构 Tab 1 为全宽 `.sample-card`、优化 `.meas-table` 消灭 1440×900 视口右侧裁切、新增 Tab 3 → Tab 2 `Mxx`/`OBSxx` 一键跨 Tab 跳转高亮，并保证编辑保存零字段丢失。
 - **结论**：新增 `material_brain/curated_fusion.py` 与 CLI 子命令 `refusion-audit` / `refusion-run` / `refusion-apply`，支持精修 Excel 与 PDF/SI 双源重融审计、批量对比与 SHA256 校验幂等回写。
 - **结论**：Step B/L3 与 Step C/L4 暂缓，待 Step A 数据复盘后再定。
+
+## 13. 离线金标准 Replay 评测尺子、1-SE 防退化门控与科学认知理解 RSI
+- **结论**：新增 `hitl_revisions` 极简表（预留 `target_kind` 兼容 `rd_task`），在 `source_edit`、`source_confirm`（仅含直编时）与 `source_revise` 同事务采集结构化 `diff_summary` / `error_tags`；新增确定性 `material_brain/eval_replay.py`（复用 `schemas.py` / `export.py` SSOT，无 LLM 裁判）与 `eval-freeze` / `eval-replay` / `rsi-check` CLI 子命令，采用配对 1-SE + `no_gate_lost` + Recall Floor（`>= 0.50` 且均值跌幅 `<= 0.03`）防退化门控与 `check_answer_guard` 静态防背答案扫描，并将第一道「科学认知理解 RSI」外置为 `.agents/skills/mb-comprehension-rsi/SKILL.md`（隔离 worktree 提 PR，严禁自动合并与触碰线上部署）。

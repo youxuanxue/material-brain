@@ -20,7 +20,7 @@ from psycopg.types.json import Jsonb
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import agent, db, export, parser, schemas
+from . import agent, db, eval_replay, export, parser, schemas
 
 DUMMY_HASH = generate_password_hash(secrets.token_hex(24))
 
@@ -771,6 +771,16 @@ def create_app(*, conn_factory=db.connect) -> Flask:
             current_actor(),
             instruction=instruction,
         )
+        db.record_hitl_revision(
+            c,
+            target_kind="material",
+            target_id=material_id,
+            domain_code=mat["domain_code"],
+            action_type="nl_revise",
+            instruction=instruction,
+            diff_summary={},
+            actor=current_actor(),
+        )
         return redirect(f"/sources/{material_id}", code=303)
 
     def _parse_material_edit_form(mat: dict, form) -> tuple[str, dict, dict]:
@@ -1156,6 +1166,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         if mat["status"] not in ("waiting_human", "confirmed"):
             raise ValueError("请等待 Agent 完成后再人工编辑")
         new_title, edited, audit = _parse_material_edit_form(mat, request.form)
+        diff_summary = eval_replay.compute_three_layer_hitl_diff(
+            mat.get("three_layer_draft"), edited
+        )
         c.execute(
             """
             UPDATE materials
@@ -1164,6 +1177,15 @@ def create_app(*, conn_factory=db.connect) -> Flask:
              WHERE material_id = %s
             """,
             (new_title, Jsonb(edited), Jsonb(audit), material_id),
+        )
+        db.record_hitl_revision(
+            c,
+            target_kind="material",
+            target_id=material_id,
+            domain_code=mat["domain_code"],
+            action_type="inline_edit",
+            diff_summary=diff_summary,
+            actor=current_actor(),
         )
         return redirect(f"/sources/{material_id}", code=303)
 
@@ -1179,6 +1201,9 @@ def create_app(*, conn_factory=db.connect) -> Flask:
         )
         if has_inline_edit:
             new_title, edited, audit = _parse_material_edit_form(mat, request.form)
+            diff_summary = eval_replay.compute_three_layer_hitl_diff(
+                mat.get("three_layer_draft"), edited
+            )
             c.execute(
                 """
                 UPDATE materials
@@ -1188,6 +1213,15 @@ def create_app(*, conn_factory=db.connect) -> Flask:
                  WHERE material_id = %s
                 """,
                 (new_title, Jsonb(edited), Jsonb(audit), current_actor(), material_id),
+            )
+            db.record_hitl_revision(
+                c,
+                target_kind="material",
+                target_id=material_id,
+                domain_code=mat["domain_code"],
+                action_type="confirm_with_edit",
+                diff_summary=diff_summary,
+                actor=current_actor(),
             )
         else:
             if not mat.get("three_layer_draft"):
