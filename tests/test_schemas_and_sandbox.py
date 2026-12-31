@@ -686,7 +686,7 @@ def test_run_material_pipeline_sandbox_optimizations(tmp_path: Path):
         material,
         domain_info,
         settings,
-        run_options={"refine_mode": "thorough"},
+        run_options={"refine_mode": "thorough", "extract_mode": "single"},
         runner=_sandbox_inspecting_runner,
     )
 
@@ -946,7 +946,7 @@ def test_expert_note_closure_evidence_basis_and_prompts(tmp_path: Path):
             "formulation_slots": "生胶、填料、硫化剂",
         },
         {"auto_refine_rounds": 2, "agent_profiles": {}},
-        run_options={"refine_mode": "thorough"},
+        run_options={"refine_mode": "thorough", "extract_mode": "single"},
         runner=_expert_runner,
     )
     assert draft["measurements"] == []
