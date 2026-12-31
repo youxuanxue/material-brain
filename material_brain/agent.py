@@ -35,6 +35,7 @@ from .schemas import (
     RD_FEEDBACK_EVAL_SCHEMA,
     RD_PLAN_SCHEMA,
     THREE_LAYER_SCHEMA,
+    diagnose_step_a_quality,
     humanize_conditions,
     humanize_metric,
     humanize_role,
@@ -112,6 +113,41 @@ def validate_agent_tools(tools: list[str] | tuple[str, ...]) -> list[str]:
     return cleaned
 
 
+_THREE_LAYER_EXTRACT_CORE_RULES = (
+    "请抽取正交三层架构信息并严格满足 JSON Schema（区分「文献/实验记录双轨」：带配方/实测的文献或实验记录须完整抽取 `test_systems[]`、`study_units[]`、`samples[]`、`measurements[]`、`findings[]`、`locators[]`；纯定性机理经验 `expert_note` 则按章节组织 `study_units` 与 `findings`，不伪造样品或实测）：\n"
+    "1. `source_meta`：若为论文或专利，提取 `original_title`（原文标题）、`doi`、`year`（发表年份）、`venue`（期刊或专利局），无则填空串。\n"
+    "2. `abstract_zh`：仅客观概括原文的研究对象、方法、核心实测结果与结论，**严禁**将外部关注重点中的未测目标温区或外部评价标准写入 `abstract_zh`。\n"
+    "3. `test_systems[]`（独立测试体系）：为每套电化学或服役测试体系建立独立条目（含 `system_id`、`name`、`system_type` 如 `half_cell`/`full_cell`/`symmetric_cell`/`ionic_conductivity_cell`/`lsv_cv_cell`/`pouch_cell`/`other`、`cathode`、`anode`、`electrolyte`、`test_conditions`、`missing_info`），并在对应电化学 `measurements[]` 中绑定 `test_system_id`。\n"
+    '4. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、可选 `confounders`（混杂变量说明，如电极面载量/电解液用量/厚度的非受控差异）、`missing_params`（原文缺失的关键实验参数列表）、`evidence_profile`（单元级共性证据画像：`control_adequacy` 取 `complete`/`partial`/`none`、`repeatability` 取 `replicated_with_error`/`replicated_no_error`/`single_or_unreported`、`variable_control` 取 `single_variable`/`multi_variable_coupled`/`unclear`）、samples（sample_id、name、role、composition，以及可选的 `process_route`、`material_family`、`sample_type`、`modification_tags` 多标签如 `["陶瓷涂覆","单面改性"]`、`ingredients[]`、`process_params[]`——优先对齐 `{formulation_slots}`；role 用中文如 对照组/实验组/参比组）。\n'
+    '   - **全对比样品建档与篇内 `sample_id` 归一化**：凡参与表格或曲线图对比的样品均须在对应单元 `samples` 中完整列出；**同一物理配方在全篇必须共享同一个 `sample_id`**，严禁因分属不同 `study_unit` 而拆成 `U1-S1`/`U2-S1` 导致 X→Y 断链；SEM/原位断口等表征复测直接复用原 `sample_id`，不得新造伪样品（仅确属原料/前驱体标 `sample_type="precursor"`，表征别名标 `"characterization_alias"`，默认配方样品标 `"formulation"`）；\n'
+    '   - **结构化 `ingredients[]` 配方拆解**：将样品本体配方逐组分拆入 `ingredients[]`（每项含 `name`、`role`、`grade`、`specs`、`properties[]`、`amount_text`、`unit`、`is_variable`）：多组分须独立拆分（如 ZnO 与硬脂酸分列），`specs` 保留原料物性摘要，**同时必须将原料数值物性拆入 `properties[]`**（每项含 `prop`、`value_text`、`unit`、`value_num`，如粒径 D50、BET 比表面积、分子量 Mw、孔径/克重/厚度，严禁只堆在 `specs` 字符串中），`role` 优先对齐常见槽位（`基体生胶`/`基膜`/`补强填料`/`功能填料`/`硫化剂`/`促进剂`/`活化剂`/`偶联剂`/`防老剂`/`操作油`/`粘结剂`/`溶剂`/`着色剂`/`其他助剂`），`unit` 兼容 `phr`/`wt%`/`vol%`/`g`/`μm`/`质量比`，受控实验变量标 `is_variable: true`、固定底配方标 `false`；严格保留原文具体化学名、牌号与比例（严禁颠倒）。**严禁把电池测试正负极/电解液塞入隔膜 `ingredients[]`**，测试器件与电解液信息归入 `test_systems[]`、`conditions` 或 `process_params(stage="测试组装")`；同时保留可读摘要写入 `composition`。\n'
+    "   - **结构化 `process_params[]` 工艺拆解**：将混炼、硫化、后硫化、涂覆、干燥、热压、测试组装等加工与设定条件拆入 `process_params[]`（每项含 `stage`、`param`、`value_text`、`unit`），支持多段箭头（如 `180 → 150`）与符号时间（如 `1.25 t90`、`t90 → 300`）。\n"
+    "5. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、`value_num`、`is_approx`、`uncertainty`、`replicates`、unit、conditions、baseline_delta（同组对照差值，无则留空）、`data_origin`、`measurement_object`、`measurement_basis`、`test_system_id`（电化学指标必绑）、`metric_direction` 和至少 1 个 locator_id。\n"
+    "   - **数值结构化、近似、误差与平行样数**：`value_text` 填纯数字（或区间文本），**严禁把 `约`/`~`/`≈` 混入纯数字中掩盖近似性**，若为约值/估读值须设 `is_approx: true`；可解析标量同步填 `value_num`（数值或 `null`）；原文给出标准差/误差棒（如 `±0.5`）填 `uncertainty`，给出平行样/重复次数（如 `n=3`）填 `replicates`。\n"
+    "   - **指标命名与单位分离**：metric 优先对齐 `{standard_metrics}` 中的标准中文名称，**严禁在 `metric` 名称尾部夹带括号单位**（例如写 `'撕裂强度'` 而非 `'撕裂强度 (N/mm)'`，单位一律填 `unit` 字段）；测试工况、循环圈数等写入 `conditions` 而非写进 `metric`，conditions 使用自然中文表述，严禁输出英文 snake_case 或 `key=value` 串；\n"
+    "   - **测量对象与口径标注**：必须填写 `measurement_object`（严格区分 `substrate` 基膜、`coating_layer` 涂层、`composite_separator` 复合隔膜、`raw_material` 原料、`slurry` 浆料、`interface` 界面、`separator_electrolyte` 隔膜-电解液体系、`cell` 电池器件、`bulk_compound` 混炼胶/本体、`other`，严禁混淆基膜/涂层/复合膜的孔隙率与厚度）；必须填写 `measurement_basis`（**热收缩率必标 `MD`/`TD`/`area_based` 与保温时长**，如 `MD, 150°C 1h`）；必须填写 `metric_direction`（`higher_is_better` / `lower_is_better` / `target_range` / `neutral`）；\n"
+    "   - **数据来源隔离（`data_origin`，严格区分 6 类）**：明确标注 `data_origin` 为 `table_measured`（表格实测）、`text_reported`（正文直接报道实测）、`vendor_spec`（商用基膜/原料厂商自带规格）、`plot_estimated`（图表读数估算）、`model_predicted`（模型拟合/理论预测值）或 `derived`（公式/差值推导计算，如总厚度减基膜厚度推算涂层厚度），**严禁将商用基膜/原料规格标为 `table_measured`，严禁将模型预测值或推导值标为实测**；\n"
+    "   - **配方/工艺与性能硬解耦**：`measurements` 仅保留可横向对比的物化/服役实测性能与关键几何尺寸（对齐 `{standard_metrics}`）；**严禁将硫化温度/时间/压力等工艺设定参数或纯配方配比/助剂比例塞入 `measurements`**，这些信息必须归入 `samples[].process_params[]` / `samples[].ingredients[]` 或 `conditions`；\n"
+    "   - **按需精准读图（严禁逐页全读 PNG）**：若 `source/metadata.json` 的 `page_images` 存在图像，先通过 `source/fulltext.md` 定位含有关键性能对比曲线（如循环寿命终点、高倍率相对容量、多温度点热收缩）且正文与表格未给出全部样品逐点数值的具体页码，**仅对那 1–3 个关键图表页调用 `Read` 查看对应的 `source/page_images/page-001.png`（完整清单见 `source/metadata.json`）**，严禁把封面、纯文字页或参考文献页的 PNG 全部打开；从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
+    "6. L2 `observations[]`（独立定性表征观察实体）：将 SEM、FE-SEM、TEM、AFM、XRD、FTIR、XPS、接触角形貌照片、截面形貌等定性表征观察独立抽取到顶层 `observations[]`（含 `observation_id`、`unit_id`、`sample_ids`、`method`、`observation_object`、`summary`、`conditions`、`test_system_id`、`locator_ids`），严禁为表征复测新造伪样品，也不要把纯定性形貌描述硬塞进 `measurements[]`；不同测量对象（如无涂层裸基膜 `substrate` 与涂覆样品 `coating_layer`）的形貌观察须拆分为独立 `observations[]` 条目，严禁将裸基膜塞入 `coating_layer` 观察的 `sample_ids`。\n"
+    "7. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、`claim_type`（`experimental_finding` 实验实测结论 / `mechanistic_explanation` 机理解释 / `author_speculation` 作者推测 / `design_guideline` 设计准则）、`evidence_basis`（`experimental` 实测支撑 / `mechanistic_prior` 机理经验先验 / `literature_review` 文献综述归纳）、`measurement_ids`、`observation_ids`（绑定相关 `observations[]`）、真实 `assessment`、`assessment_rationale`、6 维结构化 `evidence_quality`（`evidence_type`, `control_adequacy`, `repeatability`, `variable_control`, `consistency`, `applicability`）、`applicable_scope`（适用条件边界）、`confounder_note`（混杂因素备注）和至少 1 个 locator_id。\n"
+    "   - **L2-B 结论降噪指令（必须严格遵守）**：① 将该研究单元共性的对照充分性、重复性与变量控制写入 `study_units[].evidence_profile`；② 每研究单元精选 **3–8 条**高价值科学洞察写入 `findings[]`，**禁止纯数字复述**（纯实测数值已由 `measurements[]` 承载，`findings` 只写规律、机制、边界与权衡）；③ `findings[].confounder_note` 与 `evidence_quality` **仅填本条结论独有差异**（与单元 `evidence_profile` 相同的共性无需每条重复，无独有差异则留空）；\n"
+    '   - **硬性一致性约束**：① `evidence_basis=="experimental"` 须绑定全部相关 `measurement_ids` 或 `observation_ids`（纯定性表征实验结论允许仅绑定 `observation_ids`，严禁同时留空）；② **`claim_type == "author_speculation"` 严禁评为 `supported` 或 `supported_limited`**，必须评为 `insufficient_evidence`（若与实测矛盾则评 `refuted` 或 `mixed_evidence`）；③ 依据对照完整性、重复性/误差棒与混杂变量给出真实客观的 `assessment` 与 `assessment_rationale`。\n'
+    "8. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值或图表所在页。\n"
+    "严禁产生孤立 L2 记录或悬空 locator_id，严禁推断原文未说明的测试条件（如未说明室温则不得擅自添加）。"
+)
+
+_THREE_LAYER_AUDIT_CORE_RULES = (
+    '1. 评估 precision_rate（0~1）：核查测量数值、单位、条件、样品配方比例（含 `ingredients[]` 组分角色/用量有无颠倒、`specs` 及原料数值物性 `ingredients[].properties[]` 是否丢失或未拆分、是否误将电池正负极/电解液塞入隔膜 `ingredients[]`）、`process_params[]` 是否误将硫化温度/时间/压力写入 `measurements[]`、同一物理配方是否跨单元分裂为不同 `sample_id` 或新造 SEM 伪样品、`metric` 是否夹带括号单位、`measurements[]` 的 `value_num`/`is_approx`/`uncertainty`/`replicates` 是否准确、`measurement_object`（是否混淆基膜/涂层/复合膜孔隙率与厚度）、`measurement_basis`（热收缩是否缺 MD/TD/area_based 与保温时长）、`test_system_id`（电化学实测是否绑定独立 `test_systems[]`）、`metric_direction`、`data_origin`（是否严格区分 `table_measured`/`text_reported`/`vendor_spec`/`plot_estimated`/`model_predicted`/`derived`，是否将商用原料规格/模型预测/差值推导误标为 `table_measured`）、`observations[]` 与 `findings[].observation_ids` 绑定是否准确（**检查是否将不同测量对象如无涂层裸基膜 `substrate` 与涂覆样品 `coating_layer` 混入同一 `observations[].sample_ids`**）、`findings[]`（`evidence_basis=="experimental"` 是否绑定了相关 `measurement_ids` 或 `observation_ids`、**是否将 `claim_type=="author_speculation"` 误评为 `supported` 或 `supported_limited`——一旦发现必须列入 `flagged_items` 要求降级为 `insufficient_evidence`**、是否遵守单元 `evidence_profile`、`findings[].evidence_quality` 独有差异填写与 3–8 条高价值洞察降噪规范）与判断忠实于原文的比例；检查 `abstract_zh` 是否混入了原文未提及的外部评价或未测温区（若有则写入 `flagged_items`）。对于 `conditions` 中明确标注 `（图表读数估算` 或 `data_origin="plot_estimated"` 的测量项，仅按需查看对应关键图表页的 `source/page_images/page-001.png` 核验其量级和曲线趋势是否合理吻合——**允许合理的目测读数误差，严禁仅因正文未印刷具体数字而误判为不忠实**。\n'
+    "2. 评估 recall_rate（0~1）：对照 `{standard_metrics}`、`{formulation_slots}` 与已定位的关键图表页（完整清单见 `source/metadata.json` 的 `page_images` 字段），检查是否遗漏了对比图中的样品清单、独立 `test_systems[]` 配置、具体电极/基材牌号、配方要素（`ingredients[]`/`properties[]`/`specs`/`composition`）、`study_units[].confounders`/`missing_params`/`evidence_profile`、工艺条件（`process_params[]`）、**关键 SEM/FE-SEM/XRD/FTIR 等定性表征 `observations[]`** 或关键机理解释；**漏抽关键 SEM 等定性表征或核心对比曲线图（如循环对比终点、高倍率相对容量点、力学性能曲线）在正文无表格但图像坐标清晰可读时，若草稿未抽取对应表征观察或图表估算值，须列入 `missed_candidates` 要求补抽**。\n"
+    "3. **`severity` 分级规范（`flagged_items[]` 与 `missed_candidates[]` 每项必填 `severity`）**：\n"
+    "   - `P0_fact_error`（P0 事实/口径硬伤）：数值/单位/样品/配方颠倒、量纲矛盾（如离子电导率用纯电导单位）、裸基膜混入涂层观察、`author_speculation` 误评为 `supported`/`supported_limited`、`experimental` 结论无实测/观察绑定、虚构数据或外部评价混入 `abstract_zh`；\n"
+    "   - `P1_key_omission`（P1 关键遗漏）：漏抽核心对比样品、关键性能曲线/表格实测数据、关键 SEM/XRD 等定性表征 `observations[]`、独立 `test_systems[]`、关键 `measurement_basis`/`measurement_object`；\n"
+    "   - `P2_minor`（P2 细节完善）：非关键表述润色、次要补充说明或轻微格式完善。\n"
+    "4. 用中文给出简明 summary。"
+)
+
+
 DEFAULT_AGENT_PROFILES: dict[str, dict] = {
     "material_extract": {
         "name": "素材解析专家",
@@ -137,26 +173,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "目标领域：{domain_name}（{domain_description}）；检索关注重点：{focus_hints}。\n"
             "领域推荐标准指标与单位：{standard_metrics}\n"
             "领域样品配方与体系要素：{formulation_slots}\n"
-            "素材类型：{material_type}。\n"
-            "请抽取正交三层架构信息并严格满足 JSON Schema（区分「文献/实验记录双轨」：带配方/实测的文献或实验记录须完整抽取 `test_systems[]`、`study_units[]`、`samples[]`、`measurements[]`、`findings[]`、`locators[]`；纯定性机理经验 `expert_note` 则按章节组织 `study_units` 与 `findings`，不伪造样品或实测）：\n"
-            "1. `source_meta`：若为论文或专利，提取 `original_title`（原文标题）、`doi`、`year`（发表年份）、`venue`（期刊或专利局），无则填空串。\n"
-            "2. `abstract_zh`：仅客观概括原文的研究对象、方法、核心实测结果与结论，**严禁**将外部 `{focus_hints}` 中的未测目标温区或外部评价标准写入 `abstract_zh`。\n"
-            "3. `test_systems[]`（独立测试体系）：为每套电化学或服役测试体系建立独立条目（含 `system_id`、`name`、`system_type` 如 `half_cell`/`full_cell`/`symmetric_cell`/`ionic_conductivity_cell`/`lsv_cv_cell`/`pouch_cell`/`other`、`cathode`、`anode`、`electrolyte`、`test_conditions`、`missing_info`），并在对应电化学 `measurements[]` 中绑定 `test_system_id`。\n"
-            '4. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、可选 `confounders`（混杂变量说明，如电极面载量/电解液用量/厚度的非受控差异）与 `missing_params`（原文缺失的关键实验参数列表）、samples（sample_id、name、role、composition，以及可选的 `process_route`、`material_family`、`sample_type`、`modification_tags` 多标签如 `["陶瓷涂覆","单面改性"]`、`ingredients[]`、`process_params[]`——优先对齐 `{formulation_slots}`；role 用中文如 对照组/实验组/参比组）。\n'
-            '   - **全对比样品建档与篇内 `sample_id` 归一化**：凡参与表格或曲线图对比的样品均须在对应单元 `samples` 中完整列出；**同一物理配方在全篇必须共享同一个 `sample_id`**，严禁因分属不同 `study_unit` 而拆成 `U1-S1`/`U2-S1` 导致 X→Y 断链；SEM/原位断口等表征复测直接复用原 `sample_id`，不得新造伪样品（仅确属原料/前驱体标 `sample_type="precursor"`，表征别名标 `"characterization_alias"`，默认配方样品标 `"formulation"`）；\n'
-            '   - **结构化 `ingredients[]` 配方拆解**：将样品本体配方逐组分拆入 `ingredients[]`（每项含 `name`、`role`、`grade`、`specs`、`properties[]`、`amount_text`、`unit`、`is_variable`）：多组分须独立拆分（如 ZnO 与硬脂酸分列），`specs` 保留原料物性摘要，**同时必须将原料数值物性拆入 `properties[]`**（每项含 `prop`、`value_text`、`unit`、`value_num`，如粒径 D50、BET 比表面积、分子量 Mw、孔径/克重/厚度，严禁只堆在 `specs` 字符串中），`role` 优先对齐常见槽位（`基体生胶`/`基膜`/`补强填料`/`功能填料`/`硫化剂`/`促进剂`/`活化剂`/`偶联剂`/`防老剂`/`操作油`/`粘结剂`/`溶剂`/`着色剂`/`其他助剂`），`unit` 兼容 `phr`/`wt%`/`vol%`/`g`/`μm`/`质量比`，受控实验变量标 `is_variable: true`、固定底配方标 `false`；严格保留原文具体化学名、牌号与比例（严禁颠倒）。**严禁把电池测试正负极/电解液塞入隔膜 `ingredients[]`**，测试器件与电解液信息归入 `test_systems[]`、`conditions` 或 `process_params(stage="测试组装")`；同时保留可读摘要写入 `composition`。\n'
-            "   - **结构化 `process_params[]` 工艺拆解**：将混炼、硫化、后硫化、涂覆、干燥、热压、测试组装等加工与设定条件拆入 `process_params[]`（每项含 `stage`、`param`、`value_text`、`unit`），支持多段箭头（如 `180 → 150`）与符号时间（如 `1.25 t90`、`t90 → 300`）。\n"
-            "5. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、`value_num`、`is_approx`、`uncertainty`、`replicates`、unit、conditions、baseline_delta（同组对照差值，无则留空）、`data_origin`、`measurement_object`、`measurement_basis`、`test_system_id`（电化学指标必绑）、`metric_direction` 和至少 1 个 locator_id。\n"
-            "   - **数值结构化、近似、误差与平行样数**：`value_text` 填纯数字（或区间文本），**严禁把 `约`/`~`/`≈` 混入纯数字中掩盖近似性**，若为约值/估读值须设 `is_approx: true`；可解析标量同步填 `value_num`（数值或 `null`）；原文给出标准差/误差棒（如 `±0.5`）填 `uncertainty`，给出平行样/重复次数（如 `n=3`）填 `replicates`。\n"
-            "   - **指标命名与单位分离**：metric 优先对齐 `{standard_metrics}` 中的标准中文名称，**严禁在 `metric` 名称尾部夹带括号单位**（例如写 `'撕裂强度'` 而非 `'撕裂强度 (N/mm)'`，单位一律填 `unit` 字段）；测试工况、循环圈数等写入 `conditions` 而非写进 `metric`，conditions 使用自然中文表述，严禁输出英文 snake_case 或 `key=value` 串；\n"
-            "   - **测量对象与口径标注**：必须填写 `measurement_object`（严格区分 `substrate` 基膜、`coating_layer` 涂层、`composite_separator` 复合隔膜、`raw_material` 原料、`slurry` 浆料、`interface` 界面、`separator_electrolyte` 隔膜-电解液体系、`cell` 电池器件、`bulk_compound` 混炼胶/本体、`other`，严禁混淆基膜/涂层/复合膜的孔隙率与厚度）；必须填写 `measurement_basis`（**热收缩率必标 `MD`/`TD`/`area_based` 与保温时长**，如 `MD, 150°C 1h`）；必须填写 `metric_direction`（`higher_is_better` / `lower_is_better` / `target_range` / `neutral`）；\n"
-            "   - **数据来源隔离（`data_origin`，严格区分 6 类）**：明确标注 `data_origin` 为 `table_measured`（表格实测）、`text_reported`（正文直接报道实测）、`vendor_spec`（商用基膜/原料厂商自带规格）、`plot_estimated`（图表读数估算）、`model_predicted`（模型拟合/理论预测值）或 `derived`（公式/差值推导计算，如总厚度减基膜厚度推算涂层厚度），**严禁将商用基膜/原料规格标为 `table_measured`，严禁将模型预测值或推导值标为实测**；\n"
-            "   - **配方/工艺与性能硬解耦**：`measurements` 仅保留可横向对比的物化/服役实测性能与关键几何尺寸（对齐 `{standard_metrics}`）；**严禁将硫化温度/时间/压力等工艺设定参数或纯配方配比/助剂比例塞入 `measurements`**，这些信息必须归入 `samples[].process_params[]` / `samples[].ingredients[]` 或 `conditions`；\n"
-            "   - **按需精准读图（严禁逐页全读 PNG）**：若 `source/metadata.json` 的 `page_images` 存在图像，先通过 `source/fulltext.md` 定位含有关键性能对比曲线（如循环寿命终点、高倍率相对容量、多温度点热收缩）且正文与表格未给出全部样品逐点数值的具体页码，**仅对那 1–3 个关键图表页调用 `Read` 查看对应的 `source/page_images/page-001.png`（完整清单见 `source/metadata.json`）**，严禁把封面、纯文字页或参考文献页的 PNG 全部打开；从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
-            "6. L2 `observations[]`（独立定性表征观察实体）：将 SEM、FE-SEM、TEM、AFM、XRD、FTIR、XPS、接触角形貌照片、截面形貌等定性表征观察独立抽取到顶层 `observations[]`（含 `observation_id`、`unit_id`、`sample_ids`、`method`、`observation_object`、`summary`、`conditions`、`test_system_id`、`locator_ids`），严禁为表征复测新造伪样品，也不要把纯定性形貌描述硬塞进 `measurements[]`；不同测量对象（如无涂层裸基膜 `substrate` 与涂覆样品 `coating_layer`）的形貌观察须拆分为独立 `observations[]` 条目，严禁将裸基膜塞入 `coating_layer` 观察的 `sample_ids`。\n"
-            '7. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、`claim_type`（`experimental_finding` 实验实测结论 / `mechanistic_explanation` 机理解释 / `author_speculation` 作者推测 / `design_guideline` 设计准则）、`evidence_basis`（`experimental` 实测支撑 / `mechanistic_prior` 机理经验先验 / `literature_review` 文献综述归纳）、`measurement_ids`、`observation_ids`（绑定相关 `observations[]`）、真实 `assessment`、`assessment_rationale`、**6 维结构化 `evidence_quality`**（`evidence_type`, `control_adequacy`, `repeatability`, `variable_control`, `consistency`, `applicability`）、`applicable_scope`（适用条件边界）、`confounder_note`（混杂因素备注）和至少 1 个 locator_id。**要求**：① `evidence_basis=="experimental"` 须绑定全部相关 `measurement_ids` 或 `observation_ids`（纯定性表征实验结论允许仅绑定 `observation_ids`，严禁同时留空）；② **硬性规定：`claim_type == "author_speculation"` 严禁评为 `supported` 或 `supported_limited`，必须评为 `insufficient_evidence`（若与实测矛盾则评 `refuted` 或 `mixed_evidence`）**；③ 每条结论必须填写 6 维 `evidence_quality` 并依据对照完整性、重复性/误差棒与混杂变量给出真实客观的 `assessment`（`supported`/`supported_limited`/`mixed_evidence`/`refuted`/`insufficient_evidence`）及理由。\n'
-            "8. L3 `locators`：原文锚点（locator_id、正整数 page、section、原文 quote、evidence_role），数值引文应指向数值或图表所在页。\n"
-            "严禁产生孤立 L2 记录或悬空 locator_id，严禁推断原文未说明的测试条件（如未说明室温则不得擅自添加）。"
+            "素材类型：{material_type}。\n" + _THREE_LAYER_EXTRACT_CORE_RULES
         ),
     },
     "rd_plan": {
@@ -183,7 +200,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "主领域样品配方与体系要素：{formulation_slots}\n"
             "请按 L0 / L1 / L2 三级轻量检索方式查阅已确认知识（严禁猜测或编造未检索到的数据）：\n"
             "1. **L0 全局目录**：先用 `Read` 读取 `source/fulltext.md`（研发目标）与 `source/00_catalog.md`（分区列出「主领域素材」与「跨领域参考素材」及高频指标）；\n"
-            "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（含 `domain_code` 列的实测数据表）与 `source/findings.tsv`（含 `domain_code` 与 `evidence_basis` 列的科学结论表；引用 `mechanistic_prior` 机理先验时须注明待本轮实验验证，勿与实测基线混淆）按目标指标、聚合物或填料关键词检索匹配记录；\n"
+            "2. **L1 科学库检索**：用 `Grep` 在 `source/measurements.tsv`（含 `domain_code`、`measurement_object`、`measurement_basis`、`test_system_id`、`is_approx`、`uncertainty`、`replicates` 列的实测数据表）、`source/observations.tsv`（定性表征观察表，含 `observation_object` 与 `samples`）与 `source/findings.tsv`（含 `domain_code`、`evidence_basis`、`claim_type`、`applicable_scope`、`confounder_note` 列的科学结论表；引用 `mechanistic_prior` 机理先验时须注明待本轮实验验证，勿与实测基线混淆）按目标指标、聚合物或填料关键词检索匹配记录；\n"
             "3. **L2 配方精读**：仅挑选最相关的 3–5 份素材，用 `Read` 读取 `source/materials/<material_id>.json` 核查结构化配方组分（`ingredients`、原料物性 `specs` 与数值物性 `properties[]`）、加工工艺参数（`process_params`）、独立测试体系（`test_systems`）、定性表征观察（`observations[]` 及 `findings[].observation_ids`）、测量对象与口径（`measurement_object`、`measurement_basis`、`metric_direction`）、6 类数据来源（`data_origin`：`table_measured`/`text_reported`/`vendor_spec`/`plot_estimated`/`model_predicted`/`derived`，区分实测/商用规格与模型预测/图表估读/推导计算）、研究单元混杂变量（`confounders`、`missing_params`）以及结论类型与 6 维证据质量（`claim_type`、`evidence_quality`、`applicable_scope`、`confounder_note`，严禁将 `author_speculation` 或存在未控混杂因素的结论直接当作已证实基线）。\n"
             "完成以下输出：\n"
             "1. 根据研发目标自动提炼简明专业的中文任务标题 `generated_title`（10–30 字）；\n"
@@ -197,7 +214,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "group": "核心专家（常用）",
         "short_desc": "评估实测结果并整理新实验记录",
         "description": "对比实验方案与实测数据，评估目标达成情况、给出下轮建议，并整理为新实验素材。",
-        "variables": ("{domain_name}",),
+        "variables": ("{domain_name}", "{standard_metrics}", "{formulation_slots}"),
         "schema_name": "RD_FEEDBACK_EVAL_SCHEMA",
         "schema_label": "实验结果分析数据格式",
         "schema_preview": json.dumps(RD_FEEDBACK_EVAL_SCHEMA, ensure_ascii=False, indent=2),
@@ -206,10 +223,13 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）研发数据分析专家。领域：{domain_name}。\n"
+            "领域推荐标准指标与单位：{standard_metrics}\n"
+            "领域样品配方与体系要素：{formulation_slots}\n"
             "请读取 `source/fulltext.md`（包含研发目标、锁定方案与本次实验回流实测数据）。\n"
             "完成两件事：\n"
             "1. 评估本次实验对目标的达成度（achieved / partial / not_achieved）、evaluation_summary 与 next_iteration_advice；\n"
-            "2. 将本次锁定方案与回流实测整理为一篇完整的三层结构化新素材 `new_material`（用于沉淀进素材库），要求严格通过三层引用闭合。"
+            "2. 将本次锁定方案与回流实测整理为一篇完整的三层结构化新素材 `new_material`（用于沉淀进素材库），要求严格通过三层引用闭合：\n"
+            + _THREE_LAYER_EXTRACT_CORE_RULES
         ),
     },
     "material_audit": {
@@ -227,9 +247,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_prompt_template": (
             "你是独立的材料科学审校员（领域：{domain_name}）。领域标准指标：{standard_metrics}；配方要素清单：{formulation_slots}。\n"
             "请对照原素材 `source/fulltext.md`（已包含按 `## Page N` 组织的完整全文，**无需再逐个读取 `source/pages/page-*.md`**，仅在按页定位局部核对时按需读单页）与抽取草稿 `source/extracted_draft.json`，逐条回源核验（**按需精准读图，严禁逐页全读 PNG**：仅当 `source/metadata.json` 的 `page_images` 非空且需要核验关键图表页时，先在 `fulltext.md` 定位页码，再仅对那 1–3 个关键图表页调用 `Read` 查看 `source/page_images/page-001.png` 等，严禁打开封面/纯文字/参考文献页 PNG）：\n"
-            '1. 评估 precision_rate（0~1）：核查测量数值、单位、条件、样品配方比例（含 `ingredients[]` 组分角色/用量有无颠倒、`specs` 及原料数值物性 `ingredients[].properties[]` 是否丢失或未拆分、是否误将电池正负极/电解液塞入隔膜 `ingredients[]`）、`process_params[]` 是否误将硫化温度/时间/压力写入 `measurements[]`、同一物理配方是否跨单元分裂为不同 `sample_id` 或新造 SEM 伪样品、`metric` 是否夹带括号单位、`measurements[]` 的 `value_num`/`is_approx`/`uncertainty`/`replicates` 是否准确、`measurement_object`（是否混淆基膜/涂层/复合膜孔隙率与厚度）、`measurement_basis`（热收缩是否缺 MD/TD/area_based 与保温时长）、`test_system_id`（电化学实测是否绑定独立 `test_systems[]`）、`metric_direction`、`data_origin`（是否严格区分 `table_measured`/`text_reported`/`vendor_spec`/`plot_estimated`/`model_predicted`/`derived`，是否将商用原料规格/模型预测/差值推导误标为 `table_measured`）、`observations[]` 与 `findings[].observation_ids` 绑定是否准确（**检查是否将不同测量对象如无涂层裸基膜 `substrate` 与涂覆样品 `coating_layer` 混入同一 `observations[].sample_ids`**）、`findings[]`（`evidence_basis=="experimental"` 是否绑定了相关 `measurement_ids` 或 `observation_ids`（纯定性表征实验结论允许仅绑定 `observation_ids`）、**是否将 `claim_type=="author_speculation"` 误评为 `supported` 或 `supported_limited`——一旦发现必须列入 `flagged_items` 要求降级为 `insufficient_evidence`**、是否缺少 6 维 `evidence_quality` 或真实 `assessment_rationale`/`applicable_scope`/`confounder_note`）与判断忠实于原文的比例；检查 `abstract_zh` 是否混入了原文未提及的外部评价或未测温区（若有则写入 flagged_items）。对于 `conditions` 中明确标注 `（图表读数估算` 或 `data_origin="plot_estimated"` 的测量项，仅按需查看对应关键图表页的 `source/page_images/page-001.png` 核验其量级和曲线趋势是否合理吻合——**允许合理的目测读数误差，严禁仅因正文未印刷具体数字而误判为不忠实**。\n'
-            "2. 评估 recall_rate（0~1）：对照 `{standard_metrics}`、`{formulation_slots}` 与已定位的关键图表页（完整清单见 `source/metadata.json` 的 `page_images` 字段），检查是否遗漏了对比图中的样品清单、独立 `test_systems[]` 配置、具体电极/基材牌号、配方要素（`ingredients[]`/`properties[]`/`specs`/`composition`）、`study_units[].confounders`/`missing_params`、工艺条件（`process_params[]`）、**关键 SEM/FE-SEM/XRD/FTIR 等定性表征 `observations[]`** 或关键机理解释；**漏抽关键 SEM 等定性表征或核心对比曲线图（如循环对比终点、高倍率相对容量点、力学性能曲线）在正文无表格但图像坐标清晰可读时，若草稿未抽取对应表征观察或图表估算值，须列入 missed_candidates 要求补抽**。\n"
-            "3. 用中文给出简明 summary。"
+            + _THREE_LAYER_AUDIT_CORE_RULES
         ),
     },
     "rd_feedback_audit": {
@@ -237,7 +255,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "group": "核对与修正专家（少用）",
         "short_desc": "核查新实验记录与实测是否一致",
         "description": "对照原始实测记录，核查自动整理的实验素材是否准确完整。",
-        "variables": ("{domain_name}",),
+        "variables": ("{domain_name}", "{standard_metrics}", "{formulation_slots}"),
         "schema_name": "AUDIT_REPORT_SCHEMA",
         "schema_label": "内容核对报告格式",
         "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
@@ -245,8 +263,8 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "default_effort": "",
         "default_system_prompt": "",
         "default_prompt_template": (
-            "请对照 `source/fulltext.md`（原始实验方案与回流记录，领域：{domain_name}）与 `source/extracted_draft.json`（新生成的实验记录三层草稿），"
-            "核验 precision_rate、recall_rate、flagged_items 与 missed_candidates。"
+            "请对照 `source/fulltext.md`（原始实验方案与回流记录，领域：{domain_name}；标准指标：{standard_metrics}；配方要素：{formulation_slots}）与 `source/extracted_draft.json`（新生成的实验记录三层草稿），核验 precision_rate、recall_rate、flagged_items 与 missed_candidates：\n"
+            + _THREE_LAYER_AUDIT_CORE_RULES
         ),
     },
     "material_closure_repair": {
@@ -1086,6 +1104,24 @@ def _effective_audit_flags(audit_raw: dict, *, material_type: str = "") -> list[
     return effective
 
 
+def _effective_audit_missed(audit_raw: dict, *, material_type: str = "") -> list[dict]:
+    """Filter out expert_note no-data noise and P2_minor items from missed_candidates."""
+    raw_missed = audit_raw.get("missed_candidates") or []
+    effective: list[dict] = []
+    for item in raw_missed:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("severity") or "").strip() == "P2_minor":
+            continue
+        desc = str(item.get("description") or "")
+        if material_type == "expert_note" and any(
+            kw in desc.replace(" ", "") for kw in _EXPERT_NOTE_NO_DATA_HINTS
+        ):
+            continue
+        effective.append(item)
+    return effective
+
+
 def _needs_auto_refine(
     audit_raw: dict,
     *,
@@ -1094,21 +1130,7 @@ def _needs_auto_refine(
     material_type: str = "",
 ) -> bool:
     effective_flagged = _effective_audit_flags(audit_raw, material_type=material_type)
-    raw_missed = audit_raw.get("missed_candidates") or []
-    if material_type == "expert_note":
-        effective_missed = [
-            item
-            for item in raw_missed
-            if not (
-                isinstance(item, dict)
-                and any(
-                    kw in str(item.get("description") or "").replace(" ", "")
-                    for kw in _EXPERT_NOTE_NO_DATA_HINTS
-                )
-            )
-        ]
-    else:
-        effective_missed = list(raw_missed)
+    effective_missed = _effective_audit_missed(audit_raw, material_type=material_type)
 
     prec = float(audit_raw.get("precision_rate") or 0)
     rec = float(audit_raw.get("recall_rate") or 0)
@@ -1292,6 +1314,7 @@ def run_material_pipeline(
             include_images=include_images,
         )
 
+    mat_type = str(material.get("material_type") or "")
     draft, prov1 = runner(
         extract_prompt,
         THREE_LAYER_SCHEMA,
@@ -1310,6 +1333,36 @@ def run_material_pipeline(
         progress_cb=progress_cb,
     )
     sanitize_three_layer_metrics(draft)
+
+    step_a_diag = diagnose_step_a_quality(draft, material_type=mat_type)
+    if step_a_diag.get("blocking"):
+        if progress_cb:
+            progress_cb("正在自动修正确定性语义硬矛盾")
+        blocking_bullets = "\n".join(f"- {e}" for e in step_a_diag["blocking"])
+        repair_extra = {**extra, "invalid_draft.json": draft}
+        repair_tpl = _profile_for(settings, "material_closure_repair")["prompt_template"]
+        if "{closure_errors}" in repair_tpl:
+            repair_prompt = render_prompt_template(repair_tpl, {"closure_errors": blocking_bullets})
+        else:
+            repair_prompt = repair_tpl + "\n\n【语义硬矛盾修正】\n" + blocking_bullets
+        draft, prov_sem = runner(
+            repair_prompt,
+            THREE_LAYER_SCHEMA,
+            _mk_setup(repair_extra, include_images=False),
+            settings,
+            stage="material_closure_repair",
+        )
+        provenances.append(prov_sem)
+        draft = _ensure_closure(
+            draft,
+            sandbox_setup_fn=_mk_setup,
+            extra=extra,
+            settings=settings,
+            runner=runner,
+            provenances=provenances,
+            progress_cb=progress_cb,
+        )
+        sanitize_three_layer_metrics(draft)
 
     if progress_cb:
         progress_cb("正在对照原文逐条核对准确率与内容覆盖率")
@@ -1373,23 +1426,27 @@ def run_material_pipeline(
     )
     auto_refined_rounds = 0
     fast_flag_repaired = False
-    mat_type = str(material.get("material_type") or "")
 
     if is_fast:
         effective_flags = _effective_audit_flags(audit_raw, material_type=mat_type)
-        if effective_flags:
+        effective_missed = _effective_audit_missed(audit_raw, material_type=mat_type)
+        if effective_flags or effective_missed:
             if progress_cb:
-                progress_cb(f"正在针对核对检出的 {len(effective_flags)} 项存疑执行定点轻修")
+                progress_cb(
+                    f"正在针对核对检出的 {len(effective_flags)} 项存疑与 {len(effective_missed)} 项关键遗漏执行定点修复"
+                )
             flag_extra: dict[str, object] = {
                 "current_draft.json": draft,
                 "flagged_items.json": effective_flags,
+                "missed_candidates.json": effective_missed,
             }
             flag_prompt = (
                 base_prompt
-                + "\n\n【核对存疑项低成本定点轻修（Fast Mode）】请先读取 `source/current_draft.json` 与 `source/flagged_items.json`：\n"
-                "1. 仅针对 `source/flagged_items.json` 列出的存疑/错位/幻觉项做最小化精准修正，必要时核对 `source/fulltext.md`（仅当存疑项明确涉及图表读数时按需查看对应 1 页 `source/page_images/page-00X.png`）；\n"
-                "2. 完整保留 `current_draft.json` 中其余已核验正确的样品、测量、结论与定位，严禁无故删减或重写未提及项；\n"
-                "3. 确保 `metric` 不带单位括号、同配方共享同一 `sample_id`、且全部三层引用严格闭合，输出完整合法的修正后 JSON。"
+                + "\n\n【核对存疑与关键遗漏低成本定点修复（Fast Mode）】请先读取 `source/current_draft.json`、`source/flagged_items.json` 与 `source/missed_candidates.json`：\n"
+                "1. 针对 `source/flagged_items.json` 列出的存疑/错位/幻觉项做最小化精准修正，必要时核对 `source/fulltext.md`；\n"
+                "2. 针对 `source/missed_candidates.json` 列出的关键遗漏项，在 `source/fulltext.md` 定位对应 `page` 页码后，按需读取 `missed_candidates` 指向页码的关键图表 PNG（`source/page_images/page-00X.png`，严禁打开封面或纯文字页 PNG）补抽高价值遗漏数据与定性表征；\n"
+                "3. 完整保留 `current_draft.json` 中其余已核验正确的样品、测量、结论与定位，严禁无故删减或重写未提及项；\n"
+                "4. 确保 `metric` 不带单位括号、同配方共享同一 `sample_id`、且全部三层引用严格闭合，输出完整合法的修正后 JSON。"
             )
             draft, prov_flag = runner(
                 flag_prompt,
@@ -1474,11 +1531,17 @@ def run_material_pipeline(
             )
 
     sanitize_three_layer_metrics(draft)
+    final_step_a_diag = diagnose_step_a_quality(draft, material_type=mat_type)
     audit_report = {
         "schema_valid": True,
         "closure_errors": [],
         "auto_refined_rounds": auto_refined_rounds,
         **({"fast_flag_repaired": True} if fast_flag_repaired else {}),
+        "step_a_diagnostics": {
+            "warnings": final_step_a_diag.get("warnings", []),
+            "blocking": final_step_a_diag.get("blocking", []),
+            "stats": final_step_a_diag.get("stats", {}),
+        },
         **audit_raw,
     }
     return draft, audit_report, provenances
@@ -1570,6 +1633,13 @@ def run_rd_plan_pipeline(
                     "design": u.get("design", ""),
                     "summary": u.get("summary", ""),
                     "limit_text": u.get("limit_text", ""),
+                    **({"confounders": u["confounders"]} if u.get("confounders") else {}),
+                    **({"missing_params": u["missing_params"]} if u.get("missing_params") else {}),
+                    **(
+                        {"evidence_profile": u["evidence_profile"]}
+                        if u.get("evidence_profile")
+                        else {}
+                    ),
                     "samples": [
                         {
                             "sample_id": s.get("sample_id", ""),
@@ -1640,6 +1710,11 @@ def run_rd_plan_pipeline(
                 "evidence_basis": infer_evidence_basis(
                     f, material_type=str(item.get("material_type") or "")
                 ),
+                **({"claim_type": f["claim_type"]} if f.get("claim_type") else {}),
+                **(
+                    {"applicable_scope": f["applicable_scope"]} if f.get("applicable_scope") else {}
+                ),
+                **({"confounder_note": f["confounder_note"]} if f.get("confounder_note") else {}),
                 "measurement_ids": f.get("measurement_ids", []),
                 "observation_ids": f.get("observation_ids", []),
                 **(
@@ -1707,15 +1782,18 @@ def run_rd_plan_pipeline(
                 ", ".join(f"{name} ({cnt})" for name, cnt in metric_counts.most_common(15))
                 or "暂无",
                 "",
-                "（请用 Grep 检索 `measurements.tsv` / `findings.tsv`（均含 `domain_code` 列；`findings.tsv` 另含 `evidence_basis` 证据性质列），按需 Read `materials/<id>.json`）",
+                "（请用 Grep 检索 `measurements.tsv` / `observations.tsv` / `findings.tsv`（均含 `domain_code` 列；`findings.tsv` 另含 `evidence_basis` 证据性质列），按需 Read `materials/<id>.json`）",
                 "",
             ]
         )
         meas_rows = [
-            "material_id\tdomain_code\tmeasurement_id\tmetric\tvalue_unit\tbaseline_delta\tsample\tprocess_route\tmaterial_family\tconditions\tdata_origin"
+            "material_id\tdomain_code\tmeasurement_id\tmetric\tvalue_unit\tbaseline_delta\tsample\tprocess_route\tmaterial_family\tconditions\tdata_origin\tmeasurement_object\tmeasurement_basis\ttest_system_id\tis_approx\tuncertainty\treplicates"
+        ]
+        obs_rows = [
+            "material_id\tdomain_code\tobservation_id\tmethod\tobservation_object\tsamples\tsummary\tconditions"
         ]
         find_rows = [
-            "material_id\tdomain_code\tfinding_id\trelation\tassessment\tevidence_basis\tstatement\tconditions"
+            "material_id\tdomain_code\tfinding_id\trelation\tassessment\tevidence_basis\tstatement\tconditions\tclaim_type\tapplicable_scope\tconfounder_note"
         ]
 
         extra: dict[str, object] = {}
@@ -1768,6 +1846,34 @@ def run_rd_plan_pipeline(
                             _tsv_cell(sfamily),
                             _tsv_cell(m["conditions"]),
                             _tsv_cell(m.get("data_origin", "table_measured")),
+                            _tsv_cell(m.get("measurement_object", "")),
+                            _tsv_cell(m.get("measurement_basis", "")),
+                            _tsv_cell(m.get("test_system_id", "")),
+                            _tsv_cell(
+                                "true"
+                                if m.get("is_approx") is True
+                                else ("false" if m.get("is_approx") is False else "")
+                            ),
+                            _tsv_cell(m.get("uncertainty", "")),
+                            _tsv_cell(m.get("replicates", "")),
+                        ]
+                    )
+                )
+            for obs in card["observations"]:
+                obs_samples = ", ".join(
+                    sample_map.get(sid, (sid,))[0] for sid in (obs.get("sample_ids") or [])
+                )
+                obs_rows.append(
+                    "\t".join(
+                        [
+                            _tsv_cell(mid),
+                            _tsv_cell(item["domain_code"]),
+                            _tsv_cell(obs.get("observation_id", "")),
+                            _tsv_cell(obs.get("method", "")),
+                            _tsv_cell(obs.get("observation_object", "")),
+                            _tsv_cell(obs_samples),
+                            _tsv_cell(obs.get("summary", "")),
+                            _tsv_cell(obs.get("conditions", "")),
                         ]
                     )
                 )
@@ -1783,6 +1889,9 @@ def run_rd_plan_pipeline(
                             _tsv_cell(f["evidence_basis"]),
                             _tsv_cell(f["statement"]),
                             _tsv_cell(f["conditions"]),
+                            _tsv_cell(f.get("claim_type", "")),
+                            _tsv_cell(f.get("applicable_scope", "")),
+                            _tsv_cell(f.get("confounder_note", "")),
                         ]
                     )
                 )
@@ -1801,6 +1910,7 @@ def run_rd_plan_pipeline(
 
         extra["00_catalog.md"] = "\n".join(catalog_lines)
         extra["measurements.tsv"] = "\n".join(meas_rows)
+        extra["observations.tsv"] = "\n".join(obs_rows)
         extra["findings.tsv"] = "\n".join(find_rows)
         if instruction and task.get("plan_draft"):
             extra["current_plan.json"] = task["plan_draft"]
@@ -1908,8 +2018,20 @@ def run_rd_feedback_pipeline(
             fulltext=combined_md,
         )
 
+    std_metrics = (
+        domain_info.get("standard_metrics") or ""
+    ).strip() or "按领域通用中文专业指标命名"
+    form_slots = (
+        domain_info.get("formulation_slots") or ""
+    ).strip() or "写明基材、各组分具体化学名/牌号/比例及测试载体"
+    tpl_vars = {
+        "domain_name": domain_info["name"],
+        "standard_metrics": std_metrics,
+        "formulation_slots": form_slots,
+    }
+
     fb_tpl = _profile_for(settings, "rd_feedback")["prompt_template"]
-    prompt = render_prompt_template(fb_tpl, {"domain_name": domain_info["name"]})
+    prompt = render_prompt_template(fb_tpl, tpl_vars)
     eval_out, prov1 = runner(prompt, RD_FEEDBACK_EVAL_SCHEMA, _setup, settings, stage="rd_feedback")
     provenances.append(prov1)
     errs = validate_rd_feedback_eval(eval_out)
@@ -1933,7 +2055,7 @@ def run_rd_feedback_pipeline(
         )
 
     audit_tpl = _profile_for(settings, "rd_feedback_audit")["prompt_template"]
-    audit_prompt = render_prompt_template(audit_tpl, {"domain_name": domain_info["name"]})
+    audit_prompt = render_prompt_template(audit_tpl, tpl_vars)
     audit_raw, prov2 = runner(
         audit_prompt, AUDIT_REPORT_SCHEMA, _audit_setup, settings, stage="rd_feedback_audit"
     )

@@ -1649,7 +1649,7 @@ def test_library_wide_table_export_and_fast_mode(temp_pg, monkeypatch, tmp_path)
         == 'attachment; filename="material-brain-library-sepevil.csv"'
     )
 
-    # fast mode skips auto-refine even when audit flags missed_candidates, and metadata.json exposes page_images
+    # fast mode skips auto-refine for P2_minor missed_candidates, and metadata.json exposes page_images
     calls: list[str] = []
 
     def _fast_runner(prompt: str, schema: dict, sandbox_setup, s: dict, *, stage: str = "agent"):
@@ -1696,7 +1696,9 @@ def test_library_wide_table_export_and_fast_mode(temp_pg, monkeypatch, tmp_path)
                 "recall_rate": 0.5,
                 "summary": "fast audit",
                 "flagged_items": [],
-                "missed_candidates": [{"description": "d", "page": 1, "quote": "q"}],
+                "missed_candidates": [
+                    {"description": "d", "page": 1, "quote": "q", "severity": "P2_minor"}
+                ],
             },
             {"stage": stage},
         )

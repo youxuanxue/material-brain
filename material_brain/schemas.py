@@ -44,6 +44,58 @@ EVIDENCE_BASIS_LABELS = {
     "literature_review": "文献综述归纳",
 }
 
+EVIDENCE_PROFILE_KEYS = (
+    "control_adequacy",
+    "repeatability",
+    "variable_control",
+)
+_EVIDENCE_PROFILE_KEY_SET = frozenset(EVIDENCE_PROFILE_KEYS)
+
+EVIDENCE_PROFILE_VALUES = {
+    "control_adequacy": ("complete", "partial", "none"),
+    "repeatability": ("replicated_with_error", "replicated_no_error", "single_or_unreported"),
+    "variable_control": ("single_variable", "multi_variable_coupled", "unclear"),
+}
+
+EVIDENCE_PROFILE_LABELS = {
+    "control_adequacy": {
+        "label": "对照充分性",
+        "values": {
+            "complete": "对照完整",
+            "partial": "部分对照",
+            "none": "缺对照",
+        },
+    },
+    "repeatability": {
+        "label": "重复与误差",
+        "values": {
+            "replicated_with_error": "含重复与误差",
+            "replicated_no_error": "含重复无误差",
+            "single_or_unreported": "单次或未报告",
+        },
+    },
+    "variable_control": {
+        "label": "变量控制",
+        "values": {
+            "single_variable": "单变量受控",
+            "multi_variable_coupled": "多变量耦合",
+            "unclear": "未说明",
+        },
+    },
+}
+
+AUDIT_SEVERITY_VALUES = (
+    "P0_fact_error",
+    "P1_key_omission",
+    "P2_minor",
+)
+
+AUDIT_SEVERITY_LABELS = {
+    "P0_fact_error": "P0 事实/口径硬伤",
+    "P1_key_omission": "P1 关键遗漏",
+    "P2_minor": "P2 细节完善",
+}
+
 SAMPLE_TYPE_VALUES = (
     "formulation",
     "precursor",
@@ -839,6 +891,24 @@ THREE_LAYER_SCHEMA: dict = {
                     "limit_text": {"type": "string"},
                     "confounders": {"type": "string"},
                     "missing_params": {"type": "array", "items": {"type": "string"}},
+                    "evidence_profile": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "control_adequacy": {
+                                "type": "string",
+                                "enum": list(EVIDENCE_PROFILE_VALUES["control_adequacy"]),
+                            },
+                            "repeatability": {
+                                "type": "string",
+                                "enum": list(EVIDENCE_PROFILE_VALUES["repeatability"]),
+                            },
+                            "variable_control": {
+                                "type": "string",
+                                "enum": list(EVIDENCE_PROFILE_VALUES["variable_control"]),
+                            },
+                        },
+                    },
                     "samples": {
                         "type": "array",
                         "items": {
@@ -1100,6 +1170,7 @@ AUDIT_REPORT_SCHEMA: dict = {
                     "issue": {"type": "string"},
                     "page": {"type": "integer", "minimum": 1},
                     "suggested_fix": {"type": "string"},
+                    "severity": {"type": "string", "enum": list(AUDIT_SEVERITY_VALUES)},
                 },
             },
         },
@@ -1113,6 +1184,7 @@ AUDIT_REPORT_SCHEMA: dict = {
                     "description": {"type": "string"},
                     "page": {"type": "integer", "minimum": 1},
                     "quote": {"type": "string"},
+                    "severity": {"type": "string", "enum": list(AUDIT_SEVERITY_VALUES)},
                 },
             },
         },
@@ -1313,6 +1385,22 @@ def validate_three_layer(doc: object) -> list[str]:
             mp = unit.get("missing_params")
             if not isinstance(mp, list) or not all(isinstance(x, str) for x in mp):
                 errors.append(f"study_units[{idx}].missing_params 必须是字符串数组")
+        if "evidence_profile" in unit and unit.get("evidence_profile") is not None:
+            ep = unit.get("evidence_profile")
+            if not isinstance(ep, dict):
+                errors.append(f"study_units[{idx}].evidence_profile 必须是对象")
+            else:
+                extra_ep = set(ep.keys()) - _EVIDENCE_PROFILE_KEY_SET
+                if extra_ep:
+                    errors.append(
+                        f"study_units[{idx}].evidence_profile 包含未知字段: {', '.join(sorted(extra_ep))}"
+                    )
+                for ep_k, ep_v in ep.items():
+                    if ep_k in EVIDENCE_PROFILE_VALUES and ep_v is not None and ep_v != "":
+                        if not isinstance(ep_v, str) or ep_v not in EVIDENCE_PROFILE_VALUES[ep_k]:
+                            errors.append(
+                                f"study_units[{idx}].evidence_profile.{ep_k} {ep_v!r} 不在允许词表中"
+                            )
         sample_ids: set[str] = set()
         samples = unit.get("samples")
         if not isinstance(samples, list):
@@ -1696,10 +1784,15 @@ _ELECTROCHEM_METRICS_RE = re.compile(
 )
 
 
-def diagnose_step_a_quality(doc: object) -> dict:
-    """Non-blocking Step A quality diagnostics reporting coverage and semantic warnings."""
+def diagnose_step_a_quality(doc: object, *, material_type: str = "") -> dict:
+    """Step A quality diagnostics reporting coverage, semantic warnings, and blocking contradictions."""
     if not isinstance(doc, dict):
-        return {"ok": False, "warnings": ["文档不是 JSON 对象"], "stats": {}}
+        return {
+            "ok": False,
+            "warnings": ["文档不是 JSON 对象"],
+            "blocking": ["文档不是 JSON 对象"],
+            "stats": {},
+        }
 
     test_systems = doc.get("test_systems") if isinstance(doc.get("test_systems"), list) else []
     units = doc.get("study_units") if isinstance(doc.get("study_units"), list) else []
@@ -1709,12 +1802,18 @@ def diagnose_step_a_quality(doc: object) -> dict:
 
     samples_count = 0
     ingredient_properties_count = 0
+    sample_by_id: dict[str, dict] = {}
     for u in units:
         if not isinstance(u, dict) or not isinstance(u.get("samples"), list):
             continue
         samples_count += len(u["samples"])
         for s in u["samples"]:
-            if not isinstance(s, dict) or not isinstance(s.get("ingredients"), list):
+            if not isinstance(s, dict):
+                continue
+            sid = str(s.get("sample_id") or "").strip()
+            if sid and sid not in sample_by_id:
+                sample_by_id[sid] = s
+            if not isinstance(s.get("ingredients"), list):
                 continue
             for ing in s["ingredients"]:
                 if isinstance(ing, dict) and isinstance(ing.get("properties"), list):
@@ -1731,6 +1830,7 @@ def diagnose_step_a_quality(doc: object) -> dict:
     f_eq_cnt = 0
     speculation_overrated_count = 0
     warnings: list[str] = []
+    blocking: list[str] = []
 
     for idx, meas in enumerate(measurements):
         if not isinstance(meas, dict):
@@ -1738,6 +1838,7 @@ def diagnose_step_a_quality(doc: object) -> dict:
         mid = str(meas.get("measurement_id") or f"measurements[{idx}]")
         metric = str(meas.get("metric") or "").strip()
         metric_zh = humanize_metric(metric)
+        unit_clean = re.sub(r"\s+", "", str(meas.get("unit") or "")).replace("µ", "μ")
         m_obj = str(meas.get("measurement_object") or "").strip()
         m_basis = str(meas.get("measurement_basis") or "").strip()
         m_dir = str(meas.get("metric_direction") or "").strip()
@@ -1755,6 +1856,15 @@ def diagnose_step_a_quality(doc: object) -> dict:
         if isinstance(vnum, (int, float)) and not isinstance(vnum, bool):
             m_num_cnt += 1
 
+        if (metric_zh == "离子电导率" or metric.lower() == "ionic_conductivity") and unit_clean in (
+            "S",
+            "mS",
+            "μS",
+        ):
+            msg = f"{mid} ({metric_zh}) 量纲矛盾：单位 {unit_clean} 为纯电导单位，缺少长度维度（如 mS/cm 或 S/cm）"
+            blocking.append(msg)
+            warnings.append(msg)
+
         if ("热收缩" in metric_zh or "shrinkage" in metric.lower()) and not m_basis:
             warnings.append(
                 f"{mid} ({metric_zh}) 缺少 measurement_basis（如 MD/TD/area_based 及保温时长）"
@@ -1770,6 +1880,40 @@ def diagnose_step_a_quality(doc: object) -> dict:
             )
         if _ELECTROCHEM_METRICS_RE.search(f"{metric} {metric_zh}") and not ts_id:
             warnings.append(f"{mid} ({metric_zh}) 缺少 test_system_id 绑定")
+
+    for idx, obs in enumerate(observations):
+        if not isinstance(obs, dict):
+            continue
+        if str(obs.get("observation_object") or "").strip() != "coating_layer":
+            continue
+        oid = str(obs.get("observation_id") or f"observations[{idx}]")
+        sids = obs.get("sample_ids") if isinstance(obs.get("sample_ids"), list) else []
+        for sid in sids:
+            sample = sample_by_id.get(str(sid or "").strip())
+            if not sample:
+                continue
+            role = str(sample.get("role") or "").strip().lower()
+            name = str(sample.get("name") or "").strip().lower()
+            is_control_role = any(kw in role for kw in ("对照", "空白", "control", "blank"))
+            is_bare_name = any(
+                kw in name for kw in ("pristine", "bare", "裸", "未涂", "原膜", "空白")
+            )
+            ings = sample.get("ingredients") if isinstance(sample.get("ingredients"), list) else []
+            has_coating_ing = any(
+                isinstance(ing, dict)
+                and any(
+                    ck in str(ing.get("role") or "").lower()
+                    for ck in ("填料", "粘结剂", "涂层", "filler", "binder", "coating")
+                )
+                for ing in ings
+            )
+            if is_control_role and is_bare_name and not has_coating_ing:
+                msg = (
+                    f"{oid} observation_object 为 coating_layer，但 sample_ids 包含裸基膜对照样品 "
+                    f"{sid} ({sample.get('name')})"
+                )
+                blocking.append(msg)
+                warnings.append(msg)
 
     for idx, fnd in enumerate(findings):
         if not isinstance(fnd, dict):
@@ -1789,16 +1933,19 @@ def diagnose_step_a_quality(doc: object) -> dict:
         ):
             f_eq_cnt += 1
         if eb == "experimental" and not mids and not oids:
-            warnings.append(
-                f"{fid} 标注为 experimental 但未绑定任何 measurement_ids 或 observation_ids"
-            )
+            msg = f"{fid} 标注为 experimental 但未绑定任何 measurement_ids 或 observation_ids"
+            blocking.append(msg)
+            warnings.append(msg)
         if ct == "author_speculation" and assess in ("supported", "supported_limited"):
             speculation_overrated_count += 1
-            warnings.append(f"{fid} claim_type 为 author_speculation，不应标注为 {assess}")
+            msg = f"{fid} claim_type 为 author_speculation，不应标注为 {assess}"
+            blocking.append(msg)
+            warnings.append(msg)
 
     return {
-        "ok": len(warnings) == 0,
+        "ok": len(warnings) == 0 and len(blocking) == 0,
         "warnings": warnings,
+        "blocking": blocking,
         "stats": {
             "test_systems_count": len(test_systems),
             "study_units_count": len(units),
@@ -1832,8 +1979,18 @@ def validate_audit_report(doc: object) -> list[str]:
     if not isinstance(doc.get("summary"), str) or not doc["summary"].strip():
         errors.append("缺少 summary")
     for key in ("flagged_items", "missed_candidates"):
-        if not isinstance(doc.get(key), list):
+        items = doc.get(key)
+        if not isinstance(items, list):
             errors.append(f"{key} 必须是数组")
+            continue
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                errors.append(f"{key}[{idx}] 必须是对象")
+                continue
+            sev = item.get("severity")
+            if sev is not None and sev != "":
+                if not isinstance(sev, str) or sev not in AUDIT_SEVERITY_VALUES:
+                    errors.append(f"{key}[{idx}].severity {sev!r} 不在允许词表中")
     return errors
 
 
