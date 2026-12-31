@@ -13,7 +13,7 @@
   </div>
   <div class="status-metric">
     <span class="label">并发 / 容错</span>
-    <span class="val mono">{{ cfg.worker_concurrency }} 路并行 · 最多 {{ cfg.max_attempts }} 次 · 修复 {{ cfg.auto_refine_rounds }} 轮</span>
+    <span class="val mono">{{ cfg.worker_concurrency }} 路并行 · 最多 {{ cfg.max_attempts }} 次 · 修复 {{ cfg.auto_refine_rounds }} 轮 · {{ '多阶段拆解' if cfg.get('extract_mode', 'staged') == 'staged' else '单阶段直出' }}</span>
   </div>
   <div class="status-metric">
     <span class="label">Agent 专家</span>
@@ -337,6 +337,20 @@
           </label>
         </div>
 
+        {% set _extract_modes = allowed_extract_modes|default(('staged', 'single')) %}
+        {% set _extract_labels = extract_mode_labels|default({'staged': '多阶段专职拆解（推荐）', 'single': '单阶段直出'}) %}
+        {% set _current_extract_mode = cfg.get('extract_mode', 'staged') %}
+        <div class="form-section">
+          <label>在线素材解析模式
+            <select name="extract_mode">
+              {% for mode in _extract_modes %}
+              <option value="{{ mode }}" {% if _current_extract_mode == mode %}selected{% endif %}>{{ _extract_labels.get(mode, mode) }}</option>
+              {% endfor %}
+            </select>
+            <small class="meta" style="display:block;margin-top:4px;font-weight:400;">多阶段自动串联文本表格解析 + 有图 PDF 视觉读图 + 洞察裁决；快速模式默认单阶段控费。</small>
+          </label>
+        </div>
+
         <div class="agent-save-bar">
           <span class="meta">保存后立即生效（并发调整不中断运行中任务）；核对后自主修复设为 0 则直接交由人工核对</span>
           <button class="btn">保存设置</button>
@@ -521,6 +535,9 @@
             <label>样品配方与体系要素
               <textarea name="formulation_slots" rows="2" placeholder="例如：电解质牌号/掺杂比例、正负极材料与集流体、测试温度与压力"></textarea>
             </label>
+            <label class="domain-rules-field">领域专属约束（domain_rules）
+              <textarea name="domain_rules" rows="3" placeholder="例如：正负极/电解液归入 test_systems[]，严禁塞入隔膜 ingredients[]；热收缩率必标 MD/TD 与保温时长。"></textarea>
+            </label>
           </div>
           <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-weight:normal;">
             <input type="checkbox" name="allow_overlap" value="1" style="width:auto;margin:0;">
@@ -553,6 +570,8 @@
               <td class="meta" style="font-size:12.5px;">
                 <div><strong>指标：</strong>{{ (d.standard_metrics[:88] + '…') if d.standard_metrics and d.standard_metrics|length > 88 else (d.standard_metrics or '-') }}</div>
                 <div style="margin-top:4px;"><strong>要素：</strong>{{ (d.formulation_slots[:88] + '…') if d.formulation_slots and d.formulation_slots|length > 88 else (d.formulation_slots or '-') }}</div>
+                {% set _rules = d.domain_rules|default('') %}
+                <div style="margin-top:4px;"><strong>规则：</strong>{{ (_rules[:88] + '…') if _rules and _rules|length > 88 else (_rules or '-') }}</div>
               </td>
               <td>
                 <details>
@@ -568,6 +587,7 @@
                     <label>关注重点<input type="text" name="focus_hints" value="{{ d.focus_hints }}"></label>
                     <label>标准指标与首选单位<textarea name="standard_metrics" rows="2">{{ d.standard_metrics }}</textarea></label>
                     <label>样品配方与体系要素<textarea name="formulation_slots" rows="2">{{ d.formulation_slots }}</textarea></label>
+                    <label>领域专属约束（domain_rules）<textarea name="domain_rules" rows="3">{{ d.domain_rules|default('') }}</textarea></label>
                     <label style="display:flex;align-items:center;gap:8px;margin:6px 0;font-weight:normal;font-size:12px;">
                       <input type="checkbox" name="allow_overlap" value="1" style="width:auto;margin:0;">
                       <span>允许与现有领域指标重合 ≥70%</span>
