@@ -1,8 +1,4 @@
 {
-  "arbitrary_package_commands": false,
-  "generated_preflight": "templates/preflight.sh",
-  "generator_contract": "platform-generator-v1",
-  "legacy_sync_enabled": false,
-  "schema": "platform-governance-v1",
-  "version": "2026-12-25-production.7"
+  "schema": "platform-governance-v2",
+  "version": "2026-12-30.1"
 }

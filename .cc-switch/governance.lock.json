@@ -1,9 +1,3 @@
 {
-  "version": "2026-12-25-production.7",
-  "digest": "f82d2274298e3fc41f5cdaa329277997f64d180b4273a177f8ef383ae4409df1",
-  "generator_contract": {
-    "id": "platform-generator",
-    "version": "1",
-    "contract_digest": "b66d675f7a976fd1e88e0f61ac57f7c15e9c8d716ee6bdc5ce5cfc917648fde0"
-  }
+  "version": "2026-12-30.1"
 }
