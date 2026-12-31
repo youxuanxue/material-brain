@@ -22,13 +22,19 @@ _TINY_PNG = base64.b64decode(
 
 
 class _FakeHTTPResponse:
-    def __init__(self, payload: dict | bytes, status: int = 200):
+    def __init__(
+        self, payload: dict | bytes, status: int = 200, headers: dict[str, str] | None = None
+    ):
         self.status = status
+        self.headers = dict(headers or {})
         self._raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
         self._stream = io.BytesIO(self._raw)
 
     def read(self, n: int = -1) -> bytes:
         return self._stream.read(n)
+
+    def readline(self, n: int = -1) -> bytes:
+        return self._stream.readline(n)
 
     def __enter__(self):
         return self
@@ -120,19 +126,19 @@ def test_protocol_normalization_and_auto_routing():
         openai_runtime._resolve_api_url(
             "https://gemini.example.com", "gemini_v1beta", model="gemini-4-neon"
         )
-        == "https://gemini.example.com/v1beta/models/gemini-4-neon:generateContent"
+        == "https://gemini.example.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse"
     )
     assert (
         openai_runtime._resolve_api_url(
             "https://gemini.example.com/v1", "gemini_v1beta", model="gemini-4-neon"
         )
-        == "https://gemini.example.com/v1beta/models/gemini-4-neon:generateContent"
+        == "https://gemini.example.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse"
     )
     assert (
         openai_runtime._resolve_api_url(
             "https://gemini.example.com/v1beta", "gemini_v1beta", model="models/gemini-4-neon"
         )
-        == "https://gemini.example.com/v1beta/models/gemini-4-neon:generateContent"
+        == "https://gemini.example.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse"
     )
 
 
@@ -1144,12 +1150,17 @@ def test_gemini_v1beta_parallel_tool_loop_thought_signature_png_and_usage():
     req1_url = opener.requests[0]["url"]
     req1_body = opener.requests[0]["body"]
     req1_headers = opener.requests[0]["headers"]
-    assert req1_url == "https://gemini.example.com/v1beta/models/gemini-4-neon:generateContent"
+    assert req1_url == (
+        "https://gemini.example.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse"
+    )
     hdrs_low = {k.lower(): v for k, v in req1_headers.items()}
     assert hdrs_low.get("x-goog-api-key") == "sk-gem-secret"
     assert "authorization" not in hdrs_low
     assert req1_body["systemInstruction"]["parts"][0]["text"].startswith("只输出 JSON")
     assert req1_body["generationConfig"]["responseMimeType"] == "application/json"
+    assert (
+        req1_body["generationConfig"]["maxOutputTokens"] == openai_runtime.GEMINI_MAX_OUTPUT_TOKENS
+    )
     assert req1_body["generationConfig"]["responseJsonSchema"] == schemas.AUDIT_REPORT_SCHEMA
     assert req1_body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MEDIUM"}
     assert "functionDeclarations" in req1_body["tools"][0]
@@ -1240,7 +1251,7 @@ def test_gemini_v1beta_parallel_tool_loop_thought_signature_png_and_usage():
                         "message": "bad schema for sk-gem-secret",
                     }
                 },
-                url="https://gemini.example.com/v1beta/models/gemini-4-neon:generateContent",
+                url="https://gemini.example.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
             )
         ]
     )
@@ -1549,4 +1560,538 @@ def test_agent_sandbox_gemini_v1beta_auto_dispatch_and_failover(monkeypatch):
     assert [t["protocol"] for t in prov2["attempt_trace"]] == [
         "gemini_v1beta",
         "openai_responses",
+    ]
+
+
+def _encode_sse(events: list[dict | str]) -> bytes:
+    lines: list[str] = []
+    for item in events:
+        if isinstance(item, str):
+            lines.append(item)
+        else:
+            lines.append(f"data: {json.dumps(item, ensure_ascii=False)}")
+        lines.append("")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage(monkeypatch):
+    monkeypatch.setattr(openai_runtime.time, "sleep", lambda _s: None)
+
+    def _setup(work_dir: Path) -> None:
+        src = work_dir / "source"
+        src.mkdir(parents=True)
+        (src / "a.txt").write_text("alpha=10", encoding="utf-8")
+        (src / "b.txt").write_text("beta=20", encoding="utf-8")
+
+    turn1_sse = _encode_sse(
+        [
+            ": keepalive comment",
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "thoughtSignature": "SIG_SSE_1",
+                                    "functionCall": {
+                                        "id": "call_1",
+                                        "name": "Read",
+                                        "args": {"file_path": "source/a.txt"},
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 600,
+                    "candidatesTokenCount": 30,
+                    "thoughtsTokenCount": 40,
+                },
+            },
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "functionCall": {
+                                        "id": "call_2",
+                                        "name": "Read",
+                                        "args": {"file_path": "source/b.txt"},
+                                    }
+                                }
+                            ],
+                        }
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 600,
+                    "candidatesTokenCount": 45,
+                    "thoughtsTokenCount": 40,
+                },
+            },
+            {
+                "candidates": [
+                    {"finishReason": "STOP", "content": {"role": "model", "parts": [{"text": ""}]}}
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 600,
+                    "candidatesTokenCount": 45,
+                    "thoughtsTokenCount": 40,
+                    "cost": 0.003,
+                },
+            },
+            {"candidates": [{"content": {"role": "model", "parts": []}}]},
+            "data: [DONE]",
+        ]
+    )
+
+    # Split JSON string mid-value across two SSE events (must join with "" not "\n")
+    turn2_sse = _encode_sse(
+        [
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "text": '{"precision_rate": 1.0, "recall_rate": 1.0, "summary": "SSE 拼接'
+                                }
+                            ],
+                        }
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 800,
+                    "candidatesTokenCount": 20,
+                    "thoughtsTokenCount": 50,
+                },
+            },
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "text": '无换行成功", "flagged_items": [], "missed_candidates": []}'
+                                }
+                            ],
+                        }
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 800,
+                    "candidatesTokenCount": 35,
+                    "thoughtsTokenCount": 50,
+                },
+            },
+            {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {
+                            "role": "model",
+                            "parts": [{"thoughtSignature": "SIG_SSE_2", "text": ""}],
+                        },
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 800,
+                    "candidatesTokenCount": 35,
+                    "thoughtsTokenCount": 50,
+                    "cost": 0.004,
+                },
+            },
+        ]
+    )
+
+    sse_hdrs = {"Content-Type": "text/event-stream; charset=utf-8"}
+    opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(turn1_sse, headers=sse_hdrs),
+            _FakeHTTPResponse(turn2_sse, headers=sse_hdrs),
+        ]
+    )
+    env, out, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "read both files",
+        schemas.AUDIT_REPORT_SCHEMA,
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="low",
+        system_prompt="",
+        opener_factory=lambda _p: opener,
+    )
+    assert out["summary"] == "SSE 拼接无换行成功"
+    assert env["turns"] == 2
+    # Cumulative usage across 2 turns must NOT double-count per-chunk SSE usageMetadata:
+    # Turn1: input=600, output=45+40=85; Turn2: input=800, output=35+50=85
+    assert env["usage"] == {"input_tokens": 1400, "output_tokens": 170}
+    assert env["total_cost_usd"] == 0.007
+
+    # Turn 2 must echo Turn 1 parallel functionCalls + thoughtSignature verbatim (without trailing empty {"text": ""})
+    model_parts = opener.requests[1]["body"]["contents"][1]["parts"]
+    assert len(model_parts) == 2
+    assert model_parts[0]["thoughtSignature"] == "SIG_SSE_1"
+    assert model_parts[0]["functionCall"]["id"] == "call_1"
+    assert model_parts[1]["functionCall"]["id"] == "call_2"
+    req1_hdrs = {k.lower(): v for k, v in opener.requests[0]["headers"].items()}
+    assert "text/event-stream" in req1_hdrs.get("accept", "")
+
+    # Empty SSE stream -> AGENT_INVALID_JSON
+    empty_opener = _ScriptedOpener(
+        [_FakeHTTPResponse(b": ping\n\ndata: [DONE]\n\n", headers=sse_hdrs)]
+    )
+    with pytest.raises(agent.AgentExecutionError) as empty_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "empty",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-sse-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: empty_opener,
+        )
+    assert empty_exc.value.code == "AGENT_INVALID_JSON"
+
+    # SSE error chunk -> AGENT_FAILED with API key redacted
+    err_sse = _encode_sse([{"error": {"code": 500, "message": "upstream fail sk-sse-secret"}}])
+    err_opener = _ScriptedOpener([_FakeHTTPResponse(err_sse, headers=sse_hdrs)])
+    with pytest.raises(agent.AgentExecutionError) as err_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "err",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-sse-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: err_opener,
+        )
+    assert err_exc.value.code == "AGENT_FAILED"
+    assert "sk-sse-secret" not in str(err_exc.value)
+    assert "[REDACTED]" in str(err_exc.value)
+
+    # SSE promptFeedback block -> AGENT_INVALID_JSON with blockReason
+    fb_sse = _encode_sse([{"promptFeedback": {"blockReason": "SAFETY"}}])
+    fb_opener = _ScriptedOpener([_FakeHTTPResponse(fb_sse, headers=sse_hdrs)])
+    with pytest.raises(agent.AgentExecutionError) as fb_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "fb",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-sse-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: fb_opener,
+        )
+    assert fb_exc.value.code == "AGENT_INVALID_JSON"
+    assert "blockReason=SAFETY" in str(fb_exc.value)
+
+    # SSE stream exceeding MAX_OUTPUT_BYTES -> AGENT_OUTPUT_LIMIT
+    huge_line = b"data: " + (b"x" * (openai_runtime.MAX_OUTPUT_BYTES + 128)) + b"\n\n"
+    huge_opener = _ScriptedOpener([_FakeHTTPResponse(huge_line, headers=sse_hdrs)])
+    with pytest.raises(agent.AgentExecutionError) as huge_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "huge",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-sse-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: huge_opener,
+        )
+    assert huge_exc.value.code == "AGENT_OUTPUT_LIMIT"
+
+    # SSE transient TimeoutError on attempt 1 automatically retries and succeeds on attempt 2
+    ok_sse = _encode_sse(
+        [
+            {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {"role": "model", "parts": [{"text": '{"ok": true}'}]},
+                    }
+                ]
+            }
+        ]
+    )
+    retry_opener = _ScriptedOpener(
+        [TimeoutError("stalled upstream SSE"), _FakeHTTPResponse(ok_sse, headers=sse_hdrs)]
+    )
+    _env_r, out_r, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "retry on sse timeout",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: retry_opener,
+    )
+    assert out_r == {"ok": True}
+    assert len(retry_opener.requests) == 2
+
+    # Exhausted SSE TimeoutErrors raise AGENT_TIMEOUT
+    exhausted_opener = _ScriptedOpener([TimeoutError("t1"), TimeoutError("t2"), TimeoutError("t3")])
+    with pytest.raises(agent.AgentExecutionError) as to_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "exhausted timeout",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-sse-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: exhausted_opener,
+        )
+    assert to_exc.value.code == "AGENT_TIMEOUT"
+    assert "首包/空闲超时" in str(to_exc.value)
+    assert len(exhausted_opener.requests) == openai_runtime.TRANSPORT_MAX_RETRIES + 1
+
+    # Truncated SSE stream (EOF without finishReason) retries automatically and succeeds
+    trunc_sse = _encode_sse(
+        [
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [{"text": '{"ok": tr'}],
+                        }
+                    }
+                ]
+            }
+        ]
+    )
+    trunc_retry_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(trunc_sse, headers=sse_hdrs),
+            _FakeHTTPResponse(ok_sse, headers=sse_hdrs),
+        ]
+    )
+    _env_tr, out_tr, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "retry truncated sse",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: trunc_retry_opener,
+    )
+    assert out_tr == {"ok": True}
+    assert len(trunc_retry_opener.requests) == 2
+
+    # Exhausted truncated SSE streams raise AGENT_FAILED with clear diagnostic
+    trunc_exhausted_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(trunc_sse, headers=sse_hdrs),
+            _FakeHTTPResponse(trunc_sse, headers=sse_hdrs),
+            _FakeHTTPResponse(trunc_sse, headers=sse_hdrs),
+        ]
+    )
+    with pytest.raises(agent.AgentExecutionError) as trunc_fail_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "exhausted truncated sse",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-sse-secret",
+            proxy_url="",
+            timeout=30,
+            budget=1.0,
+            tools=["Read"],
+            effort="",
+            system_prompt="",
+            opener_factory=lambda _p: trunc_exhausted_opener,
+        )
+    assert trunc_fail_exc.value.code == "AGENT_FAILED"
+    assert "未收到 finishReason" in str(trunc_fail_exc.value)
+    assert len(trunc_exhausted_opener.requests) == openai_runtime.TRANSPORT_MAX_RETRIES + 1
+
+    # Non-blocking promptFeedback (safetyRatings only, no blockReason) without finishReason still retries
+    nb_pf_sse = _encode_sse(
+        [
+            {
+                "promptFeedback": {"safetyRatings": [{"category": "HARM_CATEGORY_HARASSMENT"}]},
+                "candidates": [{"content": {"role": "model", "parts": [{"text": '{"ok": tr'}]}}],
+            }
+        ]
+    )
+    nb_pf_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(nb_pf_sse, headers=sse_hdrs),
+            _FakeHTTPResponse(ok_sse, headers=sse_hdrs),
+        ]
+    )
+    _env_nb, out_nb, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "non-blocking promptFeedback retry",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=300,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: nb_pf_opener,
+    )
+    assert out_nb == {"ok": True}
+    assert len(nb_pf_opener.requests) == 2
+    # open_timeout must be clamped to SSE_TTFB_TIMEOUT_SECONDS (90s) when stage timeout=300s
+    assert nb_pf_opener.requests[0]["timeout"] == openai_runtime.SSE_TTFB_TIMEOUT_SECONDS
+
+    # WHATWG SSE line splitting: literal U+2028/U+2029 inside JSON, UTF-8 BOM, CRLF, and multi-line data:
+    u2028_part1 = '{"candidates":[{"finishReason":"STOP",'
+    u2028_part2 = '"content":{"role":"model","parts":[{"text":"{\\"note\\": \\"lineA\u2028lineB\u2029end\\"}"}]}}]}'
+    bom_crlf_sse = ("\ufeffdata: " + u2028_part1 + "\r\ndata: " + u2028_part2 + "\r\n\r\n").encode(
+        "utf-8"
+    )
+    # Single-line >65536B SSE payload with multi-byte UTF-8 Chinese spanning the 65536B readline boundary
+    long_note = "材料热收缩" * 5000  # >75KB UTF-8 bytes
+    long_sse = _encode_sse(
+        [
+            {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {"text": json.dumps({"note": long_note}, ensure_ascii=False)}
+                            ],
+                        },
+                    }
+                ]
+            }
+        ]
+    )
+    assert len(long_sse) > 65536
+    # URLError(TimeoutError) retries cleanly; gemini-2.0-flash uses 8192 maxOutputTokens
+    edge_opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(bom_crlf_sse, headers=sse_hdrs),
+            urllib.error.URLError(TimeoutError("mid-stream stall")),
+            _FakeHTTPResponse(long_sse, headers=sse_hdrs),
+        ]
+    )
+    _env_u, out_u, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "u2028 bom crlf",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-2.0-flash",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: edge_opener,
+    )
+    assert out_u == {"note": "lineA\u2028lineB\u2029end"}
+    assert (
+        edge_opener.requests[0]["body"]["generationConfig"]["maxOutputTokens"]
+        == openai_runtime.GEMINI_LEGACY_MAX_OUTPUT_TOKENS
+    )
+
+    _env_l, out_l, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "long utf8 + urlerror retry",
+        {"type": "object"},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-sse-secret",
+        proxy_url="",
+        timeout=30,
+        budget=1.0,
+        tools=["Read"],
+        effort="",
+        system_prompt="",
+        opener_factory=lambda _p: edge_opener,
+    )
+    assert out_l == {"note": long_note}
+    assert (
+        edge_opener.requests[-1]["body"]["generationConfig"]["maxOutputTokens"]
+        == openai_runtime.GEMINI_MAX_OUTPUT_TOKENS
+    )
+
+    # _merge_gemini_sse_events keeps thought and non-thought text coalesced separately
+    merged_th = openai_runtime._merge_gemini_sse_events(
+        [
+            {"candidates": [{"content": {"parts": [{"text": "t1", "thought": True}]}}]},
+            {"candidates": [{"content": {"parts": [{"text": "t2", "thought": True}]}}]},
+            {"candidates": [{"content": {"parts": [{"text": '{"a":'}]}}]},
+            {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "1}"}]}}]},
+        ]
+    )
+    assert merged_th["candidates"][0]["content"]["parts"] == [
+        {"text": "t1t2", "thought": True},
+        {"text": '{"a":1}'},
     ]

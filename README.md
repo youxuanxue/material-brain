@@ -6,7 +6,7 @@
 
 1. **素材库（`理解 → 解析 → 抽取 → 独立核验 → HITL 修订确认`）**：
    - 支持任意可配置领域（预置电池隔膜、弹性体混炼胶配方）与多类型素材（论文、专利、实验记录、专家笔记/机理经验、书籍、公开链接）。
-   - 服务端将原素材解析为分页文本放入只读临时沙箱，交由多协议受限 Agent（OpenAI 原生 `/v1/responses`、`/v1/chat/completions`、Google Gemini 原生 `/v1beta/models/<model>:generateContent` 或 `claude -p`）抽取**正交三层结构化资产**（L1 研究单元与结构化配方工艺、L2 定量实测 + 科学结论、L3 原文页码定位），再由独立会话核算**准确率（Precision）与召回率（Recall）**。
+   - 服务端将原素材解析为分页文本放入只读临时沙箱，交由多协议受限 Agent（OpenAI 原生 `/v1/responses`、`/v1/chat/completions`、Google Gemini 原生 `/v1beta/models/<model>:streamGenerateContent?alt=sse` 或 `claude -p`）抽取**正交三层结构化资产**（L1 研究单元与结构化配方工艺、L2 定量实测 + 科学结论、L3 原文页码定位），再由独立会话核算**准确率（Precision）与召回率（Recall）**。
    - 支持「自然语言意见让 Agent 重生成」与「人工直编结构化 JSON 校验」双模式 HITL，确认后正式入库。
 2. **科学库（跨素材双视角投影）**：
    - 无独立录入状态机，实时聚合素材库全部已确认资产。

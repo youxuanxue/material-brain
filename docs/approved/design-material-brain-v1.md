@@ -45,7 +45,7 @@ MB（MaterialBrain）围绕材料研发的两个核心闭环构建，全流程�
 ## 5. 安全边界
 - **只读沙箱（多协议）**：
   - **Claude CLI（`anthropic_cli`）**：`claude -p` 运行于 `0700` 临时目录，输入文件只读 `0444`，启用 `--bare --safe-mode --restricted --permission-mode dontAsk --permission-prompts none --strict-mcp-config`，工具白名单硬性限制为 `("Read", "Grep", "Glob")` 子集；
-  - **多协议 HTTP 原生运行时（`material_brain/openai_runtime.py`，`openai_responses` / `openai_chat` / `gemini_v1beta`）**：仅使用 Python 标准库调用 `<base>/v1/responses`、`<base>/v1/chat/completions` 或 `<base>/v1beta/models/<model>:generateContent`（`x-goog-api-key`，原生保留 `thoughtSignature` 与并行 `functionCall`），在 `0700` 临时沙箱 `work_dir` 内执行只读工具循环（`Read`/`Grep`/`Glob`），强制 `Path.resolve().is_relative_to(root)` 拦截 `..`、绝对路径、空字节与 symlink 逃逸，限制工具输出/图片数量与体积上限（`MAX_OUTPUT_BYTES`、`MAX_IMAGES_PER_RUN`），过滤 `socks*` 代理并在异常中自动脱敏 API Key。
+  - **多协议 HTTP 原生运行时（`material_brain/openai_runtime.py`，`openai_responses` / `openai_chat` / `gemini_v1beta`）**：仅使用 Python 标准库调用 `<base>/v1/responses`、`<base>/v1/chat/completions` 或 `<base>/v1beta/models/<model>:streamGenerateContent?alt=sse`（`x-goog-api-key`，原生保留 `thoughtSignature` 与并行 `functionCall`），在 `0700` 临时沙箱 `work_dir` 内执行只读工具循环（`Read`/`Grep`/`Glob`），强制 `Path.resolve().is_relative_to(root)` 拦截 `..`、绝对路径、空字节与 symlink 逃逸，限制工具输出/图片数量与体积上限（`MAX_OUTPUT_BYTES`、`MAX_IMAGES_PER_RUN`），过滤 `socks*` 代理并在异常中自动脱敏 API Key。
 - **SSRF 逐跳防护**：公开 URL 抓取禁止内网/保留/回环地址与 URL 凭据，且通过自定义 `_SafeRedirectHandler` 限制最多 5 跳并在每一跳重定向目标上重新执行 DNS 解析与私有 IP 拦截。
 - **离线文档解析防线**：`.docx` / `.xlsx` 基于标准库 `zipfile` + `xml.etree.ElementTree` 解析，限制压缩包条目数与解压总字节上限（防 zip bomb），并在 XML 解析前显式拒绝 `<!DOCTYPE` / `<!ENTITY`（防 XXE / 实体扩展）；DOCX `styles.xml` 同样经过防 XXE 解析。
 - **凭证安全与脱敏核对**：API Key 经 Fernet 加密存库（不隐性回退读取环境变量密钥），仅注入最小化白名单子进程环境变量或受控请求头；界面与状态栏仅脱敏展示前 4 位与后 4 位（如 `sk-s****t-mb`）供运营核对，永不回显完整明文或写入日志。

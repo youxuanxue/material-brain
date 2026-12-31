@@ -3,7 +3,7 @@
 Supports:
 - ``openai_responses``: OpenAI Responses API (``POST <base>/v1/responses``)
 - ``openai_chat``: OpenAI Chat Completions API (``POST <base>/v1/chat/completions``)
-- ``gemini_v1beta``: Google Gemini native API (``POST <base>/v1beta/models/<model>:generateContent``)
+- ``gemini_v1beta``: Google Gemini native SSE API (``POST <base>/v1beta/models/<model>:streamGenerateContent?alt=sse``)
 
 Strictly enforces read-only sandbox access inside ``work_dir`` (Read / Grep / Glob)
 with path-traversal and symlink-escape prevention, bounded output sizes, HTTP proxy
@@ -39,7 +39,7 @@ PROTOCOL_LABELS = {
     "auto": "自动识别（Claude 走 CLI，Gemini 走 v1beta，其余走 Responses）",
     "openai_responses": "OpenAI Responses (/v1/responses)",
     "openai_chat": "OpenAI Chat (/v1/chat/completions)",
-    "gemini_v1beta": "Google Gemini 原生 (/v1beta/models/...:generateContent)",
+    "gemini_v1beta": "Google Gemini 原生 (/v1beta/models/...:streamGenerateContent)",
     "anthropic_cli": "Claude CLI (/v1/messages)",
 }
 
@@ -58,6 +58,10 @@ MAX_READ_LIMIT = 2000
 MAX_IMAGE_BYTES = 10_000_000
 MAX_IMAGES_PER_RUN = 12
 TRANSPORT_MAX_RETRIES = 2
+SSE_TTFB_TIMEOUT_SECONDS = 90.0
+SSE_CHUNK_IDLE_TIMEOUT_SECONDS = 60.0
+GEMINI_MAX_OUTPUT_TOKENS = 65536
+GEMINI_LEGACY_MAX_OUTPUT_TOKENS = 8192
 
 _IMAGE_MIME_BY_EXT = {
     ".png": "image/png",
@@ -547,7 +551,7 @@ def _resolve_api_url(endpoint: str, protocol: str, *, model: str = "") -> str:
             v1beta_base = f"{base}/v1beta"
         clean_model = _strip_gemini_model_prefix(model)
         encoded_model = urllib.parse.quote(clean_model, safe="-._:")
-        return f"{v1beta_base}/models/{encoded_model}:generateContent"
+        return f"{v1beta_base}/models/{encoded_model}:streamGenerateContent?alt=sse"
     suffix = "/responses" if protocol == "openai_responses" else "/chat/completions"
     if base.endswith("/v1"):
         return f"{base}{suffix}"
@@ -619,6 +623,196 @@ def _is_transient_transport_error(exc: Exception) -> bool:
     return False
 
 
+def _is_coalesceable_gemini_text_part(part: dict[str, Any]) -> bool:
+    return isinstance(part.get("text"), str) and set(part.keys()) <= {"text", "thought"}
+
+
+def _merge_gemini_sse_events(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate Gemini ``:streamGenerateContent?alt=sse`` chunks into one canonical response dict."""
+    merged: dict[str, Any] = {}
+    merged_parts: list[dict[str, Any]] = []
+    saw_candidate = False
+    saw_parts = False
+    finish_reason = ""
+    finish_message = ""
+    last_usage: dict[str, Any] | None = None
+    last_prompt_fb: dict[str, Any] | None = None
+    last_error: Any = None
+    last_cost: Any = None
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("error"):
+            last_error = ev["error"]
+        pf = ev.get("promptFeedback")
+        if isinstance(pf, dict) and pf:
+            last_prompt_fb = pf
+        um = ev.get("usageMetadata")
+        if isinstance(um, dict) and um:
+            last_usage = um
+        if ev.get("cost") is not None:
+            last_cost = ev["cost"]
+
+        candidates = ev.get("candidates")
+        if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict):
+            saw_candidate = True
+            cand0 = candidates[0]
+            fr = str(cand0.get("finishReason") or "").strip()
+            if fr:
+                finish_reason = fr
+            fm = str(cand0.get("finishMessage") or "").strip()
+            if fm:
+                finish_message = fm
+            content = cand0.get("content")
+            parts = content.get("parts") if isinstance(content, dict) else None
+            if isinstance(parts, list):
+                saw_parts = True
+                for part in parts:
+                    if not isinstance(part, dict):
+                        continue
+                    # Drop trailing empty plain text part when earlier parts already exist.
+                    if merged_parts and part.get("text") == "" and set(part.keys()) == {"text"}:
+                        continue
+                    if (
+                        merged_parts
+                        and _is_coalesceable_gemini_text_part(merged_parts[-1])
+                        and _is_coalesceable_gemini_text_part(part)
+                        and bool(merged_parts[-1].get("thought")) == bool(part.get("thought"))
+                    ):
+                        merged_parts[-1] = {
+                            **merged_parts[-1],
+                            "text": merged_parts[-1]["text"] + part["text"],
+                        }
+                    else:
+                        merged_parts.append(part)
+
+    if last_error is not None:
+        merged["error"] = last_error
+    if last_prompt_fb is not None:
+        merged["promptFeedback"] = last_prompt_fb
+    if last_usage is not None:
+        merged["usageMetadata"] = last_usage
+    if last_cost is not None:
+        merged["cost"] = last_cost
+    if saw_candidate:
+        cand_out: dict[str, Any] = {}
+        if saw_parts:
+            cand_out["content"] = {"role": "model", "parts": merged_parts}
+        if finish_reason:
+            cand_out["finishReason"] = finish_reason
+        if finish_message:
+            cand_out["finishMessage"] = finish_message
+        merged["candidates"] = [cand_out]
+    return merged
+
+
+def _gemini_max_output_tokens(clean_model_lower: str) -> int:
+    """Return model-safe maxOutputTokens (8192 for Gemini 1.x/2.0, 65536 for Gemini 2.5+/3+/4+)."""
+    if clean_model_lower.startswith(("gemini-1.", "gemini-2.0")):
+        return GEMINI_LEGACY_MAX_OUTPUT_TOKENS
+    return GEMINI_MAX_OUTPUT_TOKENS
+
+
+def _is_truncated_gemini_sse(merged: dict[str, Any]) -> bool:
+    """Return True when an SSE response ended before any terminal finishReason/error/blocking promptFeedback."""
+    if merged.get("error"):
+        return False
+    prompt_fb = merged.get("promptFeedback")
+    if isinstance(prompt_fb, dict) and (
+        str(prompt_fb.get("blockReason") or "").strip()
+        or str(prompt_fb.get("blockReasonMessage") or "").strip()
+    ):
+        return False
+    candidates = merged.get("candidates")
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        return True
+    return not str(candidates[0].get("finishReason") or "").strip()
+
+
+def _parse_sse_json_events(raw_bytes: bytes) -> list[dict[str, Any]]:
+    """Parse ``text/event-stream`` payload into a list of JSON event objects."""
+    events: list[dict[str, Any]] = []
+    data_lines: list[str] = []
+
+    def _flush() -> None:
+        if not data_lines:
+            return
+        joined = "\n".join(data_lines).strip()
+        data_lines.clear()
+        if not joined or joined == "[DONE]":
+            return
+        parsed = json.loads(joined)
+        if not isinstance(parsed, dict):
+            raise ValueError("SSE 事件顶层不是 JSON 对象")
+        events.append(parsed)
+
+    # Split strictly on WHATWG SSE line endings (CRLF/LF/CR), not str.splitlines() which breaks on U+2028/U+2029.
+    text = raw_bytes.decode("utf-8").removeprefix("\ufeff")
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not line:
+            _flush()
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            val = line[5:]
+            if val.startswith(" "):
+                val = val[1:]
+            data_lines.append(val)
+    _flush()
+    return events
+
+
+def _set_resp_socket_timeout(resp: Any, timeout_sec: float) -> None:
+    """Best-effort per-chunk socket timeout for SSE streams; no-op on non-socket mocks."""
+    raw_fp = getattr(resp, "fp", None)
+    raw_stream = getattr(raw_fp, "raw", None)
+    sock = getattr(raw_stream, "_sock", None)
+    if sock is not None and hasattr(sock, "settimeout"):
+        try:
+            sock.settimeout(timeout_sec)
+        except OSError:
+            pass
+
+
+def _read_http_body_bounded(
+    resp: Any,
+    *,
+    deadline: float,
+    timeout_total: float,
+    failed_provenance: dict | None,
+    stream_lines: bool,
+) -> bytes:
+    """Read HTTP body (streaming line-by-line when SSE) enforcing size & deadline caps."""
+    if not stream_lines or not hasattr(resp, "readline"):
+        return resp.read(MAX_OUTPUT_BYTES + 1)
+
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise _make_agent_error(
+                "AGENT_TIMEOUT",
+                f"Agent 执行超时（>{timeout_total:g}s）",
+                failed_provenance=failed_provenance,
+            )
+        _set_resp_socket_timeout(resp, min(SSE_CHUNK_IDLE_TIMEOUT_SECONDS, max(1.0, rem)))
+        line = resp.readline(65536)
+        if not line:
+            break
+        total += len(line)
+        if total > MAX_OUTPUT_BYTES:
+            raise _make_agent_error(
+                "AGENT_OUTPUT_LIMIT",
+                "Agent 响应超过 4 MB 安全限额",
+                failed_provenance=failed_provenance,
+            )
+        chunks.append(line)
+    return b"".join(chunks)
+
+
 def _post_json(
     opener: urllib.request.OpenerDirector,
     url: str,
@@ -629,6 +823,7 @@ def _post_json(
     timeout_total: float,
     failed_provenance: dict | None,
     auth_mode: str = "bearer",
+    accept_sse: bool = False,
 ) -> dict[str, Any]:
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     last_exc: Exception | None = None
@@ -643,7 +838,7 @@ def _post_json(
             )
         headers = {
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": "text/event-stream, application/json" if accept_sse else "application/json",
             "User-Agent": "MaterialBrain/0.1",
             "Connection": "close",
         }
@@ -657,9 +852,20 @@ def _post_json(
             headers=headers,
             method="POST",
         )
+        content_type = ""
+        open_timeout = min(remaining, SSE_TTFB_TIMEOUT_SECONDS) if accept_sse else remaining
         try:
-            with opener.open(req, timeout=max(1.0, remaining)) as resp:
-                raw = resp.read(MAX_OUTPUT_BYTES + 1)
+            with opener.open(req, timeout=max(1.0, open_timeout)) as resp:
+                resp_headers = getattr(resp, "headers", None)
+                if resp_headers is not None and hasattr(resp_headers, "get"):
+                    content_type = str(resp_headers.get("Content-Type") or "").lower()
+                raw = _read_http_body_bounded(
+                    resp,
+                    deadline=deadline,
+                    timeout_total=timeout_total,
+                    failed_provenance=failed_provenance,
+                    stream_lines=accept_sse,
+                )
         except urllib.error.HTTPError as exc:
             try:
                 err_bytes = exc.read(MAX_ERROR_BODY_BYTES)
@@ -672,17 +878,39 @@ def _post_json(
                 f"HTTP {code}{': ' + detail if detail else ''}",
                 failed_provenance=failed_provenance,
             ) from None
-        except TimeoutError:
+        except TimeoutError as exc:
+            last_exc = exc
+            if accept_sse and attempt < TRANSPORT_MAX_RETRIES:
+                backoff = min(1.5, 0.5 * (attempt + 1))
+                if deadline - time.monotonic() > backoff + 2.0:
+                    time.sleep(backoff)
+                    continue
+            timeout_msg = (
+                f"Gemini SSE 流首包/空闲超时（已重试 {TRANSPORT_MAX_RETRIES} 次）"
+                if accept_sse and deadline - time.monotonic() > 0
+                else f"Agent 执行超时（>{timeout_total:g}s）"
+            )
             raise _make_agent_error(
                 "AGENT_TIMEOUT",
-                f"Agent 执行超时（>{timeout_total:g}s）",
+                timeout_msg,
                 failed_provenance=failed_provenance,
             ) from None
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                last_exc = exc
+                if accept_sse and attempt < TRANSPORT_MAX_RETRIES:
+                    backoff = min(1.5, 0.5 * (attempt + 1))
+                    if deadline - time.monotonic() > backoff + 2.0:
+                        time.sleep(backoff)
+                        continue
+                timeout_msg = (
+                    f"Gemini SSE 流首包/空闲超时（已重试 {TRANSPORT_MAX_RETRIES} 次）"
+                    if accept_sse and deadline - time.monotonic() > 0
+                    else f"Agent 执行超时（>{timeout_total:g}s）"
+                )
                 raise _make_agent_error(
                     "AGENT_TIMEOUT",
-                    f"Agent 执行超时（>{timeout_total:g}s）",
+                    timeout_msg,
                     failed_provenance=failed_provenance,
                 ) from None
             last_exc = exc
@@ -697,6 +925,8 @@ def _post_json(
                 failed_provenance=failed_provenance,
             ) from None
         except Exception as exc:
+            if exc.__class__.__name__ == "AgentExecutionError":
+                raise
             last_exc = exc
             if _is_transient_transport_error(exc) and attempt < TRANSPORT_MAX_RETRIES:
                 backoff = min(1.5, 0.5 * (attempt + 1))
@@ -715,6 +945,42 @@ def _post_json(
                 "Agent 响应超过 4 MB 安全限额",
                 failed_provenance=failed_provenance,
             )
+
+        stripped_prefix = raw.lstrip()[:16]
+        is_sse = accept_sse and (
+            "text/event-stream" in content_type
+            or stripped_prefix.startswith((b"data:", b"event:", b":"))
+        )
+        if is_sse:
+            try:
+                events = _parse_sse_json_events(raw)
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise _make_agent_error(
+                    "AGENT_INVALID_JSON",
+                    f"Gemini SSE 流返回非合法 JSON: {exc}",
+                    failed_provenance=failed_provenance,
+                ) from None
+            if not events:
+                raise _make_agent_error(
+                    "AGENT_INVALID_JSON",
+                    "Gemini SSE 流未返回任何数据事件",
+                    failed_provenance=failed_provenance,
+                )
+            merged = _merge_gemini_sse_events(events)
+            if _is_truncated_gemini_sse(merged):
+                last_exc = RuntimeError("Gemini SSE 流提前中断（未收到 finishReason）")
+                if attempt < TRANSPORT_MAX_RETRIES:
+                    backoff = min(1.5, 0.5 * (attempt + 1))
+                    if deadline - time.monotonic() > backoff + 2.0:
+                        time.sleep(backoff)
+                        continue
+                raise _make_agent_error(
+                    "AGENT_FAILED",
+                    "Gemini SSE 流提前中断（未收到 finishReason）",
+                    failed_provenance=failed_provenance,
+                )
+            return merged
+
         try:
             parsed = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
@@ -1205,13 +1471,14 @@ def invoke_openai_sandbox_endpoint(
                     messages.append({"role": "user", "content": img_parts})
         elif wire_protocol == "gemini_v1beta":
             contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": final_prompt}]}]
+            clean_gemini_model = _strip_gemini_model_prefix(model).lower()
             gen_cfg: dict[str, Any] = {
                 "responseMimeType": "application/json",
+                "maxOutputTokens": _gemini_max_output_tokens(clean_gemini_model),
             }
             if isinstance(schema, dict) and "properties" in schema:
                 gen_cfg["responseJsonSchema"] = schema
             # thinkingLevel is supported on Gemini 3+/4+ (Gemini 2.5 uses thinkingBudget).
-            clean_gemini_model = _strip_gemini_model_prefix(model).lower()
             if effort in ("low", "medium", "high") and not clean_gemini_model.startswith(
                 "gemini-2.5"
             ):
@@ -1237,6 +1504,7 @@ def invoke_openai_sandbox_endpoint(
                     timeout_total=float(timeout),
                     failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     auth_mode="x-goog-api-key",
+                    accept_sse=True,
                 )
                 _accumulate_gemini_usage(usage_acc, body.get("usageMetadata"))
                 _accumulate_usage_cost(cost_acc, body)
