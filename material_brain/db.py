@@ -400,7 +400,11 @@ def init_schema(conn) -> None:
             )
             VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (agent_key) DO UPDATE
-               SET prompt_template = EXCLUDED.prompt_template
+               SET prompt_template = EXCLUDED.prompt_template,
+                   effort = CASE
+                       WHEN agent_profiles.effort = '' THEN EXCLUDED.effort
+                       ELSE agent_profiles.effort
+                   END
              WHERE agent_profiles.is_customized = false
             """,
             (
@@ -615,6 +619,7 @@ def load_agent_profiles(conn) -> dict[str, dict]:
                 else meta["default_tools"]
             ),
             "effort": row.get("effort", meta["default_effort"]),
+            "default_effort": meta["default_effort"],
             "model_override": row.get("model_override", ""),
             "timeout_override": row.get("timeout_override"),
             "max_budget_override": float(row["max_budget_override"])

@@ -116,7 +116,7 @@
             <button class="btn">保存修改</button>
           </div>
 
-          {% set has_adv_override = active_profile.model_override or active_profile.effort or active_profile.timeout_override or active_profile.max_budget_override or (active_profile.allowed_tools|length != allowed_tools|length) %}
+          {% set has_adv_override = active_profile.model_override or (active_profile.effort != active_profile.get('default_effort', 'medium')) or active_profile.timeout_override or active_profile.max_budget_override or (active_profile.allowed_tools|length != allowed_tools|length) %}
           <details class="settings-fold" {% if has_adv_override %}open{% endif %}>
             <summary class="settings-fold-summary">
               <span>更多参数（一般无需修改）</span>

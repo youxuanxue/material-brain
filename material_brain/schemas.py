@@ -1871,13 +1871,15 @@ def diagnose_step_a_quality(doc: object, *, material_type: str = "") -> dict:
     for u in units:
         if not isinstance(u, dict) or not isinstance(u.get("samples"), list):
             continue
-        samples_count += len(u["samples"])
         for s in u["samples"]:
             if not isinstance(s, dict):
                 continue
             sid = str(s.get("sample_id") or "").strip()
-            if sid and sid not in sample_by_id:
+            if sid:
+                if sid in sample_by_id:
+                    continue
                 sample_by_id[sid] = s
+            samples_count += 1
             if not isinstance(s.get("ingredients"), list):
                 continue
             for ing in s["ingredients"]:

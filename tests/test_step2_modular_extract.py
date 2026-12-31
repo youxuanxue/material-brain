@@ -761,3 +761,48 @@ def test_fast_and_instruction_fallback_to_single_and_patch_invalid_errors(tmp_pa
 
     with pytest.raises(agent.AgentExecutionError, match="INSIGHT_PATCH_INVALID"):
         agent.run_material_pipeline(pdf_material, domain_info, settings, runner=_bad_insight_runner)
+
+
+def test_diagnose_step_a_deduplicates_shared_samples_across_units():
+    doc = _base_doc()
+    # _base_doc() has 2 physical samples (s1, s2); add a second unit reusing the exact same samples
+    doc["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "SiO2",
+            "role": "无机填料",
+            "grade": "",
+            "specs": "40 nm",
+            "properties": [{"prop": "粒径", "value_text": "40", "unit": "nm", "value_num": 40.0}],
+            "amount_text": "90",
+            "unit": "wt%",
+            "is_variable": True,
+        }
+    ]
+    doc["study_units"].append(
+        {
+            **doc["study_units"][0],
+            "unit_id": "u2",
+            "ordinal": 2,
+            "question": "电化学性能",
+        }
+    )
+    diag = schemas.diagnose_step_a_quality(doc)
+    assert diag["stats"]["study_units_count"] == 2
+    assert diag["stats"]["samples_count"] == 2
+    assert diag["stats"]["ingredient_properties_count"] == 1
+
+
+def test_staged_prompt_refinements_and_default_effort():
+    assert len(agent.DEFAULT_AGENT_PROFILES) == 8
+    for key, meta in agent.DEFAULT_AGENT_PROFILES.items():
+        assert meta["default_effort"] == "medium", key
+
+    ext_tpl = agent.DEFAULT_AGENT_PROFILES["material_extract"]["default_prompt_template"]
+    chart_tpl = agent.DEFAULT_AGENT_PROFILES["material_chart_extract"]["default_prompt_template"]
+    synth_tpl = agent.DEFAULT_AGENT_PROFILES["material_insight_synth"]["default_prompt_template"]
+
+    assert "单个 `study_unit`" in ext_tpl
+    assert "composite_separator" in ext_tpl
+    assert 'data_origin="derived"' in chart_tpl
+    assert "composite_separator" in chart_tpl
+    assert "仅填写本条结论独有的混杂差异或证据偏差" in synth_tpl

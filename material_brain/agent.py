@@ -131,7 +131,7 @@ _THREE_LAYER_EXTRACT_CORE_RULES = (
     "2. `abstract_zh`：仅客观概括原文的研究对象、方法、核心实测结果与结论，**严禁**将外部关注重点中的未测目标温区或外部评价标准写入 `abstract_zh`。\n"
     "3. `test_systems[]`（独立测试体系）：为每套电化学或服役测试体系建立独立条目（含 `system_id`、`name`、`system_type` 如 `half_cell`/`full_cell`/`symmetric_cell`/`ionic_conductivity_cell`/`lsv_cv_cell`/`pouch_cell`/`other`、`cathode`、`anode`、`electrolyte`、`test_conditions`、`missing_info`），并在对应电化学 `measurements[]` 中绑定 `test_system_id`。\n"
     '4. L1 `study_units`：至少 1 个研究/技术单元，含 unit_id、ordinal、question、design、summary、limit_text、可选 `confounders`（混杂变量说明，如未受控工艺或测试载体差异）、`missing_params`（原文缺失的关键实验参数列表）、`evidence_profile`（单元级共性证据画像：`control_adequacy` 取 `complete`/`partial`/`none`、`repeatability` 取 `replicated_with_error`/`replicated_no_error`/`single_or_unreported`、`variable_control` 取 `single_variable`/`multi_variable_coupled`/`unclear`）、samples（sample_id、name、role、composition，以及可选的 `process_route`、`material_family`、`sample_type`、`modification_tags` 多标签如 `["表面改性"]`、`ingredients[]`、`process_params[]`——优先对齐 `{formulation_slots}`；role 用中文如 对照组/实验组/参比组）。\n'
-    '   - **全对比样品建档与篇内 `sample_id` 归一化**：凡参与表格或曲线图对比的样品均须在对应单元 `samples` 中完整列出；**同一物理配方在全篇必须共享同一个 `sample_id`**，严禁因分属不同 `study_unit` 而拆成 `U1-S1`/`U2-S1` 导致 X→Y 断链；SEM/原位断口等表征复测直接复用原 `sample_id`，不得新造伪样品（仅确属原料/前驱体标 `sample_type="precursor"`，表征别名标 `"characterization_alias"`，默认配方样品标 `"formulation"`）；\n'
+    '   - **全对比样品建档与篇内 `sample_id` 归一化**：凡参与表格或曲线图对比的样品均须在对应单元 `samples` 中完整列出；**同一物理配方在全篇必须共享同一个 `sample_id`**，严禁因分属不同 `study_unit` 而拆成 `U1-S1`/`U2-S1` 导致 X→Y 断链；同一套物理样品的系列表征与性能研究优先归入**单个 `study_unit`**（避免将完全相同的样品集合机械拆分为多个单元导致重复建档），仅当不同实验组使用不同配方系列或不同基材体系时再拆分多个 `study_unit`；SEM/原位断口等表征复测直接复用原 `sample_id`，不得新造伪样品（仅确属原料/前驱体标 `sample_type="precursor"`，表征别名标 `"characterization_alias"`，默认配方样品标 `"formulation"`）；\n'
     '   - **结构化 `ingredients[]` 配方拆解**：将样品本体配方逐组分拆入 `ingredients[]`（每项含 `name`、`role`、`grade`、`specs`、`properties[]`、`amount_text`、`unit`、`is_variable`）：多组分须独立拆分，`specs` 保留原料物性摘要，**同时必须将原料数值物性拆入 `properties[]`**（每项含 `prop`、`value_text`、`unit`、`value_num`，如粒径 D50、BET 比表面积、分子量 Mw、孔径/克重/厚度，严禁只堆在 `specs` 字符串中），`role` 优先对齐 `{formulation_slots}` 中的常见槽位，`unit` 兼容 `phr`/`wt%`/`vol%`/`g`/`μm`/`质量比`，受控实验变量标 `is_variable: true`、固定底配方标 `false`；严格保留原文具体化学名、牌号与比例（严禁颠倒）。**测试载体/器件与外部测试环境信息归入 `test_systems[]`、`conditions` 或 `process_params(stage="测试组装")`，严禁混入样品本体 `ingredients[]`**；同时保留可读摘要写入 `composition`。\n'
     "   - **结构化 `process_params[]` 工艺拆解**：将制备、加工、热处理与测试组装等设定条件拆入 `process_params[]`（每项含 `stage`、`param`、`value_text`、`unit`），支持多段箭头（如 `180 → 150`）与符号时间（如 `1.25 t90`、`t90 → 300`）。\n"
     "5. L2 `measurements`：定量实测记录，绑定 unit_id、sample_id、metric、value_text、`value_num`、`is_approx`、`uncertainty`、`replicates`、unit、conditions、baseline_delta（同组对照差值，无则留空）、`data_origin`、`measurement_object`、`measurement_basis`、`test_system_id`（器件/电化学等体系指标必绑）、`metric_direction` 和至少 1 个 locator_id。\n"
@@ -141,7 +141,7 @@ _THREE_LAYER_EXTRACT_CORE_RULES = (
     "   - **数据来源隔离（`data_origin`，严格区分 6 类）**：明确标注 `data_origin` 为 `table_measured`（表格实测）、`text_reported`（正文直接报道实测）、`vendor_spec`（商用基材/原料厂商自带规格）、`plot_estimated`（图表读数估算）、`model_predicted`（模型拟合/理论预测值）或 `derived`（公式/差值推导计算），**严禁将商用规格标为 `table_measured`，严禁将模型预测值或推导值标为实测**；\n"
     "   - **配方/工艺与性能硬解耦**：`measurements` 仅保留可横向对比的物化/服役实测性能与关键几何尺寸（对齐 `{standard_metrics}`）；**严禁将加工工艺设定参数（如温度/时间/压力）或纯配方配比塞入 `measurements`**，这些信息必须归入 `samples[].process_params[]` / `samples[].ingredients[]` 或 `conditions`；\n"
     "   - **按需精准读图（严禁逐页全读 PNG）**：若 `source/metadata.json` 的 `page_images` 存在图像，先通过 `source/fulltext.md` 定位含有关键性能对比曲线（如循环寿命终点、高倍率相对容量、多温度点热收缩）且正文与表格未给出全部样品逐点数值的具体页码，**仅对那 1–3 个关键图表页调用 `Read` 查看对应的 `source/page_images/page-001.png`（完整清单见 `source/metadata.json`）**，严禁把封面、纯文字页或参考文献页的 PNG 全部打开；从坐标轴读取清晰可辨的各对比样品关键终点/代表点数值写入 `measurements`，并在 `conditions` 中明确注明 `（图表读数估算，约值）`，`locator_ids` 指向该图所在页；仅当图像坐标轴过于模糊无法分辨曲线归属时才跳过并在 `limit_text` 说明。\n"
-    "6. L2 `observations[]`（独立定性表征观察实体）：将 SEM、FE-SEM、TEM、AFM、XRD、FTIR、XPS、接触角形貌照片、截面形貌等定性表征观察独立抽取到顶层 `observations[]`（含 `observation_id`、`unit_id`、`sample_ids`、`method`、`observation_object`、`summary`、`conditions`、`test_system_id`、`locator_ids`），严禁为表征复测新造伪样品，也不要把纯定性形貌描述硬塞进 `measurements[]`；不同测量对象（如无涂层裸基膜 `substrate` 与涂覆样品 `coating_layer`）的形貌观察须拆分为独立 `observations[]` 条目，严禁将裸基膜塞入 `coating_layer` 观察的 `sample_ids`。\n"
+    "6. L2 `observations[]`（独立定性表征观察实体）：将 SEM、FE-SEM、TEM、AFM、XRD、FTIR、XPS、接触角形貌照片、截面形貌等定性表征观察独立抽取到顶层 `observations[]`（含 `observation_id`、`unit_id`、`sample_ids`、`method`、`observation_object`、`summary`、`conditions`、`test_system_id`、`locator_ids`），严禁为表征复测新造伪样品，也不要把纯定性形貌描述硬塞进 `measurements[]`；不同测量对象（如无涂层裸基膜 `substrate` 与涂覆样品 `coating_layer`/`composite_separator`）的形貌或宏观对比照片须按对象拆分为独立 `observations[]` 条目，严禁将裸基膜混入 `coating_layer` 或 `composite_separator` 观察的 `sample_ids`。\n"
     "7. L2 `findings`：科学结论与判断（含关键机理解释如疏水性、曲折度、微观形貌），绑定 unit_id、relation_to_l1、statement、conditions、`claim_type`（`experimental_finding` 实验实测结论 / `mechanistic_explanation` 机理解释 / `author_speculation` 作者推测 / `design_guideline` 设计准则）、`evidence_basis`（`experimental` 实测支撑 / `mechanistic_prior` 机理经验先验 / `literature_review` 文献综述归纳）、`measurement_ids`、`observation_ids`（绑定相关 `observations[]`）、真实 `assessment`、`assessment_rationale`、6 维结构化 `evidence_quality`（`evidence_type`, `control_adequacy`, `repeatability`, `variable_control`, `consistency`, `applicability`）、`applicable_scope`（适用条件边界）、`confounder_note`（混杂因素备注）和至少 1 个 locator_id。\n"
     "   - **L2-B 结论降噪指令（必须严格遵守）**：① 将该研究单元共性的对照充分性、重复性与变量控制写入 `study_units[].evidence_profile`；② 每研究单元精选 **3–8 条**高价值科学洞察写入 `findings[]`，**禁止纯数字复述**（纯实测数值已由 `measurements[]` 承载，`findings` 只写规律、机制、边界与权衡）；③ `findings[].confounder_note` 与 `evidence_quality` **仅填本条结论独有差异**（与单元 `evidence_profile` 相同的共性无需每条重复，无独有差异则留空）；\n"
     '   - **硬性一致性约束**：① `evidence_basis=="experimental"` 须绑定全部相关 `measurement_ids` 或 `observation_ids`（纯定性表征实验结论允许仅绑定 `observation_ids`，严禁同时留空）；② **`claim_type == "author_speculation"` 严禁评为 `supported` 或 `supported_limited`**，必须评为 `insufficient_evidence`（若与实测矛盾则评 `refuted` 或 `mixed_evidence`）；③ 依据对照完整性、重复性/误差棒与混杂变量给出真实客观的 `assessment` 与 `assessment_rationale`。\n'
@@ -179,7 +179,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "素材结构化数据格式",
         "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "medium",
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）材料科学知识抽取专家。请先读取 `source/metadata.json` 与 `source/fulltext.md`（`source/fulltext.md` 已包含按 `## Page N` 组织的完整全文，**无需再逐个读取 `source/pages/page-*.md`**，仅在按页定位局部核对时按需读单页）。\n"
@@ -205,7 +205,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "图表视觉补丁格式",
         "schema_preview": json.dumps(CHART_EXTRACT_PATCH_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "medium",
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）材料图表视觉抽取专家（领域：{domain_name}）。\n"
@@ -215,8 +215,9 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "请先读取 `source/base_draft.json` 与 `source/metadata.json`（确认 `page_images` 清单），再结合 `source/fulltext.md` 定位含有关键性能对比曲线或定性表征（SEM/TEM/AFM/XRD/FTIR/XPS/接触角等）的页码。\n"
             "1. **按需精准读图（严禁逐页全读 PNG）**：仅对关键图表页调用 `Read` 查看 `source/page_images/page-001.png` 等图像，严禁打开封面、纯文字或参考文献页 PNG；\n"
             "2. **严格复用既有 ID**：新抽取的 `measurements[]` 与 `observations[]` 必须绑定 `source/base_draft.json` 中已存在的 `unit_id`、`sample_id`（以及适用的 `test_system_id`），严禁自造不存在的 `unit_id` 或 `sample_id`；\n"
-            '3. **图表读数标注规范**：从坐标轴估算的数值标记 `data_origin="plot_estimated"`、`is_approx=true`，并在 `conditions` 中注明 `（图表读数估算，约值）`，同时在 `locators[]` 中提供对应图表页定位；\n'
-            "4. 若某图表因坐标轴过于模糊无法分辨曲线归属，请将其说明写入 `skipped_figures[]`，输出合法 `CHART_EXTRACT_PATCH_SCHEMA` JSON。"
+            '3. **图表读数与派生指标规范**：从坐标轴估算的数值标记 `data_origin="plot_estimated"`、`is_approx=true`，并在 `conditions` 中注明 `（图表读数估算，约值）`，同时在 `locators[]` 中提供对应图表页定位；对照 `{standard_metrics}`，若可由已抽取的图表端点直接算得关键领域标准派生对比指标（如高倍率相对容量 %），请在保留原始容量实测的同时补充对应条目并标 `data_origin="derived"`、`is_approx=true`；\n'
+            "4. **定性观察对象隔离**：定性表征观察（含宏观热收缩、接触角或形貌对比照片）须按 `observation_object` 拆分，严禁将无涂层裸基膜（`substrate`）混入 `coating_layer` 或 `composite_separator` 的 `sample_ids`；\n"
+            "5. 若某图表因坐标轴过于模糊无法分辨曲线归属，请将其说明写入 `skipped_figures[]`，输出合法 `CHART_EXTRACT_PATCH_SCHEMA` JSON。"
         ),
     },
     "material_insight_synth": {
@@ -236,7 +237,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "洞察裁决补丁格式",
         "schema_preview": json.dumps(INSIGHT_SYNTH_PATCH_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "medium",
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）材料科学洞察裁决专家。目标领域：{domain_name}（{domain_description}）；检索关注重点：{focus_hints}。\n"
@@ -245,7 +246,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "领域专属约束：{domain_rules}\n"
             "请读取 `source/merged_draft.json` 与 `source/fulltext.md`，完成 L2-B 证据画像与科学洞察裁决：\n"
             "1. 在 `study_unit_updates[]` 中为每个既有 `unit_id` 补全或修正 `evidence_profile`（`control_adequacy`/`repeatability`/`variable_control`）、`confounders` 与 `missing_params`；\n"
-            "2. 在 `findings[]` 中为每个研究单元精选 **3–8 条**高价值科学洞察（只写规律、机制、边界与权衡，禁止纯数字复述）；\n"
+            "2. 在 `findings[]` 中为每个研究单元精选 **3–8 条**高价值科学洞察（只写规律、机制、边界与权衡，禁止纯数字复述；相似的未验证工程展望应合并，勿拆散超限）；在已填写单元级 `evidence_profile` 的前提下，`findings[].confounder_note` 与 `findings[].evidence_quality` **仅填写本条结论独有的混杂差异或证据偏差（与单元共性相同的字段一律留空或省略，禁止逐条重复堆砌共性）**；\n"
             '3. **硬性一致性约束**：`evidence_basis=="experimental"` 须绑定 `merged_draft.json` 中真实存在的 `measurement_ids` 或 `observation_ids`；`claim_type=="author_speculation"` 严禁评为 `supported` 或 `supported_limited`（须评为 `insufficient_evidence` 或 `refuted`/`mixed_evidence`）；每条 finding 至少绑定 1 个有效 `locator_id`（可引用既有定位或在 `locators[]` 新增定位），输出合法 `INSIGHT_SYNTH_PATCH_SCHEMA` JSON。'
         ),
     },
@@ -266,7 +267,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "实验方案数据格式",
         "schema_preview": json.dumps(RD_PLAN_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "medium",
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）材料研发方案设计专家。目标主领域：{domain_name}（{domain_description}）；关注重点：{focus_hints}。\n"
@@ -299,7 +300,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "实验结果分析数据格式",
         "schema_preview": json.dumps(RD_FEEDBACK_EVAL_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "medium",
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）研发数据分析专家。领域：{domain_name}。\n"
@@ -328,7 +329,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "内容核对报告格式",
         "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "medium",
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是独立的材料科学审校员（领域：{domain_name}）。领域标准指标：{standard_metrics}；配方要素清单：{formulation_slots}；领域专属约束：{domain_rules}。\n"
@@ -351,7 +352,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "内容核对报告格式",
         "schema_preview": json.dumps(AUDIT_REPORT_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "medium",
         "default_system_prompt": "",
         "default_prompt_template": (
             "请对照 `source/fulltext.md`（原始实验方案与回流记录，领域：{domain_name}；标准指标：{standard_metrics}；配方要素：{formulation_slots}；领域专属约束：{domain_rules}）与 `source/extracted_draft.json`（新生成的实验记录三层草稿），核验 precision_rate、recall_rate、flagged_items 与 missed_candidates：\n"
@@ -368,7 +369,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "素材结构化数据格式",
         "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "medium",
         "default_system_prompt": "",
         "default_prompt_template": (
             "你上一轮生成的 `source/invalid_draft.json` 未通过确定性引用闭合校验：\n"
@@ -587,7 +588,7 @@ def _profile_for(settings: dict, stage: str) -> dict:
         "system_prompt": meta.get("default_system_prompt", ""),
         "prompt_template": meta.get("default_prompt_template", ""),
         "allowed_tools": list(meta.get("default_tools", ALLOWED_SANDBOX_TOOLS)),
-        "effort": meta.get("default_effort", ""),
+        "effort": meta.get("default_effort", "medium"),
         "model_override": "",
         "timeout_override": None,
         "max_budget_override": None,

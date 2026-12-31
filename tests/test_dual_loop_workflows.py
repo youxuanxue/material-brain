@@ -4920,3 +4920,50 @@ def test_library_search_indexes_properties_uncertainty_replicates_and_observatio
     mixed_html = client.get("/library?view=findings&q=综合结论").get_data(as_text=True)
     assert "关联 1 条实测" in mixed_html
     assert "关联 1 条表征观察" in mixed_html
+
+
+def test_default_effort_medium_migration_reset_and_settings_fold(temp_pg):
+    # Fresh init_schema seeds effort == 'medium' and exposes default_effort
+    with db.connect() as conn:
+        profiles = db.load_agent_profiles(conn)
+        assert len(profiles) == 8
+        for key, prof in profiles.items():
+            assert prof["effort"] == "medium", key
+            assert prof["default_effort"] == "medium", key
+
+        # Simulate legacy uncustomized empty effort + a user-customized effort='low'
+        conn.execute(
+            "UPDATE agent_profiles SET effort = '', is_customized = false WHERE agent_key = 'material_extract'"
+        )
+        conn.execute(
+            "UPDATE agent_profiles SET effort = 'low', is_customized = true WHERE agent_key = 'material_audit'"
+        )
+        conn.commit()
+
+        # Re-running idempotent init_schema upgrades uncustomized '' -> 'medium' without clobbering customized 'low'
+        db.init_schema(conn)
+        conn.commit()
+        profiles2 = db.load_agent_profiles(conn)
+        assert profiles2["material_extract"]["effort"] == "medium"
+        assert profiles2["material_audit"]["effort"] == "low"
+
+        # Resetting a customized profile restores effort to 'medium'
+        db.reset_agent_profile(conn, "material_audit", actor="tester")
+        conn.commit()
+        profiles3 = db.load_agent_profiles(conn)
+        assert profiles3["material_audit"]["effort"] == "medium"
+        assert profiles3["material_audit"]["is_customized"] is False
+
+    app = web.create_app()
+    app.config["TESTING"] = True
+    client = app.test_client()
+    login_html = client.get("/login").get_data(as_text=True)
+    client.post(
+        "/login",
+        data={"_csrf": _csrf(login_html), "username": "researcher", "password": "pw-test"},
+    )
+    resp = client.get("/settings?tab=agents&agent=material_extract")
+    assert resp.status_code == 200
+    html = resp.get_data(as_text=True)
+    # Default effort='medium' must NOT force the advanced-override fold open
+    assert '<details class="settings-fold" open>' not in html
