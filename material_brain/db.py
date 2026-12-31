@@ -37,11 +37,13 @@ from .agent import (
 from .openai_runtime import DEFAULT_PROTOCOL, normalize_protocol
 from .schemas import (
     DATA_ORIGIN_LABELS,
+    MEASUREMENT_OBJECT_LABELS,
     humanize_conditions,
     humanize_metric,
     humanize_role,
     infer_data_origin,
     infer_evidence_basis,
+    infer_metric_direction,
     strip_metric_unit_parens,
 )
 
@@ -1719,10 +1721,14 @@ def _confirmed_materials(
         extra_cols = """
                m.three_layer_draft->'study_units' AS study_units,
                m.three_layer_draft->'locators' AS locators,
+               m.three_layer_draft->'test_systems' AS test_systems,
                m.three_layer_draft->'measurements' AS measurements,
                CASE WHEN jsonb_typeof(m.three_layer_draft->'findings') = 'array'
                     THEN jsonb_array_length(m.three_layer_draft->'findings')
-                    ELSE 0 END AS findings_count
+                    ELSE 0 END AS findings_count,
+               CASE WHEN jsonb_typeof(m.three_layer_draft->'observations') = 'array'
+                    THEN jsonb_array_length(m.three_layer_draft->'observations')
+                    ELSE 0 END AS observations_count
         """
     elif view == "findings":
         extra_cols = """
@@ -1731,7 +1737,23 @@ def _confirmed_materials(
                m.three_layer_draft->'findings' AS findings,
                CASE WHEN jsonb_typeof(m.three_layer_draft->'measurements') = 'array'
                     THEN jsonb_array_length(m.three_layer_draft->'measurements')
-                    ELSE 0 END AS measurements_count
+                    ELSE 0 END AS measurements_count,
+               CASE WHEN jsonb_typeof(m.three_layer_draft->'observations') = 'array'
+                    THEN jsonb_array_length(m.three_layer_draft->'observations')
+                    ELSE 0 END AS observations_count
+        """
+    elif view == "observations":
+        extra_cols = """
+               m.three_layer_draft->'study_units' AS study_units,
+               m.three_layer_draft->'locators' AS locators,
+               m.three_layer_draft->'test_systems' AS test_systems,
+               m.three_layer_draft->'observations' AS observations,
+               CASE WHEN jsonb_typeof(m.three_layer_draft->'measurements') = 'array'
+                    THEN jsonb_array_length(m.three_layer_draft->'measurements')
+                    ELSE 0 END AS measurements_count,
+               CASE WHEN jsonb_typeof(m.three_layer_draft->'findings') = 'array'
+                    THEN jsonb_array_length(m.three_layer_draft->'findings')
+                    ELSE 0 END AS findings_count
         """
     else:
         extra_cols = """
@@ -1794,13 +1816,24 @@ def _build_library_base_projection(
     measurement_haystacks: list[str] = []
     finding_rows: list[dict] = []
     finding_haystacks: list[str] = []
+    observation_rows: list[dict] = []
+    observation_haystacks: list[str] = []
     total_measurements = 0
     total_findings = 0
+    total_observations = 0
 
     for row in rows:
         draft = row.get("three_layer_draft") or {}
         raw_units = row["study_units"] if view != "all" else draft.get("study_units")
         raw_locators = row["locators"] if view != "all" else draft.get("locators")
+        raw_test_systems = row.get("test_systems") if view != "all" else draft.get("test_systems")
+        test_systems: dict[str, str] = {}
+        for ts in raw_test_systems or []:
+            if isinstance(ts, dict) and ts.get("system_id"):
+                ts_id = str(ts["system_id"]).strip()
+                ts_name = str(ts.get("name") or ts_id).strip()
+                if ts_id:
+                    test_systems[ts_id] = ts_name
         units: dict[str, dict] = {}
         samples: dict[str, dict] = {}
         for u in raw_units or []:
@@ -1846,6 +1879,14 @@ def _build_library_base_projection(
                     metric_counts[metric_name] += 1
                 unit_text = str(m.get("unit", "")).strip() or extracted_unit
                 data_origin = infer_data_origin(m)
+                m_obj = str(m.get("measurement_object") or "").strip()
+                m_basis = str(m.get("measurement_basis") or "").strip()
+                m_dir = str(m.get("metric_direction") or "").strip() or infer_metric_direction(
+                    metric_name
+                )
+                is_approx = bool(m.get("is_approx"))
+                ts_id = str(m.get("test_system_id") or "").strip()
+                ts_name = test_systems.get(ts_id, ts_id) if ts_id else ""
                 unit = units.get(m.get("unit_id"), {})
                 sample = samples.get(m.get("sample_id"), {})
                 sample_route = str(sample.get("process_route") or "").strip()
@@ -1893,6 +1934,9 @@ def _build_library_base_projection(
                         cond_text,
                         str(m.get("baseline_delta", "")),
                         DATA_ORIGIN_LABELS.get(data_origin, ""),
+                        MEASUREMENT_OBJECT_LABELS.get(m_obj, ""),
+                        m_basis,
+                        ts_name,
                         str(sample.get("name", "")),
                         sample_route,
                         sample_family,
@@ -1932,6 +1976,12 @@ def _build_library_base_projection(
                         "uncertainty": str(m.get("uncertainty") or "").strip(),
                         "replicates": str(m.get("replicates") or "").strip(),
                         "data_origin": data_origin,
+                        "measurement_object": m_obj,
+                        "measurement_basis": m_basis,
+                        "metric_direction": m_dir,
+                        "is_approx": is_approx,
+                        "test_system_id": ts_id,
+                        "test_system_name": ts_name,
                         "baseline_delta": m.get("baseline_delta", ""),
                         "conditions": cond_text,
                         "pages": pages,
@@ -1947,12 +1997,27 @@ def _build_library_base_projection(
                     continue
                 total_findings += 1
                 unit = units.get(f.get("unit_id"), {})
+                applicable_scope = str(f.get("applicable_scope") or "").strip()
+                confounder_note = str(f.get("confounder_note") or "").strip()
+                claim_type = str(f.get("claim_type") or "").strip()
+                evidence_quality = (
+                    dict(f["evidence_quality"])
+                    if isinstance(f.get("evidence_quality"), dict)
+                    else {}
+                )
+                unit_evidence_profile = (
+                    dict(unit["evidence_profile"])
+                    if isinstance(unit.get("evidence_profile"), dict)
+                    else {}
+                )
                 haystack = " ".join(
                     [
                         row["title"],
                         str(f.get("statement", "")),
                         str(f.get("conditions", "")),
                         str(f.get("assessment_rationale", "")),
+                        applicable_scope,
+                        confounder_note,
                         str(unit.get("question", "")),
                     ]
                 ).lower()
@@ -1979,6 +2044,11 @@ def _build_library_base_projection(
                         "evidence_basis": infer_evidence_basis(
                             f, material_type=str(row.get("material_type") or "")
                         ),
+                        "claim_type": claim_type,
+                        "applicable_scope": applicable_scope,
+                        "confounder_note": confounder_note,
+                        "evidence_quality": evidence_quality,
+                        "unit_evidence_profile": unit_evidence_profile,
                         "measurement_count": len(f.get("measurement_ids", [])),
                         "observation_count": len(f.get("observation_ids") or []),
                         "pages": pages,
@@ -1987,15 +2057,79 @@ def _build_library_base_projection(
         else:
             total_findings += int(row.get("findings_count") or 0)
 
+        if view in ("all", "observations"):
+            raw_observations = (
+                row.get("observations") if view != "all" else draft.get("observations")
+            )
+            for obs in raw_observations or []:
+                if not isinstance(obs, dict):
+                    continue
+                total_observations += 1
+                uid = str(obs.get("unit_id") or "").strip()
+                unit = units.get(uid, {})
+                method = str(obs.get("method") or "").strip()
+                obs_obj = str(obs.get("observation_object") or "").strip()
+                sample_names = [
+                    str(samples.get(sid, {}).get("name") or sid).strip()
+                    for sid in (obs.get("sample_ids") or [])
+                    if str(sid).strip()
+                ]
+                summary = str(obs.get("summary") or "").strip()
+                cond_text = humanize_conditions(str(obs.get("conditions") or ""))
+                ts_id = str(obs.get("test_system_id") or "").strip()
+                ts_name = test_systems.get(ts_id, ts_id) if ts_id else ""
+                pages = sorted(
+                    {locators[lid]["page"] for lid in obs.get("locator_ids", []) if lid in locators}
+                )
+                haystack = " ".join(
+                    [
+                        row["title"],
+                        str(unit.get("question", "")),
+                        method,
+                        MEASUREMENT_OBJECT_LABELS.get(obs_obj, ""),
+                        *sample_names,
+                        summary,
+                        cond_text,
+                        ts_name,
+                    ]
+                ).lower()
+                observation_haystacks.append(haystack)
+                observation_rows.append(
+                    {
+                        "material_id": row["material_id"],
+                        "material_title": row["title"],
+                        "material_type": row["material_type"],
+                        "domain_code": row["domain_code"],
+                        "domain_name": row["domain_name"],
+                        "domain_codes": list(row.get("domain_codes") or [row["domain_code"]]),
+                        "domain_names": list(row.get("domain_names") or [row["domain_name"]]),
+                        "unit_id": uid,
+                        "unit_question": unit.get("question", ""),
+                        "observation_id": str(obs.get("observation_id") or "").strip(),
+                        "method": method,
+                        "observation_object": obs_obj,
+                        "sample_names": sample_names,
+                        "summary": summary,
+                        "conditions": cond_text,
+                        "test_system_name": ts_name,
+                        "pages": pages,
+                    }
+                )
+        else:
+            total_observations += int(row.get("observations_count") or 0)
+
     return {
         "measurements": measurement_rows,
         "m_haystacks": measurement_haystacks,
         "findings": finding_rows,
         "f_haystacks": finding_haystacks,
-        "top_metrics": metric_counts.most_common(12) if view != "findings" else [],
-        "top_routes": route_counts.most_common(12) if view != "findings" else [],
+        "observations": observation_rows,
+        "o_haystacks": observation_haystacks,
+        "top_metrics": metric_counts.most_common(12) if view in ("all", "measurements") else [],
+        "top_routes": route_counts.most_common(12) if view in ("all", "measurements") else [],
         "total_measurements": total_measurements,
         "total_findings": total_findings,
+        "total_observations": total_observations,
     }
 
 
@@ -2008,13 +2142,17 @@ def project_library_views(
     process_route: str = "",
     assessment: str = "",
     evidence_basis: str = "",
+    data_origin: str = "",
+    measurement_object: str = "",
+    claim_type: str = "",
+    observation_object: str = "",
     query: str = "",
     view: str = "all",
     page: int | None = None,
     per_page: int | None = None,
 ) -> dict:
     """Project confirmed materials into Science Library views, optionally scoped to one view & page."""
-    if view not in ("all", "measurements", "findings"):
+    if view not in ("all", "measurements", "findings", "observations"):
         view = "all"
 
     conn_info = getattr(conn, "info", None)
@@ -2044,8 +2182,10 @@ def project_library_views(
     q = query.strip().lower()
     route_filter = process_route.strip()
     target_metric = humanize_metric(metric) if metric else ""
+    do_filter = data_origin.strip()
+    mo_filter = measurement_object.strip()
 
-    if not target_metric and not route_filter and not q:
+    if not target_metric and not route_filter and not do_filter and not mo_filter and not q:
         measurement_rows = base["measurements"]
     else:
         measurement_rows = [
@@ -2053,11 +2193,14 @@ def project_library_views(
             for row, hay in zip(base["measurements"], base["m_haystacks"], strict=True)
             if (not target_metric or row["metric"] == target_metric)
             and (not route_filter or row["sample_process_route"] == route_filter)
+            and (not do_filter or row["data_origin"] == do_filter)
+            and (not mo_filter or row["measurement_object"] == mo_filter)
             and (not q or q in hay)
         ]
 
     eb_filter = evidence_basis.strip()
-    if not assessment and not eb_filter and not q:
+    ct_filter = claim_type.strip()
+    if not assessment and not eb_filter and not ct_filter and not q:
         finding_rows = base["findings"]
     else:
         finding_rows = [
@@ -2065,38 +2208,61 @@ def project_library_views(
             for row, hay in zip(base["findings"], base["f_haystacks"], strict=True)
             if (not assessment or row["assessment"] == assessment)
             and (not eb_filter or row["evidence_basis"] == eb_filter)
+            and (not ct_filter or row["claim_type"] == ct_filter)
             and (not q or q in hay)
+        ]
+
+    oo_filter = observation_object.strip()
+    if not oo_filter and not q:
+        observation_rows = base["observations"]
+    else:
+        observation_rows = [
+            row
+            for row, hay in zip(base["observations"], base["o_haystacks"], strict=True)
+            if (not oo_filter or row["observation_object"] == oo_filter) and (not q or q in hay)
         ]
 
     filtered_measurements = len(measurement_rows)
     filtered_findings = len(finding_rows)
+    filtered_observations = len(observation_rows)
     safe_page = 1
     safe_per_page = per_page or 0
     total_pages = 1
     if page is not None and per_page is not None and per_page > 0:
         safe_per_page = max(1, int(per_page))
-        active_total = filtered_findings if view == "findings" else filtered_measurements
+        if view == "findings":
+            active_total = filtered_findings
+        elif view == "observations":
+            active_total = filtered_observations
+        else:
+            active_total = filtered_measurements
         total_pages = max(1, (active_total + safe_per_page - 1) // safe_per_page)
         safe_page = min(max(1, int(page)), total_pages)
         start = (safe_page - 1) * safe_per_page
         end = start + safe_per_page
         if view == "findings":
             finding_rows = finding_rows[start:end]
+        elif view == "observations":
+            observation_rows = observation_rows[start:end]
         elif view == "measurements":
             measurement_rows = measurement_rows[start:end]
         else:
             measurement_rows = measurement_rows[start:end]
             finding_rows = finding_rows[start:end]
+            observation_rows = observation_rows[start:end]
 
     return {
         "measurements": list(measurement_rows),
         "findings": list(finding_rows),
+        "observations": list(observation_rows),
         "top_metrics": base["top_metrics"],
         "top_routes": base["top_routes"],
         "total_measurements": base["total_measurements"],
         "total_findings": base["total_findings"],
+        "total_observations": base["total_observations"],
         "filtered_measurements": filtered_measurements,
         "filtered_findings": filtered_findings,
+        "filtered_observations": filtered_observations,
         "page": safe_page,
         "per_page": safe_per_page,
         "total_pages": total_pages,
