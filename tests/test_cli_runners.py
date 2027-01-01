@@ -41,7 +41,7 @@ def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
     assert settings_obj["sharedServer"] == "off"
     assert settings_obj["customModelsConfig"]["customModels"] == {
         "gemini-4-neon": {
-            "modelName": "gemini-api://tk.example.com/models/gemini-4-neon",
+            "modelName": "gemini-api://models/gemini-4-neon",
             "label": "gemini-4-neon",
         }
     }
@@ -150,6 +150,7 @@ def test_codex_cli_command_config_strict_schema_and_parse(tmp_path: Path, monkey
     )
     assert 'model_provider = "mb_gateway"' in toml_text
     assert 'model = "gpt-6.3-astra"' in toml_text
+    assert 'approval_policy = "never"' in toml_text
     assert 'model_reasoning_effort = "medium"' in toml_text
     assert 'base_url = "https://tk.example.com/v1"' in toml_text
     assert 'env_key = "OPENAI_API_KEY"' in toml_text
