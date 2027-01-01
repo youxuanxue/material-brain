@@ -895,3 +895,81 @@ def test_fast_repair_patch_validate_and_merge():
     assert fnd_map["f1"]["measurement_ids"] == ["m1"]
     assert fnd_map["f_new"]["measurement_ids"] == ["m_added"]
     assert len(merged["observations"]) == 1
+
+    # Edge cases: empty section allowed on locator, invalid evidence_role rejected,
+    # empty/malformed sample_updates ignored, whitespace measurement_id normalized,
+    # stale dedup key refreshed on in-place update, malformed value_num stripped.
+    edge_patch = {
+        "upsert_locators": [
+            {
+                "locator_id": "loc_nosec",
+                "page": 6,
+                "section": "",
+                "quote": "Unsectioned note on page 6.",
+                "evidence_role": "supports",
+            },
+            {
+                "locator_id": "loc_bad_role",
+                "page": 6,
+                "section": "Table 2",
+                "quote": "Invalid role should be ignored.",
+                "evidence_role": "bogus_role",
+            },
+        ],
+        "sample_updates": [
+            {
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "name": "",
+                "role": "   ",
+                "composition": "",
+                "ingredients": [],
+                "process_params": ["malformed"],
+            }
+        ],
+        "upsert_measurements": [
+            {
+                "measurement_id": " m1 ",  # whitespace ID -> normalized to m1
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "热收缩率",
+                "value_text": "43",
+                "unit": "%",
+                "conditions": "140°C 1h",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "value_num": "not-a-number",  # malformed -> stripped
+                "locator_ids": ["loc_nosec"],
+            },
+            {
+                # Old m1 value ("44") re-added as a new measurement must NOT be blocked by stale key
+                "measurement_id": "m_oldval",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "热收缩率",
+                "value_text": "44",
+                "unit": "%",
+                "conditions": "140°C 1h",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "locator_ids": ["loc_nosec"],
+            },
+        ],
+        "remove_measurement_ids": [],
+        "upsert_observations": [],
+        "remove_observation_ids": [],
+        "upsert_findings": [],
+        "remove_finding_ids": [],
+    }
+    edge_merged = schemas.merge_fast_repair_patch(merged, edge_patch)
+    assert schemas.validate_three_layer(edge_merged) == []
+    edge_locs = {loc["locator_id"]: loc for loc in edge_merged["locators"]}
+    assert "loc_nosec" in edge_locs and edge_locs["loc_nosec"]["section"] == ""
+    assert "loc_bad_role" not in edge_locs
+    edge_s1 = next(s for s in edge_merged["study_units"][0]["samples"] if s["sample_id"] == "s1")
+    assert edge_s1["name"] == "Bare PE"
+    assert edge_s1["composition"] == "16 μm PE"
+    edge_meas = {m["measurement_id"]: m for m in edge_merged["measurements"]}
+    assert "m1" in edge_meas and edge_meas["m1"]["value_text"] == "43"
+    assert "value_num" not in edge_meas["m1"]
+    assert "m_oldval" in edge_meas and edge_meas["m_oldval"]["value_text"] == "44"

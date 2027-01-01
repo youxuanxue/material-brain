@@ -372,3 +372,23 @@ def test_settings_http_routes_persist_domain_rules_and_extract_mode(pg_dsn):
     assert omit_resp.status_code == 303
     with db.connect() as conn:
         assert db.load_model_settings(conn, include_secret=False)["extract_mode"] == "single"
+
+
+def test_seed_defaults_syncs_default_effort_for_uncustomized_profiles_only(pg_dsn):
+    with db.connect() as conn:
+        # Simulate legacy DB row with effort='' and is_customized=false
+        conn.execute(
+            "UPDATE agent_profiles SET effort = '', is_customized = false WHERE agent_key = 'material_chart_extract'"
+        )
+        # Simulate user-customized row with effort='high' and is_customized=true
+        conn.execute(
+            "UPDATE agent_profiles SET effort = 'high', is_customized = true WHERE agent_key = 'material_closure_repair'"
+        )
+        conn.commit()
+
+        db.init_schema(conn)
+        conn.commit()
+
+        profiles = db.load_agent_profiles(conn)
+        assert profiles["material_chart_extract"]["effort"] == "low"
+        assert profiles["material_closure_repair"]["effort"] == "high"

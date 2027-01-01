@@ -2889,19 +2889,20 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
             continue
         lid = str(raw_loc.get("locator_id") or "").strip()
         page = raw_loc.get("page")
-        sec = str(raw_loc.get("section") or "").strip()
-        quote = str(raw_loc.get("quote") or "").strip()
+        quote = raw_loc.get("quote")
+        role = raw_loc.get("evidence_role")
         if (
             not lid
-            or not isinstance(page, int)
-            or isinstance(page, bool)
+            or type(page) is not int
             or page < 1
-            or not sec
-            or not quote
+            or not isinstance(quote, str)
+            or not quote.strip()
+            or role not in EVIDENCE_ROLES
         ):
             continue
         loc_copy = copy.deepcopy(raw_loc)
         loc_copy["locator_id"] = lid
+        loc_copy["section"] = raw_loc["section"] if isinstance(raw_loc.get("section"), str) else ""
         if lid in loc_idx_by_id:
             doc["locators"][loc_idx_by_id[lid]] = loc_copy
         else:
@@ -2909,7 +2910,7 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
             doc["locators"].append(loc_copy)
     existing_locator_ids = set(loc_idx_by_id.keys())
 
-    # 2) Patch sample fields in-place
+    # 2) Patch sample fields in-place (guard against empty/malformed values)
     for upd in patch.get("sample_updates") or []:
         if not isinstance(upd, dict):
             continue
@@ -2918,9 +2919,34 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
         target = sample_by_key.get((uid, sid))
         if target is None:
             continue
-        for field in ("name", "role", "composition", "ingredients", "process_params"):
-            if field in upd and upd[field] is not None:
-                target[field] = copy.deepcopy(upd[field])
+        for field in ("name", "role", "composition"):
+            val = upd.get(field)
+            if isinstance(val, str) and val.strip():
+                target[field] = val.strip()
+        ings = upd.get("ingredients")
+        if (
+            isinstance(ings, list)
+            and ings
+            and all(
+                isinstance(it, dict) and isinstance(it.get("name"), str) and it["name"].strip()
+                for it in ings
+            )
+        ):
+            target["ingredients"] = copy.deepcopy(ings)
+        procs = upd.get("process_params")
+        if (
+            isinstance(procs, list)
+            and procs
+            and all(
+                isinstance(it, dict)
+                and isinstance(it.get("param"), str)
+                and it["param"].strip()
+                and isinstance(it.get("value_text"), str)
+                and it["value_text"].strip()
+                for it in procs
+            )
+        ):
+            target["process_params"] = copy.deepcopy(procs)
 
     # 3) Apply removals
     rem_m = {
@@ -2999,10 +3025,31 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
             not isinstance(ts_id, str) or (ts_id.strip() and ts_id not in test_system_ids)
         ):
             m.pop("test_system_id", None)
+        if "value_num" in m and not (
+            m["value_num"] is None
+            or (isinstance(m["value_num"], (int, float)) and not isinstance(m["value_num"], bool))
+        ):
+            m.pop("value_num", None)
+        if "is_approx" in m and not isinstance(m["is_approx"], bool):
+            m.pop("is_approx", None)
+        for k in (
+            "unit",
+            "conditions",
+            "baseline_delta",
+            "uncertainty",
+            "replicates",
+            "measurement_basis",
+        ):
+            if k in m and not isinstance(m[k], str):
+                m.pop(k, None)
 
         mid = str(m.get("measurement_id") or "").strip()
         if mid and mid in meas_idx_by_id:
+            m["measurement_id"] = mid
             doc["measurements"][meas_idx_by_id[mid]] = m
+            existing_meas_keys = {
+                _meas_dedup_key(x) for x in doc["measurements"] if isinstance(x, dict)
+            }
         else:
             key = _meas_dedup_key(m)
             if key in existing_meas_keys:
@@ -3054,8 +3101,12 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
         ):
             obs.pop("test_system_id", None)
 
+        if "conditions" in obs and not isinstance(obs["conditions"], str):
+            obs.pop("conditions", None)
+
         oid = str(obs.get("observation_id") or "").strip()
         if oid and oid in obs_idx_by_id:
+            obs["observation_id"] = oid
             doc["observations"][obs_idx_by_id[oid]] = obs
         else:
             obs["observation_id"] = _alloc_patch_id(oid, "O_fix_", existing_observation_ids)
@@ -3133,8 +3184,13 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
             else:
                 fnd.pop("evidence_quality", None)
 
+        for k in ("conditions", "assessment_rationale", "applicable_scope", "confounder_note"):
+            if k in fnd and not isinstance(fnd[k], str):
+                fnd.pop(k, None)
+
         fid = str(fnd.get("finding_id") or "").strip()
         if fid and fid in fnd_idx_by_id:
+            fnd["finding_id"] = fid
             doc["findings"][fnd_idx_by_id[fid]] = fnd
         else:
             fnd["finding_id"] = _alloc_patch_id(fid, "F_fix_", existing_finding_ids)

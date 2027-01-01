@@ -842,7 +842,7 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_TIMEOUT",
                 f"Agent 执行超时（>{timeout_total:g}s）",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             )
         headers = {
             "Content-Type": "application/json",
@@ -871,7 +871,7 @@ def _post_json(
                     resp,
                     deadline=deadline,
                     timeout_total=timeout_total,
-                    failed_provenance=failed_provenance,
+                    failed_provenance=_current_failed_prov(),
                     stream_lines=accept_sse,
                 )
         except urllib.error.HTTPError as exc:
@@ -884,7 +884,7 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_FAILED",
                 f"HTTP {code}{': ' + detail if detail else ''}",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
         except TimeoutError as exc:
             last_exc = exc
@@ -901,7 +901,7 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_TIMEOUT",
                 timeout_msg,
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
@@ -919,7 +919,7 @@ def _post_json(
                 raise _make_agent_error(
                     "AGENT_TIMEOUT",
                     timeout_msg,
-                    failed_provenance=failed_provenance,
+                    failed_provenance=_current_failed_prov(),
                 ) from None
             last_exc = exc
             if _is_transient_transport_error(exc) and attempt < TRANSPORT_MAX_RETRIES:
@@ -930,7 +930,7 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_FAILED",
                 f"网络请求失败: {_redact_secret(str(exc.reason or exc), api_key)[:320]}",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
         except Exception as exc:
             if exc.__class__.__name__ == "AgentExecutionError":
@@ -944,14 +944,14 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_FAILED",
                 f"网络传输异常: {_redact_secret(str(exc), api_key)[:320]}",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
 
         if len(raw) > MAX_OUTPUT_BYTES:
             raise _make_agent_error(
                 "AGENT_OUTPUT_LIMIT",
                 "Agent 响应超过 4 MB 安全限额",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             )
 
         stripped_prefix = raw.lstrip()[:16]
@@ -966,13 +966,13 @@ def _post_json(
                 raise _make_agent_error(
                     "AGENT_INVALID_JSON",
                     f"Gemini SSE 流返回非合法 JSON: {exc}",
-                    failed_provenance=failed_provenance,
+                    failed_provenance=_current_failed_prov(),
                 ) from None
             if not events:
                 raise _make_agent_error(
                     "AGENT_INVALID_JSON",
                     "Gemini SSE 流未返回任何数据事件",
-                    failed_provenance=failed_provenance,
+                    failed_provenance=_current_failed_prov(),
                 )
             merged = _merge_gemini_sse_events(events)
             if _is_truncated_gemini_sse(merged):
@@ -997,20 +997,20 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_INVALID_JSON",
                 f"模型接口返回非合法 JSON: {exc}",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
         if not isinstance(parsed, dict):
             raise _make_agent_error(
                 "AGENT_INVALID_JSON",
                 "模型接口返回的 JSON 顶层不是对象",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             )
         return parsed
 
     raise _make_agent_error(
         "AGENT_FAILED",
         f"网络请求失败: {_redact_secret(str(last_exc), api_key)[:320]}",
-        failed_provenance=failed_provenance,
+        failed_provenance=_current_failed_prov(),
     )
 
 

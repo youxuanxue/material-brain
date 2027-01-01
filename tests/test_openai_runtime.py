@@ -2001,7 +2001,7 @@ def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage(m
     )
     assert out_nb == {"ok": True}
     assert len(nb_pf_opener.requests) == 2
-    # open_timeout must be clamped to SSE_TTFB_TIMEOUT_SECONDS (90s) when stage timeout=300s
+    # open_timeout must be clamped to SSE_TTFB_TIMEOUT_SECONDS (150s) when stage timeout=300s
     assert nb_pf_opener.requests[0]["timeout"] == openai_runtime.SSE_TTFB_TIMEOUT_SECONDS
 
     # WHATWG SSE line splitting: literal U+2028/U+2029 inside JSON, UTF-8 BOM, CRLF, and multi-line data:
@@ -2213,6 +2213,42 @@ def test_gemini_truncated_sse_retry_accumulates_usage(monkeypatch):
     assert fp["usage"]["input_tokens"] == 3000
     assert fp["usage"]["output_tokens"] == 900
 
+    # Attempt 1 truncated SSE followed by Attempt 2 HTTPError(500) must still preserve Attempt 1 usage
+    http_500 = urllib.error.HTTPError(
+        "https://gemini.example.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+        500,
+        "Internal Server Error",
+        hdrs=None,
+        fp=io.BytesIO(b'{"error":{"message":"backend hiccup"}}'),
+    )
+    opener_mixed = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(sse_trunc, headers={"Content-Type": "text/event-stream"}),
+            http_500,
+        ]
+    )
+    with pytest.raises(agent.AgentExecutionError, match="HTTP 500") as mixed_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "extract",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-test",
+            proxy_url="",
+            timeout=300,
+            budget=1.0,
+            tools=["Read"],
+            effort="medium",
+            system_prompt="",
+            opener_factory=lambda _p: opener_mixed,
+        )
+    fp_mixed = mixed_exc.value.failed_provenance
+    assert isinstance(fp_mixed, dict)
+    assert fp_mixed["usage"]["input_tokens"] == 1000
+    assert fp_mixed["usage"]["output_tokens"] == 300
+
 
 def test_max_tokens_downgrades_effort_to_low_and_avoids_identical_retry(monkeypatch):
     def _setup(wd: Path) -> None:
@@ -2368,3 +2404,51 @@ def test_max_tokens_downgrades_effort_to_low_and_avoids_identical_retry(monkeypa
         {"model": "gemini-helium", "effort": "low"},
     ]
     assert prov_3["model"] == "gemini-helium"
+
+    # Case 4: two endpoints at effort='medium', max_attempts=3 -> ep1 downgrades medium->low then dead,
+    # ep2 receives fresh effort='medium' (per-endpoint downgrade does not leak across endpoints)
+    calls_4: list[dict] = []
+
+    def _fake_invoke_4(executable, prompt_builder, schema, sandbox_setup, **kwargs):
+        calls_4.append({"model": kwargs["model"], "effort": kwargs["effort"]})
+        if kwargs["model"] == "gemini-4-neon":
+            raise agent.AgentExecutionError(
+                "AGENT_INVALID_JSON",
+                "Agent 未返回合法 JSON 结构化结果: Unterminated string [finishReason=MAX_TOKENS]",
+            )
+        return (
+            {
+                "subtype": "success",
+                "is_error": False,
+                "usage": {"input_tokens": 500, "output_tokens": 80000},
+                "_protocol": "gemini_v1beta",
+            },
+            {"ok": True},
+            "prompt",
+            "exec-4",
+            "2027-01-01T00:00:00+00:00",
+            100,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_invoke_4)
+    settings_4 = {
+        **settings_1,
+        "max_attempts": 3,
+        "endpoints": settings_3["endpoints"],
+    }
+    out_4, prov_4 = agent.invoke_claude_sandbox(
+        "extract",
+        {"type": "object"},
+        _setup,
+        settings_4,
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert out_4 == {"ok": True}
+    assert calls_4 == [
+        {"model": "gemini-4-neon", "effort": "medium"},
+        {"model": "gemini-4-neon", "effort": "low"},
+        {"model": "gemini-helium", "effort": "medium"},
+    ]
+    assert prov_4["model"] == "gemini-helium"
+    assert prov_4["effort"] == "medium"
