@@ -41,7 +41,7 @@ def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
     assert settings_obj["sharedServer"] == "off"
     assert settings_obj["customModelsConfig"]["customModels"] == {
         "gemini-4-neon": {
-            "modelName": "gemini-api://tk.example.com/models/gemini-4-neon",
+            "modelName": "gemini-api://models/gemini-4-neon",
             "label": "gemini-4-neon",
         }
     }
@@ -90,6 +90,34 @@ def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
     assert "--disable-slash-commands" in cmd
     assert cmd[cmd.index("--settings") + 1] == str(settings_path)
     assert cmd[cmd.index("--effort") + 1] == "low"
+
+    cmd_default = cli_runners.build_agy_command(
+        "/opt/homebrew/bin/agy",
+        "models/gemini-4-neon",
+        "extract paper",
+        schema_path,
+        settings_path,
+        timeout=300,
+        effort="",
+    )
+    assert cmd_default[cmd_default.index("--effort") : cmd_default.index("--effort") + 2] == [
+        "--effort",
+        "medium",
+    ]
+
+    cmd_high = cli_runners.build_agy_command(
+        "/opt/homebrew/bin/agy",
+        "models/gemini-4-neon",
+        "extract paper",
+        schema_path,
+        settings_path,
+        timeout=300,
+        effort="high",
+    )
+    assert cmd_high[cmd_high.index("--effort") : cmd_high.index("--effort") + 2] == [
+        "--effort",
+        "high",
+    ]
 
     # Success envelope parsing + cache_read_tokens normalization
     ok_payload = json.dumps(
@@ -150,6 +178,7 @@ def test_codex_cli_command_config_strict_schema_and_parse(tmp_path: Path, monkey
     )
     assert 'model_provider = "mb_gateway"' in toml_text
     assert 'model = "gpt-6.3-astra"' in toml_text
+    assert 'approval_policy = "never"' in toml_text
     assert 'model_reasoning_effort = "medium"' in toml_text
     assert 'base_url = "https://tk.example.com/v1"' in toml_text
     assert 'env_key = "OPENAI_API_KEY"' in toml_text

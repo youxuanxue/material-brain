@@ -8,7 +8,6 @@ import os
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 _CHILD_ENV_ALLOWLIST = (
     "PATH",
@@ -87,12 +86,8 @@ def normalize_gemini_base_url(endpoint: str) -> str:
     return base
 
 
-def _gemini_api_model_uri(endpoint: str, clean_model: str) -> str:
-    norm_base = normalize_gemini_base_url(endpoint)
-    parsed = urlsplit(norm_base)
-    host_path = f"{parsed.netloc}{parsed.path}".rstrip("/")
-    target = host_path or norm_base
-    return f"gemini-api://{target}/models/{clean_model}"
+def _gemini_api_model_uri(clean_model: str) -> str:
+    return f"gemini-api://models/{clean_model}"
 
 
 def prepend_system_prompt(prompt: str, system_prompt: str) -> str:
@@ -265,6 +260,7 @@ def strip_optional_nulls(data: Any, orig_schema: Any) -> Any:
 
 def build_agy_settings(endpoint: str, model: str, work_dir: Path) -> dict[str, Any]:
     """Build session-scoped read-only & gateway BYOK settings for ``agy --settings``."""
+    _ = endpoint  # Gateway routing is configured via GOOGLE_GEMINI_BASE_URL in build_agy_env.
     clean_model = strip_gemini_model_prefix(model)
     return {
         "modelProvider": "gemini",
@@ -276,7 +272,7 @@ def build_agy_settings(endpoint: str, model: str, work_dir: Path) -> dict[str, A
         "customModelsConfig": {
             "customModels": {
                 clean_model: {
-                    "modelName": _gemini_api_model_uri(endpoint, clean_model),
+                    "modelName": _gemini_api_model_uri(clean_model),
                     "label": clean_model,
                 }
             }
@@ -343,7 +339,7 @@ def build_agy_command(
         "--settings",
         str(settings_path),
     ]
-    eff = (effort or "").strip().lower()
+    eff = (effort or "").strip().lower() or "medium"
     if eff in _VALID_CLI_EFFORTS:
         cmd.extend(["--effort", eff])
     return cmd
@@ -456,6 +452,7 @@ def render_codex_config_toml(endpoint: str, model: str, *, effort: str = "") -> 
     lines = [
         'model_provider = "mb_gateway"',
         f"model = {json.dumps(model)}",
+        'approval_policy = "never"',
     ]
     eff = (effort or "").strip().lower()
     if eff in _VALID_CLI_EFFORTS:
