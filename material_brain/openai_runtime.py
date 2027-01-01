@@ -34,14 +34,25 @@ from typing import Any
 from uuid import uuid4
 
 DEFAULT_PROTOCOL = "auto"
-ALLOWED_PROTOCOLS = ("auto", "openai_responses", "openai_chat", "gemini_v1beta", "anthropic_cli")
+ALLOWED_PROTOCOLS = (
+    "auto",
+    "anthropic_cli",
+    "agy_cli",
+    "codex_cli",
+    "openai_responses",
+    "openai_chat",
+    "gemini_v1beta",
+)
 PROTOCOL_LABELS = {
-    "auto": "自动识别（Claude 走 CLI，Gemini 走 v1beta，其余走 Responses）",
-    "openai_responses": "OpenAI Responses (/v1/responses)",
-    "openai_chat": "OpenAI Chat (/v1/chat/completions)",
-    "gemini_v1beta": "Google Gemini 原生 (/v1beta/models/...:streamGenerateContent)",
-    "anthropic_cli": "Claude CLI (/v1/messages)",
+    "auto": "自动配对（Claude→claude CLI，Gemini→agy CLI，GPT→codex CLI）",
+    "anthropic_cli": "Claude CLI (claude -p)",
+    "agy_cli": "Antigravity CLI (agy -p · Gemini)",
+    "codex_cli": "Codex CLI (codex exec · GPT)",
+    "openai_responses": "OpenAI Responses HTTP (/v1/responses)",
+    "openai_chat": "OpenAI Chat HTTP (/v1/chat/completions)",
+    "gemini_v1beta": "Google Gemini HTTP (/v1beta/...:streamGenerateContent)",
 }
+_CODEX_MODEL_RE = re.compile(r"^(?:gpt(?:[-.\d]|$)|o[134](?:[-.\d]|$)|codex)")
 
 MAX_OUTPUT_BYTES = 4_000_000
 MAX_ERROR_BODY_BYTES = 8_192
@@ -92,7 +103,7 @@ def _strip_gemini_model_prefix(model: str) -> str:
 
 
 def resolve_endpoint_protocol(protocol: str | None, model: str) -> str:
-    """Resolve effective wire protocol; in ``auto`` mode, ``claude*`` -> CLI, ``gemini*`` -> v1beta, others -> Responses."""
+    """Resolve effective wire protocol; in ``auto`` mode, pair Claude->claude, Gemini->agy, GPT/o*->codex, others->Responses."""
     proto = normalize_protocol(protocol)
     if proto != "auto":
         return proto
@@ -100,7 +111,9 @@ def resolve_endpoint_protocol(protocol: str | None, model: str) -> str:
     if m_low.startswith("claude"):
         return "anthropic_cli"
     if _strip_gemini_model_prefix(model).lower().startswith("gemini"):
-        return "gemini_v1beta"
+        return "agy_cli"
+    if _CODEX_MODEL_RE.match(m_low):
+        return "codex_cli"
     return "openai_responses"
 
 
