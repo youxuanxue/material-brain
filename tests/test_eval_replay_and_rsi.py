@@ -572,9 +572,25 @@ def test_freeze_replay_dry_run_stubbed_and_never_writes_materials(temp_pg, tmp_p
                         "flagged_items": [],
                         "missed_candidates": [],
                     },
-                    {"stage": stage, "total_cost_usd": 0.0123},
+                    {
+                        "stage": stage,
+                        "total_cost_usd": 0.0123,
+                        "usage": {
+                            "input_tokens": 1200,
+                            "output_tokens": 300,
+                            "cache_read_input_tokens": 400,
+                        },
+                    },
                 )
-            return copy.deepcopy(gold_doc), {"stage": stage, "total_cost_usd": 0.0456}
+            return copy.deepcopy(gold_doc), {
+                "stage": stage,
+                "total_cost_usd": 0.0456,
+                "usage": {
+                    "input_tokens": 4500,
+                    "output_tokens": 1100,
+                    "cache_read_input_tokens": 1000,
+                },
+            }
 
         # Verify _apply_model_override_in_memory clears per-stage profile model_override
         overridden = eval_replay._apply_model_override_in_memory(
@@ -608,7 +624,12 @@ def test_freeze_replay_dry_run_stubbed_and_never_writes_materials(temp_pg, tmp_p
         assert live_report["dry_run"] is False
         assert live_report["summary"]["mean_score"] == 1.0
         assert live_report["summary"]["total_cost_usd"] == pytest.approx(0.0579)
+        assert live_report["summary"]["total_input_tokens"] == 5700
+        assert live_report["summary"]["total_output_tokens"] == 1400
+        assert live_report["summary"]["total_cache_read_tokens"] == 1400
         assert live_report["comparison"]["cost_usd_delta"] == pytest.approx(0.0579)
+        assert live_report["comparison"]["input_tokens_delta"] == 5700
+        assert live_report["comparison"]["output_tokens_delta"] == 1400
         assert seen_settings and seen_settings[0]["model"] == "stub-model"
         assert cand_out.is_file()
 
@@ -933,3 +954,136 @@ def test_cli_subcommands_and_skill_contract():
         "gh pr merge",
     ):
         assert required_token in skill_text
+
+
+def test_cross_lingual_subscript_and_measurement_fingerprint_sample_matching():
+    # 1) Bilingual + Unicode subscript names + powder-vs-separator isolation (paper-111 pattern)
+    gold_samples_111 = [
+        {"sample_id": "G1", "name": "Bare PE separator", "composition": "Bare PE"},
+        {"sample_id": "G2", "name": "Al(OH)₃-composite separator", "composition": "Al(OH)3 + PE"},
+        {"sample_id": "G3", "name": "Mg(OH)₂-composite separator", "composition": "Mg(OH)2 + PE"},
+        {"sample_id": "G4", "name": "Al(OH)₃ powder", "composition": "Al(OH)3 powder"},
+        {"sample_id": "G5", "name": "Mg(OH)₂ powder", "composition": "Mg(OH)2 powder"},
+    ]
+    cand_samples_111 = [
+        {"sample_id": "C1", "name": "裸PE隔膜", "composition": "纯PE基膜"},
+        {"sample_id": "C2", "name": "Al(OH)3复合隔膜", "composition": "Al(OH)3涂覆PE隔膜"},
+        {"sample_id": "C3", "name": "Mg(OH)2复合隔膜", "composition": "Mg(OH)2涂覆PE隔膜"},
+        {"sample_id": "C4", "name": "Al(OH)3粉体", "composition": "Al(OH)3原料粉体"},
+        {"sample_id": "C5", "name": "Mg(OH)2粉体", "composition": "Mg(OH)2原料粉体"},
+    ]
+    mapping_111, matched_111 = eval_replay._match_samples(cand_samples_111, gold_samples_111)
+    assert matched_111 == 5
+    assert mapping_111 == {"C1": "G1", "C2": "G2", "C3": "G3", "C4": "G4", "C5": "G5"}
+
+    # Powder sample must NOT match separator even if only powder & separator exist
+    m_conflict, cnt_conflict = eval_replay._match_samples(
+        [{"sample_id": "CP", "name": "Al(OH)3粉体", "composition": "Al(OH)3粉体"}],
+        [{"sample_id": "GS", "name": "Al(OH)₃-composite separator", "composition": "Al(OH)3 PE"}],
+    )
+    assert cnt_conflict == 0
+    assert m_conflict == {}
+
+    # Distinct substances sharing boilerplate qualifiers must NOT match
+    _, cnt_en_diff = eval_replay._match_samples(
+        [{"sample_id": "C1", "name": "Al2O3 composite separator", "composition": ""}],
+        [{"sample_id": "G1", "name": "SiO2 composite separator", "composition": ""}],
+    )
+    assert cnt_en_diff == 0
+
+    # Pure Chinese substance tokens are preserved and prevent false cross-matches
+    _, cnt_zh_diff = eval_replay._match_samples(
+        [{"sample_id": "C1", "name": "二氧化硅复合隔膜", "composition": ""}],
+        [{"sample_id": "G1", "name": "氧化铝复合隔膜", "composition": ""}],
+    )
+    assert cnt_zh_diff == 0
+
+    _, cnt_zh_same = eval_replay._match_samples(
+        [{"sample_id": "C1", "name": "二氧化硅复合隔膜", "composition": ""}],
+        [{"sample_id": "G1", "name": "二氧化硅涂覆隔膜", "composition": ""}],
+    )
+    assert cnt_zh_same == 1
+
+    # Percent-terminated units (wt%, vol%) must be extracted and matched cross-lingually
+    wt_sample_zh = {"sample_id": "C1", "name": "5 wt% Al2O3 涂覆隔膜", "composition": ""}
+    wt_sample_en = {"sample_id": "G1", "name": "5 wt% Al2O3 coated separator", "composition": ""}
+    assert "5wt%" in eval_replay._extract_sample_tokens(wt_sample_zh)
+    assert "5wt%" in eval_replay._extract_sample_tokens(wt_sample_en)
+    _, cnt_wt = eval_replay._match_samples([wt_sample_zh], [wt_sample_en])
+    assert cnt_wt == 1
+
+    # Distinct numeric-unit variants (40 nm vs 530 nm) must NOT cross-match even alone
+    _, cnt_size_diff = eval_replay._match_samples(
+        [{"sample_id": "C1", "name": "40 nm SiO2复合隔膜", "composition": ""}],
+        [{"sample_id": "G1", "name": "Composite separator (530 nm SiO₂)", "composition": ""}],
+    )
+    assert cnt_size_diff == 0
+
+    # 2) Size-distinguished SiO2 composite separators (paper-106 pattern)
+    gold_samples_106 = [
+        {"sample_id": "G1", "name": "Pristine PE separator (Tonen)", "composition": "PE"},
+        {
+            "sample_id": "G2",
+            "name": "Composite separator (40 nm SiO₂)",
+            "composition": "40 nm SiO2",
+        },
+        {
+            "sample_id": "G3",
+            "name": "Composite separator (530 nm SiO₂)",
+            "composition": "530 nm SiO2",
+        },
+    ]
+    cand_samples_106 = [
+        {"sample_id": "C1", "name": "裸PE隔膜 (Tonen)", "composition": "聚乙烯基膜"},
+        {"sample_id": "C2", "name": "40 nm SiO2复合隔膜", "composition": "40 nm二氧化硅涂层"},
+        {"sample_id": "C3", "name": "530 nm SiO2复合隔膜", "composition": "530 nm二氧化硅涂层"},
+    ]
+    mapping_106, matched_106 = eval_replay._match_samples(cand_samples_106, gold_samples_106)
+    assert matched_106 == 3
+    assert mapping_106 == {"C1": "G1", "C2": "G2", "C3": "G3"}
+
+    # 3) Completely opaque sample names resolved via measurement-value fingerprint fallback
+    gold_doc = _sample_gold_doc()
+    cand_doc = copy.deepcopy(gold_doc)
+    cand_doc["study_units"][0]["samples"][0]["name"] = "样品甲"
+    cand_doc["study_units"][0]["samples"][0]["composition"] = "未知配方A"
+    cand_doc["study_units"][0]["samples"][0]["ingredients"] = []
+    cand_doc["study_units"][0]["samples"][1]["name"] = "样品乙"
+    cand_doc["study_units"][0]["samples"][1]["composition"] = "未知配方B"
+    cand_doc["study_units"][0]["samples"][1]["ingredients"] = []
+    # Add a second measurement to S2 so both S1 and S2 have >= 2 fingerprint measurements
+    extra_g = {
+        "measurement_id": "M3",
+        "unit_id": "U1",
+        "sample_id": "S2",
+        "metric": "孔隙率",
+        "value_text": "42.0",
+        "value_num": 42.0,
+        "unit": "%",
+        "conditions": "25°C",
+        "data_origin": "table_measured",
+        "measurement_object": "substrate",
+        "measurement_basis": "正丁醇法",
+        "locator_ids": ["L1"],
+    }
+    extra_g2 = {
+        "measurement_id": "M4",
+        "unit_id": "U1",
+        "sample_id": "S2",
+        "metric": "隔膜总厚度",
+        "value_text": "20.0",
+        "value_num": 20.0,
+        "unit": "μm",
+        "conditions": "25°C",
+        "data_origin": "table_measured",
+        "measurement_object": "substrate",
+        "measurement_basis": "测厚仪",
+        "locator_ids": ["L1"],
+    }
+    gold_doc["measurements"].extend([extra_g, extra_g2])
+    cand_doc["measurements"].extend([copy.deepcopy(extra_g), copy.deepcopy(extra_g2)])
+
+    scored = eval_replay.score_extraction_against_gold(cand_doc, gold_doc)
+    assert scored["sample_f1"] == 1.0
+    assert scored["measurement_f1"] == 1.0
+    assert scored["recall_floor_ok"] is True
