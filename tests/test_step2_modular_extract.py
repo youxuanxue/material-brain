@@ -761,3 +761,215 @@ def test_fast_and_instruction_fallback_to_single_and_patch_invalid_errors(tmp_pa
 
     with pytest.raises(agent.AgentExecutionError, match="INSIGHT_PATCH_INVALID"):
         agent.run_material_pipeline(pdf_material, domain_info, settings, runner=_bad_insight_runner)
+
+
+def test_fast_repair_patch_validate_and_merge():
+    base = _base_doc()
+    base["measurements"].append(
+        {
+            "measurement_id": "m2",
+            "unit_id": "u1",
+            "sample_id": "s2",
+            "metric": "热收缩率",
+            "value_text": "8",
+            "unit": "%",
+            "conditions": "140°C 1h",
+            "baseline_delta": "-37%",
+            "data_origin": "table_measured",
+            "locator_ids": ["loc1"],
+        }
+    )
+    base["findings"][0]["measurement_ids"] = ["m1", "m2"]
+    base_snapshot = copy.deepcopy(base)
+
+    # Validation rejects missing keys / bad types
+    assert schemas.validate_fast_repair_patch("not-a-dict")
+    assert any("upsert_measurements" in e for e in schemas.validate_fast_repair_patch({}))
+
+    patch = {
+        "upsert_locators": [
+            {
+                "locator_id": "loc1",  # in-place update existing locator page
+                "page": 2,
+                "section": "Table 1 (updated)",
+                "quote": "Bare PE showed 44% shrinkage at 140°C.",
+                "evidence_role": "supports",
+            },
+            {
+                "locator_id": "loc_new",
+                "page": 5,
+                "section": "Fig. 4",
+                "quote": "SEM confirmed uniform coating.",
+                "evidence_role": "supports",
+            },
+        ],
+        "sample_updates": [
+            {
+                "unit_id": "u1",
+                "sample_id": "s2",
+                "composition": "16 μm PE + 2 μm Al2O3",
+            }
+        ],
+        "upsert_measurements": [
+            {
+                "measurement_id": "m1",  # in-place replace existing m1
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "热收缩率",
+                "value_text": "44",
+                "unit": "%",
+                "conditions": "140°C 1h",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "locator_ids": ["loc1"],
+            },
+            {
+                "measurement_id": "m_added",  # brand-new measurement
+                "unit_id": "u1",
+                "sample_id": "s2",
+                "metric": "离子电导率",
+                "value_text": "1.25",
+                "unit": "mS/cm",
+                "conditions": "25°C",
+                "baseline_delta": "+0.3",
+                "data_origin": "table_measured",
+                "locator_ids": ["loc_new"],
+            },
+        ],
+        "remove_measurement_ids": ["m2"],  # must also prune m2 from f1.measurement_ids
+        "upsert_observations": [
+            {
+                "observation_id": "o_new",
+                "unit_id": "u1",
+                "sample_ids": ["s2"],
+                "method": "SEM",
+                "summary": "涂层均匀致密",
+                "locator_ids": ["loc_new"],
+            }
+        ],
+        "remove_observation_ids": [],
+        "upsert_findings": [
+            {
+                "finding_id": "f_new",
+                "unit_id": "u1",
+                "relation_to_l1": "supports",
+                "statement": "陶瓷涂层提升离子电导率。",
+                "conditions": "25°C",
+                "assessment": "supported",
+                "assessment_rationale": "EIS 实测支撑",
+                "evidence_basis": "experimental",
+                "measurement_ids": ["m_added", "m2"],  # m2 was removed -> pruned
+                "locator_ids": ["loc_new"],
+            }
+        ],
+        "remove_finding_ids": [],
+    }
+    patch_snapshot = copy.deepcopy(patch)
+
+    assert schemas.validate_fast_repair_patch(patch) == []
+    merged = schemas.merge_fast_repair_patch(base, patch)
+
+    # Inputs untouched & closure valid
+    assert base == base_snapshot
+    assert patch == patch_snapshot
+    assert schemas.validate_three_layer(merged) == []
+
+    # Locator loc1 updated in-place and loc_new added
+    loc_map = {loc["locator_id"]: loc for loc in merged["locators"]}
+    assert loc_map["loc1"]["page"] == 2
+    assert "loc_new" in loc_map
+
+    # Sample s2 updated while s1 untouched
+    samples = {s["sample_id"]: s for s in merged["study_units"][0]["samples"]}
+    assert samples["s2"]["composition"] == "16 μm PE + 2 μm Al2O3"
+    assert samples["s1"]["composition"] == "16 μm PE"
+
+    # m1 replaced in-place, m2 removed, m_added appended
+    meas_map = {m["measurement_id"]: m for m in merged["measurements"]}
+    assert meas_map["m1"]["value_text"] == "44"
+    assert "m2" not in meas_map
+    assert "m_added" in meas_map
+
+    # Dangling m2 pruned from both existing f1 and new f_new
+    fnd_map = {f["finding_id"]: f for f in merged["findings"]}
+    assert fnd_map["f1"]["measurement_ids"] == ["m1"]
+    assert fnd_map["f_new"]["measurement_ids"] == ["m_added"]
+    assert len(merged["observations"]) == 1
+
+    # Edge cases: empty section allowed on locator, invalid evidence_role rejected,
+    # empty/malformed sample_updates ignored, whitespace measurement_id normalized,
+    # stale dedup key refreshed on in-place update, malformed value_num stripped.
+    edge_patch = {
+        "upsert_locators": [
+            {
+                "locator_id": "loc_nosec",
+                "page": 6,
+                "section": "",
+                "quote": "Unsectioned note on page 6.",
+                "evidence_role": "supports",
+            },
+            {
+                "locator_id": "loc_bad_role",
+                "page": 6,
+                "section": "Table 2",
+                "quote": "Invalid role should be ignored.",
+                "evidence_role": "bogus_role",
+            },
+        ],
+        "sample_updates": [
+            {
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "name": "",
+                "role": "   ",
+                "composition": "",
+                "ingredients": [],
+                "process_params": ["malformed"],
+            }
+        ],
+        "upsert_measurements": [
+            {
+                "measurement_id": " m1 ",  # whitespace ID -> normalized to m1
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "热收缩率",
+                "value_text": "43",
+                "unit": "%",
+                "conditions": "140°C 1h",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "value_num": "not-a-number",  # malformed -> stripped
+                "locator_ids": ["loc_nosec"],
+            },
+            {
+                # Old m1 value ("44") re-added as a new measurement must NOT be blocked by stale key
+                "measurement_id": "m_oldval",
+                "unit_id": "u1",
+                "sample_id": "s1",
+                "metric": "热收缩率",
+                "value_text": "44",
+                "unit": "%",
+                "conditions": "140°C 1h",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "locator_ids": ["loc_nosec"],
+            },
+        ],
+        "remove_measurement_ids": [],
+        "upsert_observations": [],
+        "remove_observation_ids": [],
+        "upsert_findings": [],
+        "remove_finding_ids": [],
+    }
+    edge_merged = schemas.merge_fast_repair_patch(merged, edge_patch)
+    assert schemas.validate_three_layer(edge_merged) == []
+    edge_locs = {loc["locator_id"]: loc for loc in edge_merged["locators"]}
+    assert "loc_nosec" in edge_locs and edge_locs["loc_nosec"]["section"] == ""
+    assert "loc_bad_role" not in edge_locs
+    edge_s1 = next(s for s in edge_merged["study_units"][0]["samples"] if s["sample_id"] == "s1")
+    assert edge_s1["name"] == "Bare PE"
+    assert edge_s1["composition"] == "16 μm PE"
+    edge_meas = {m["measurement_id"]: m for m in edge_merged["measurements"]}
+    assert "m1" in edge_meas and edge_meas["m1"]["value_text"] == "43"
+    assert "value_num" not in edge_meas["m1"]
+    assert "m_oldval" in edge_meas and edge_meas["m_oldval"]["value_text"] == "44"

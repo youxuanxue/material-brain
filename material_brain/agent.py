@@ -34,6 +34,7 @@ from .parser import build_readonly_sandbox, parse_source_bytes, render_pdf_page_
 from .schemas import (
     AUDIT_REPORT_SCHEMA,
     CHART_EXTRACT_PATCH_SCHEMA,
+    FAST_REPAIR_PATCH_SCHEMA,
     INSIGHT_SYNTH_PATCH_SCHEMA,
     RD_FEEDBACK_EVAL_SCHEMA,
     RD_PLAN_SCHEMA,
@@ -45,10 +46,12 @@ from .schemas import (
     infer_data_origin,
     infer_evidence_basis,
     merge_chart_patch,
+    merge_fast_repair_patch,
     merge_insight_patch,
     sanitize_three_layer_metrics,
     validate_audit_report,
     validate_chart_patch,
+    validate_fast_repair_patch,
     validate_insight_patch,
     validate_rd_feedback_eval,
     validate_rd_plan,
@@ -206,7 +209,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "图表视觉补丁格式",
         "schema_preview": json.dumps(CHART_EXTRACT_PATCH_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "low",
         "default_system_prompt": "",
         "default_prompt_template": (
             "你是 MaterialBrain（MB）材料图表视觉抽取专家（领域：{domain_name}）。\n"
@@ -369,7 +372,7 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
         "schema_label": "素材结构化数据格式",
         "schema_preview": json.dumps(THREE_LAYER_SCHEMA, ensure_ascii=False, indent=2),
         "default_tools": ["Read", "Grep", "Glob"],
-        "default_effort": "",
+        "default_effort": "low",
         "default_system_prompt": "",
         "default_prompt_template": (
             "你上一轮生成的 `source/invalid_draft.json` 未通过确定性引用闭合校验：\n"
@@ -594,6 +597,21 @@ def _profile_for(settings: dict, stage: str) -> dict:
         "max_budget_override": None,
         "is_customized": False,
     }
+
+
+def _is_max_tokens_truncation_error(err: AgentExecutionError) -> bool:
+    """Detect deterministic output-limit truncation (e.g. Gemini finishReason=MAX_TOKENS)."""
+    return err.code == "AGENT_INVALID_JSON" and "finishreason=max_tokens" in str(err).lower()
+
+
+def _settings_with_effort_cap(settings: dict, stage: str, cap_effort: str = "low") -> dict:
+    """Return a non-mutating copy of settings capping ``stage`` effort down to ``cap_effort``."""
+    cur_profile = _profile_for(settings, stage)
+    if str(cur_profile.get("effort") or "").strip().lower() == cap_effort:
+        return settings
+    profiles = dict(settings.get("agent_profiles") or {})
+    profiles[stage] = {**cur_profile, "effort": cap_effort}
+    return {**settings, "agent_profiles": profiles}
 
 
 def _is_hard_failover_error(err: AgentExecutionError) -> bool:
@@ -1042,6 +1060,7 @@ def invoke_claude_sandbox(
 
     dead_ids: set[str] = set()
     fallback_model_eps: set[str] = set()
+    downgraded_effort_eps: set[str] = set()
     pending_retry_ep: dict | None = None
     attempt_trace: list[dict] = []
     last_err: AgentExecutionError | None = None
@@ -1076,6 +1095,7 @@ def invoke_claude_sandbox(
         use_override = bool(model_override) and (ep["endpoint_id"] not in fallback_model_eps)
         chosen_model = model_override if use_override else ep["model"]
         is_model_fallback = bool(model_override and not use_override)
+        effective_effort = "low" if ep["endpoint_id"] in downgraded_effort_eps else effort
         ep_protocol = normalize_protocol(ep.get("protocol"))
         resolved_protocol = resolve_endpoint_protocol(ep_protocol, chosen_model)
         if attempt_no > 1 and progress_cb:
@@ -1093,7 +1113,7 @@ def invoke_claude_sandbox(
                 "timeout": timeout,
                 "budget": budget,
                 "tools": tools,
-                "effort": effort,
+                "effort": effective_effort,
                 "system_prompt": system_prompt,
             }
             if ep_protocol != DEFAULT_PROTOCOL:
@@ -1140,7 +1160,7 @@ def invoke_claude_sandbox(
                 "attempt_count": attempt_no,
                 "attempt_trace": attempt_trace,
                 "tools": tools,
-                "effort": effort,
+                "effort": effective_effort,
                 "is_customized": bool(profile.get("is_customized")),
                 "provider_endpoint": ep["provider_base_url"],
                 "execution_id": execution_id,
@@ -1194,6 +1214,15 @@ def invoke_claude_sandbox(
             if use_override and model_override != ep["model"] and _is_unsupported_model_error(exc):
                 fallback_model_eps.add(ep["endpoint_id"])
                 pending_retry_ep = ep
+            elif _is_max_tokens_truncation_error(exc):
+                if effective_effort.strip().lower() != "low" and attempt_no < max_attempts:
+                    downgraded_effort_eps.add(ep["endpoint_id"])
+                    pending_retry_ep = ep
+                    trace_entry["effort_downgraded_to"] = "low"
+                else:
+                    # Never repeat an identical MAX_TOKENS call on the same endpoint/effort;
+                    # fail over to a backup endpoint if configured, otherwise stop cleanly.
+                    dead_ids.add(ep["endpoint_id"])
             elif _is_hard_failover_error(exc):
                 dead_ids.add(ep["endpoint_id"])
             elif attempt_no < max_attempts and len(live_candidates) <= 1:
@@ -1799,21 +1828,39 @@ def run_material_pipeline(
                 "missed_candidates.json": effective_missed,
             }
             flag_prompt = (
-                base_prompt
-                + "\n\n【核对存疑与关键遗漏低成本定点修复（Fast Mode）】请先读取 `source/current_draft.json`、`source/flagged_items.json` 与 `source/missed_candidates.json`：\n"
-                "1. 针对 `source/flagged_items.json` 列出的存疑/错位/幻觉项做最小化精准修正，必要时核对 `source/fulltext.md`；\n"
-                "2. 针对 `source/missed_candidates.json` 列出的关键遗漏项，在 `source/fulltext.md` 定位对应 `page` 页码后，按需读取 `missed_candidates` 指向页码的关键图表 PNG（`source/page_images/page-00X.png`，严禁打开封面或纯文字页 PNG）补抽高价值遗漏数据与定性表征；\n"
-                "3. 完整保留 `current_draft.json` 中其余已核验正确的样品、测量、结论与定位，严禁无故删减或重写未提及项；\n"
-                "4. 确保 `metric` 不带单位括号、同配方共享同一 `sample_id`、且全部三层引用严格闭合，输出完整合法的修正后 JSON。"
+                "你是 MaterialBrain（MB）材料科学定点修订专家（领域："
+                f"{domain_info['name']}）。\n"
+                f"领域推荐标准指标与单位：{std_metrics}\n"
+                f"领域样品配方与体系要素：{form_slots}\n"
+                f"领域专属约束：{domain_rules}\n"
+                "【核对存疑与关键遗漏低成本增量补丁修复（Fast Mode）】请先读取 `source/current_draft.json`、`source/flagged_items.json` 与 `source/missed_candidates.json`，**仅输出最小化的增量补丁 JSON（`FAST_REPAIR_PATCH_SCHEMA`），严禁重写整篇草稿**：\n"
+                "1. 针对 `source/flagged_items.json` 列出的存疑/错位/幻觉项：需更新既有记录时，在 `upsert_measurements` / `upsert_observations` / `upsert_findings` / `upsert_locators` 中使用原 ID 覆盖，或在 `sample_updates` 中按 `(unit_id, sample_id)` 局部更新样品字段；需删除错误幻觉项时，将其 ID 写入 `remove_measurement_ids` / `remove_observation_ids` / `remove_finding_ids`（若删除了某条实验结论的全部支撑实测，请同步在 `upsert_findings` 或 `remove_finding_ids` 中更新或删除该结论，避免悬空）；\n"
+                "2. 针对 `source/missed_candidates.json` 列出的关键遗漏项：在 `source/fulltext.md` 定位对应 `page` 页码后，按需读取 `missed_candidates` 指向页码的关键图表 PNG（`source/page_images/page-00X.png`，严禁打开封面或纯文字页 PNG），仅将新增的测量/观察/结论/定位写入对应 `upsert_*` 数组，并严格绑定 `current_draft.json` 中已存在的 `unit_id` 与 `sample_id`；\n"
+                "3. 未被提及的样品、测量、结论与定位会自动完整保留，不需要重复输出；未使用的数组输出 `[]`；\n"
+                "4. 确保 `metric` 不带单位括号、所有 `locator_ids` 均存在于 `current_draft.json` 或本次 `upsert_locators` 中，输出合法紧凑的 `FAST_REPAIR_PATCH_SCHEMA` JSON。"
             )
-            draft, prov_flag = runner(
+            if authority_ref:
+                flag_prompt += f"\n\n【领域权威参考标准】\n{authority_ref}"
+            if has_curated_ref:
+                flag_prompt += "\n\n【双源核对】请结合 `source/curated_reference.json` 与 PDF 原文修正存疑项并补全关键遗漏，仍以 PDF 原文为唯一真值。"
+            if is_expert_note:
+                flag_prompt += "\n\n【专家笔记约束】严禁伪造实验样品或定量数值；`findings[].evidence_basis` 统一标记为 `mechanistic_prior`，`measurement_ids=[]`。"
+            patch_settings = _settings_with_effort_cap(settings, "material_extract", "low")
+            fast_patch, prov_flag = runner(
                 flag_prompt,
-                THREE_LAYER_SCHEMA,
+                FAST_REPAIR_PATCH_SCHEMA,
                 _mk_setup(flag_extra),
-                settings,
+                patch_settings,
                 stage="material_extract",
             )
             provenances.append(prov_flag)
+            patch_errs = validate_fast_repair_patch(fast_patch)
+            if patch_errs:
+                raise AgentExecutionError(
+                    "FAST_REPAIR_PATCH_INVALID",
+                    "定点修复补丁格式无效: " + "；".join(patch_errs[:3]),
+                )
+            draft = merge_fast_repair_patch(draft, fast_patch)
             draft = _ensure_closure(
                 draft,
                 sandbox_setup_fn=_mk_setup,
