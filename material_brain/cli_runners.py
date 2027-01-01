@@ -106,9 +106,18 @@ def _schema_allows_null(subschema: Any) -> bool:
     return False
 
 
+def _redact_secret(text: str, api_key: str) -> str:
+    if api_key and api_key in text:
+        return text.replace(api_key, "[REDACTED]")
+    return text
+
+
 def _make_nullable(subschema: dict[str, Any]) -> dict[str, Any]:
     if _schema_allows_null(subschema):
         return subschema
+    # Keep enum / object / array / length constraints strictly scoped to the non-null branch
+    if any(k in subschema for k in ("enum", "properties", "items", "minLength", "minItems")):
+        return {"anyOf": [subschema, {"type": "null"}]}
     t = subschema.get("type")
     if isinstance(t, str):
         return {**subschema, "type": [t, "null"]}
@@ -205,15 +214,18 @@ def build_agy_settings(endpoint: str, model: str, work_dir: Path) -> dict[str, A
     base = (endpoint or "").strip().rstrip("/")
     return {
         "modelProvider": "gemini",
+        "agentMode": "",
+        "toolPermission": "request-review",
+        "allowNonWorkspaceAccess": False,
         "disableSlashCommands": True,
         "sharedServer": "off",
         "customModelsConfig": {
-            "customModels": [
-                {
+            "customModels": {
+                clean_model: {
                     "modelName": f"gemini-api://{base}/models/{clean_model}",
                     "label": clean_model,
                 }
-            ]
+            }
         },
         "permissions": {
             "allow": [f"read_file({work_dir.resolve()})"],
@@ -293,7 +305,7 @@ def _normalize_agy_usage(raw_usage: Any) -> dict[str, int]:
 
 
 def parse_agy_output(
-    raw_stdout: bytes, raw_stderr: bytes, returncode: int
+    raw_stdout: bytes, raw_stderr: bytes, returncode: int, *, api_key: str = ""
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Parse ``agy --output-format json`` envelope and enforce SUCCESS + dict structured output."""
     parsed_env: dict[str, Any] | None = None
@@ -315,7 +327,7 @@ def parse_agy_output(
             detail = str(parsed_env.get("error") or parsed_env.get("response") or "").strip()
         if not detail:
             detail = raw_stderr.decode("utf-8", errors="replace").strip()
-        detail = detail[:320]
+        detail = _redact_secret(detail, api_key)[:320]
         raise _make_agent_error(
             "AGENT_FAILED",
             f"agy CLI 退出失败（exit {returncode}）{': ' + detail if detail else ''}",
@@ -331,7 +343,9 @@ def parse_agy_output(
 
     status = str(parsed_env.get("status") or "").strip().upper()
     if status != "SUCCESS":
-        err_msg = str(parsed_env.get("error") or f"status={status or 'UNKNOWN'}").strip()[:320]
+        err_msg = _redact_secret(
+            str(parsed_env.get("error") or f"status={status or 'UNKNOWN'}").strip(), api_key
+        )[:320]
         raise _make_agent_error(
             "AGENT_FAILED",
             f"agy CLI 执行失败: {err_msg}",
@@ -347,7 +361,7 @@ def parse_agy_output(
             except (ValueError, TypeError) as exc:
                 raise _make_agent_error(
                     "AGENT_INVALID_JSON",
-                    f"agy CLI 未返回合法 JSON 结构化结果: {exc}",
+                    f"agy CLI 未返回合法 JSON 结构化结果: {_redact_secret(str(exc), api_key)}",
                     failed_provenance=failed_prov,
                 ) from None
     if not isinstance(output, dict):
@@ -448,6 +462,8 @@ def parse_codex_output(
     output_path: Path,
     returncode: int,
     orig_schema: dict[str, Any],
+    *,
+    api_key: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Parse ``codex exec --json -o <file>`` JSONL telemetry + final schema output."""
     usage: dict[str, int] = {}
@@ -499,7 +515,9 @@ def parse_codex_output(
     failed_prov = {"usage": usage, "total_cost_usd": None} if usage else None
 
     if returncode != 0:
-        detail = (last_error or raw_stderr.decode("utf-8", errors="replace").strip())[:320]
+        detail = _redact_secret(
+            last_error or raw_stderr.decode("utf-8", errors="replace").strip(), api_key
+        )[:320]
         raise _make_agent_error(
             "AGENT_FAILED",
             f"codex CLI 退出失败（exit {returncode}）{': ' + detail if detail else ''}",
@@ -517,7 +535,7 @@ def parse_codex_output(
     except (ValueError, TypeError) as exc:
         raise _make_agent_error(
             "AGENT_INVALID_JSON",
-            f"codex CLI 未返回合法 JSON 结构化结果: {exc}",
+            f"codex CLI 未返回合法 JSON 结构化结果: {_redact_secret(str(exc), api_key)}",
             failed_provenance=failed_prov,
         ) from None
 

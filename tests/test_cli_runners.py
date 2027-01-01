@@ -21,14 +21,17 @@ def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
         "https://tk.example.com/", "models/gemini-4-neon", work_dir
     )
     assert settings_obj["modelProvider"] == "gemini"
+    assert settings_obj["agentMode"] == ""
+    assert settings_obj["toolPermission"] == "request-review"
+    assert settings_obj["allowNonWorkspaceAccess"] is False
     assert settings_obj["disableSlashCommands"] is True
     assert settings_obj["sharedServer"] == "off"
-    assert settings_obj["customModelsConfig"]["customModels"] == [
-        {
+    assert settings_obj["customModelsConfig"]["customModels"] == {
+        "gemini-4-neon": {
             "modelName": "gemini-api://https://tk.example.com/models/gemini-4-neon",
             "label": "gemini-4-neon",
         }
-    ]
+    }
     assert settings_obj["permissions"]["allow"] == [f"read_file({work_dir.resolve()})"]
     for denied in (
         "write_file(*)",
@@ -94,17 +97,19 @@ def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
         "cache_read_input_tokens": 800,
     }
 
-    # status=ERROR preserves usage in failed_provenance
+    # status=ERROR preserves usage in failed_provenance and redacts API key
     err_payload = json.dumps(
         {
             "status": "ERROR",
-            "error": "quota exceeded",
+            "error": "quota exceeded for sk-gem-secret",
             "usage": {"input_tokens": 500, "output_tokens": 10},
         }
     ).encode("utf-8")
     with pytest.raises(agent.AgentExecutionError, match="quota exceeded") as exc_info:
-        cli_runners.parse_agy_output(err_payload, b"", 1)
+        cli_runners.parse_agy_output(err_payload, b"", 1, api_key="sk-gem-secret")
     assert exc_info.value.code == "AGENT_FAILED"
+    assert "sk-gem-secret" not in str(exc_info.value)
+    assert "[REDACTED]" in str(exc_info.value)
     assert exc_info.value.failed_provenance == {
         "usage": {"input_tokens": 500, "output_tokens": 10},
         "total_cost_usd": None,
@@ -155,11 +160,13 @@ def test_codex_cli_command_config_strict_schema_and_parse(tmp_path: Path, monkey
     assert cmd[cmd.index("-o") + 1] == str(output_path)
     assert cmd[-1] == "-"
 
-    # Strict schema adaptation on real THREE_LAYER_SCHEMA
-    strict = cli_runners.to_openai_strict_schema(schemas.THREE_LAYER_SCHEMA)
-
+    # Strict schema adaptation on real THREE_LAYER_SCHEMA and FAST_REPAIR_PATCH_SCHEMA
     def _assert_strict(node):
         if isinstance(node, dict):
+            # Never emit nullable type alongside enum missing None
+            t = node.get("type")
+            if isinstance(t, list) and "null" in t and "enum" in node:
+                assert None in node["enum"]
             if "properties" in node:
                 assert node.get("additionalProperties") is False
                 assert set(node.get("required") or []) == set(node["properties"].keys())
@@ -171,7 +178,14 @@ def test_codex_cli_command_config_strict_schema_and_parse(tmp_path: Path, monkey
                 for b in node.get(bkey) or []:
                     _assert_strict(b)
 
+    strict = cli_runners.to_openai_strict_schema(schemas.THREE_LAYER_SCHEMA)
     _assert_strict(strict)
+    meas_props = strict["properties"]["measurements"]["items"]["properties"]
+    assert "anyOf" in meas_props["data_origin"]
+    assert {"type": "null"} in meas_props["data_origin"]["anyOf"]
+
+    strict_patch = cli_runners.to_openai_strict_schema(schemas.FAST_REPAIR_PATCH_SCHEMA)
+    _assert_strict(strict_patch)
 
     # strip_optional_nulls drops strict-injected optional nulls while keeping explicitly nullable value_num/figure
     sample_out = {
@@ -266,6 +280,19 @@ def test_codex_cli_command_config_strict_schema_and_parse(tmp_path: Path, monkey
     assert cleaned["measurements"][0]["value_num"] is None
     assert "data_origin" not in cleaned["measurements"][0]
     assert schemas.validate_three_layer(cleaned) == []
+
+    # parse_codex_output redacts api_key on error
+    with pytest.raises(agent.AgentExecutionError) as codex_err:
+        cli_runners.parse_codex_output(
+            b"",
+            b"upstream rejected key sk-codex-secret",
+            output_path,
+            1,
+            schemas.THREE_LAYER_SCHEMA,
+            api_key="sk-codex-secret",
+        )
+    assert "sk-codex-secret" not in str(codex_err.value)
+    assert "[REDACTED]" in str(codex_err.value)
 
 
 def test_auto_routing_end_to_end_cli_dispatch_and_missing_cli_failover(monkeypatch):

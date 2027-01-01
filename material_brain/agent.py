@@ -868,7 +868,7 @@ def _invoke_single_endpoint(
                 started=started,
                 cli_label="agy",
             )
-            envelope, output = cli_runners.parse_agy_output(raw_out, raw_err, rc)
+            envelope, output = cli_runners.parse_agy_output(raw_out, raw_err, rc, api_key=api_key)
 
         duration_ms = round((time.monotonic() - started) * 1000)
         envelope["_page_image_count"] = page_image_count
@@ -922,7 +922,7 @@ def _invoke_single_endpoint(
                 cli_label="codex",
             )
             envelope, output = cli_runners.parse_codex_output(
-                raw_out, raw_err, output_path, rc, schema
+                raw_out, raw_err, output_path, rc, schema, api_key=api_key
             )
 
         duration_ms = round((time.monotonic() - started) * 1000)
