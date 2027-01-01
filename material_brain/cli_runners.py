@@ -339,7 +339,7 @@ def build_agy_command(
         "--settings",
         str(settings_path),
     ]
-    eff = (effort or "").strip().lower()
+    eff = (effort or "").strip().lower() or "medium"
     if eff in _VALID_CLI_EFFORTS:
         cmd.extend(["--effort", eff])
     return cmd

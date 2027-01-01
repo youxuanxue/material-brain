@@ -91,6 +91,34 @@ def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
     assert cmd[cmd.index("--settings") + 1] == str(settings_path)
     assert cmd[cmd.index("--effort") + 1] == "low"
 
+    cmd_default = cli_runners.build_agy_command(
+        "/opt/homebrew/bin/agy",
+        "models/gemini-4-neon",
+        "extract paper",
+        schema_path,
+        settings_path,
+        timeout=300,
+        effort="",
+    )
+    assert cmd_default[cmd_default.index("--effort") : cmd_default.index("--effort") + 2] == [
+        "--effort",
+        "medium",
+    ]
+
+    cmd_high = cli_runners.build_agy_command(
+        "/opt/homebrew/bin/agy",
+        "models/gemini-4-neon",
+        "extract paper",
+        schema_path,
+        settings_path,
+        timeout=300,
+        effort="high",
+    )
+    assert cmd_high[cmd_high.index("--effort") : cmd_high.index("--effort") + 2] == [
+        "--effort",
+        "high",
+    ]
+
     # Success envelope parsing + cache_read_tokens normalization
     ok_payload = json.dumps(
         {
