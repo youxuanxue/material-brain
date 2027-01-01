@@ -1274,6 +1274,9 @@ _LOCATOR_ITEM_SCHEMA = THREE_LAYER_SCHEMA["properties"]["locators"]["items"]
 _EVIDENCE_PROFILE_SCHEMA = THREE_LAYER_SCHEMA["properties"]["study_units"]["items"]["properties"][
     "evidence_profile"
 ]
+_SAMPLE_ITEM_PROPS = THREE_LAYER_SCHEMA["properties"]["study_units"]["items"]["properties"][
+    "samples"
+]["items"]["properties"]
 
 CHART_EXTRACT_PATCH_SCHEMA: dict = {
     "type": "object",
@@ -1327,6 +1330,69 @@ INSIGHT_SYNTH_PATCH_SCHEMA: dict = {
             "type": "array",
             "minItems": 0,
             "items": _LOCATOR_ITEM_SCHEMA,
+        },
+    },
+}
+
+FAST_REPAIR_PATCH_SCHEMA: dict = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "upsert_locators",
+        "sample_updates",
+        "upsert_measurements",
+        "remove_measurement_ids",
+        "upsert_observations",
+        "remove_observation_ids",
+        "upsert_findings",
+        "remove_finding_ids",
+    ],
+    "properties": {
+        "upsert_locators": {
+            "type": "array",
+            "minItems": 0,
+            "items": _LOCATOR_ITEM_SCHEMA,
+        },
+        "sample_updates": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["unit_id", "sample_id"],
+                "properties": {
+                    "unit_id": {"type": "string", "minLength": 1},
+                    "sample_id": {"type": "string", "minLength": 1},
+                    "name": {"type": "string", "minLength": 1},
+                    "role": {"type": "string"},
+                    "composition": {"type": "string"},
+                    "ingredients": _SAMPLE_ITEM_PROPS["ingredients"],
+                    "process_params": _SAMPLE_ITEM_PROPS["process_params"],
+                },
+            },
+        },
+        "upsert_measurements": {
+            "type": "array",
+            "items": _MEASUREMENT_ITEM_SCHEMA,
+        },
+        "remove_measurement_ids": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+        },
+        "upsert_observations": {
+            "type": "array",
+            "items": _OBSERVATION_ITEM_SCHEMA,
+        },
+        "remove_observation_ids": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+        },
+        "upsert_findings": {
+            "type": "array",
+            "items": _FINDING_ITEM_SCHEMA,
+        },
+        "remove_finding_ids": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
         },
     },
 }
@@ -2708,5 +2774,371 @@ def merge_insight_patch(base_doc: dict, patch: dict) -> dict:
 
     if new_findings:
         doc["findings"] = new_findings
+
+    return doc
+
+
+def validate_fast_repair_patch(patch: object) -> list[str]:
+    """Validate FAST_REPAIR_PATCH_SCHEMA structure."""
+    if not isinstance(patch, dict):
+        return ["定点修复补丁必须是 JSON 对象"]
+    errors: list[str] = []
+    required_lists = (
+        "upsert_locators",
+        "sample_updates",
+        "upsert_measurements",
+        "remove_measurement_ids",
+        "upsert_observations",
+        "remove_observation_ids",
+        "upsert_findings",
+        "remove_finding_ids",
+    )
+    for key in required_lists:
+        if key not in patch:
+            errors.append(f"定点修复补丁缺少必填字段 {key}")
+        elif not isinstance(patch.get(key), list):
+            errors.append(f"定点修复补丁 {key} 必须是数组")
+
+    if isinstance(patch.get("upsert_locators"), list):
+        errors.extend(_validate_patch_locators(patch.get("upsert_locators"), "定点修复补丁"))
+
+    if isinstance(patch.get("sample_updates"), list):
+        for idx, upd in enumerate(patch["sample_updates"]):
+            if not isinstance(upd, dict):
+                errors.append(f"定点修复补丁 sample_updates[{idx}] 必须是对象")
+                continue
+            for req in ("unit_id", "sample_id"):
+                if not isinstance(upd.get(req), str) or not upd[req].strip():
+                    errors.append(f"定点修复补丁 sample_updates[{idx}] 缺少 {req}")
+
+    if isinstance(patch.get("upsert_measurements"), list):
+        for idx, m in enumerate(patch["upsert_measurements"]):
+            if not isinstance(m, dict):
+                errors.append(f"定点修复补丁 upsert_measurements[{idx}] 必须是对象")
+                continue
+            for req in ("measurement_id", "unit_id", "sample_id", "metric", "value_text"):
+                if not isinstance(m.get(req), str) or not m[req].strip():
+                    errors.append(f"定点修复补丁 upsert_measurements[{idx}] 缺少 {req}")
+
+    if isinstance(patch.get("upsert_observations"), list):
+        for idx, o in enumerate(patch["upsert_observations"]):
+            if not isinstance(o, dict):
+                errors.append(f"定点修复补丁 upsert_observations[{idx}] 必须是对象")
+                continue
+            for req in ("observation_id", "unit_id", "method", "summary"):
+                if not isinstance(o.get(req), str) or not o[req].strip():
+                    errors.append(f"定点修复补丁 upsert_observations[{idx}] 缺少 {req}")
+
+    if isinstance(patch.get("upsert_findings"), list):
+        for idx, fnd in enumerate(patch["upsert_findings"]):
+            if not isinstance(fnd, dict):
+                errors.append(f"定点修复补丁 upsert_findings[{idx}] 必须是对象")
+                continue
+            for req in ("finding_id", "unit_id", "statement"):
+                if not isinstance(fnd.get(req), str) or not fnd[req].strip():
+                    errors.append(f"定点修复补丁 upsert_findings[{idx}] 缺少 {req}")
+            if fnd.get("relation_to_l1") not in RELATION_LABELS:
+                errors.append(f"定点修复补丁 upsert_findings[{idx}] relation_to_l1 无效")
+            if fnd.get("assessment") not in ASSESSMENT_VALUES:
+                errors.append(f"定点修复补丁 upsert_findings[{idx}] assessment 无效")
+
+    for rem_key in ("remove_measurement_ids", "remove_observation_ids", "remove_finding_ids"):
+        if isinstance(patch.get(rem_key), list):
+            for idx, item in enumerate(patch[rem_key]):
+                if not isinstance(item, str) or not item.strip():
+                    errors.append(f"定点修复补丁 {rem_key}[{idx}] 必须是非空字符串")
+
+    return errors
+
+
+def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
+    """Apply an incremental FAST_REPAIR_PATCH_SCHEMA patch onto base_doc without mutating inputs."""
+    doc = copy.deepcopy(base_doc)
+    if not isinstance(patch, dict):
+        return doc
+
+    unit_samples: dict[str, set[str]] = {}
+    sample_by_key: dict[tuple[str, str], dict] = {}
+    for u in doc.get("study_units") or []:
+        if not isinstance(u, dict) or not isinstance(u.get("unit_id"), str) or not u["unit_id"]:
+            continue
+        uid = u["unit_id"]
+        sids: set[str] = set()
+        for s in u.get("samples") or []:
+            if isinstance(s, dict) and isinstance(s.get("sample_id"), str) and s["sample_id"]:
+                sid = s["sample_id"]
+                sids.add(sid)
+                sample_by_key[(uid, sid)] = s
+        unit_samples[uid] = sids
+
+    test_system_ids = {
+        ts["system_id"]
+        for ts in (doc.get("test_systems") or [])
+        if isinstance(ts, dict) and isinstance(ts.get("system_id"), str) and ts["system_id"]
+    }
+
+    # 1) Upsert locators (in-place update by locator_id, or append if new)
+    if not isinstance(doc.get("locators"), list):
+        doc["locators"] = []
+    loc_idx_by_id: dict[str, int] = {}
+    for idx, loc in enumerate(doc["locators"]):
+        if isinstance(loc, dict) and isinstance(loc.get("locator_id"), str) and loc["locator_id"]:
+            loc_idx_by_id[loc["locator_id"]] = idx
+    for raw_loc in patch.get("upsert_locators") or []:
+        if not isinstance(raw_loc, dict):
+            continue
+        lid = str(raw_loc.get("locator_id") or "").strip()
+        page = raw_loc.get("page")
+        sec = str(raw_loc.get("section") or "").strip()
+        quote = str(raw_loc.get("quote") or "").strip()
+        if (
+            not lid
+            or not isinstance(page, int)
+            or isinstance(page, bool)
+            or page < 1
+            or not sec
+            or not quote
+        ):
+            continue
+        loc_copy = copy.deepcopy(raw_loc)
+        loc_copy["locator_id"] = lid
+        if lid in loc_idx_by_id:
+            doc["locators"][loc_idx_by_id[lid]] = loc_copy
+        else:
+            loc_idx_by_id[lid] = len(doc["locators"])
+            doc["locators"].append(loc_copy)
+    existing_locator_ids = set(loc_idx_by_id.keys())
+
+    # 2) Patch sample fields in-place
+    for upd in patch.get("sample_updates") or []:
+        if not isinstance(upd, dict):
+            continue
+        uid = str(upd.get("unit_id") or "").strip()
+        sid = str(upd.get("sample_id") or "").strip()
+        target = sample_by_key.get((uid, sid))
+        if target is None:
+            continue
+        for field in ("name", "role", "composition", "ingredients", "process_params"):
+            if field in upd and upd[field] is not None:
+                target[field] = copy.deepcopy(upd[field])
+
+    # 3) Apply removals
+    rem_m = {
+        x.strip() for x in (patch.get("remove_measurement_ids") or []) if isinstance(x, str) and x
+    }
+    rem_o = {
+        x.strip() for x in (patch.get("remove_observation_ids") or []) if isinstance(x, str) and x
+    }
+    rem_f = {x.strip() for x in (patch.get("remove_finding_ids") or []) if isinstance(x, str) and x}
+
+    if not isinstance(doc.get("measurements"), list):
+        doc["measurements"] = []
+    if rem_m:
+        doc["measurements"] = [
+            m
+            for m in doc["measurements"]
+            if not (isinstance(m, dict) and str(m.get("measurement_id") or "").strip() in rem_m)
+        ]
+
+    if not isinstance(doc.get("observations"), list):
+        doc["observations"] = []
+    if rem_o:
+        doc["observations"] = [
+            o
+            for o in doc["observations"]
+            if not (isinstance(o, dict) and str(o.get("observation_id") or "").strip() in rem_o)
+        ]
+
+    if not isinstance(doc.get("findings"), list):
+        doc["findings"] = []
+    if rem_f:
+        doc["findings"] = [
+            f
+            for f in doc["findings"]
+            if not (isinstance(f, dict) and str(f.get("finding_id") or "").strip() in rem_f)
+        ]
+
+    # 4) Upsert measurements
+    meas_idx_by_id: dict[str, int] = {}
+    for idx, m in enumerate(doc["measurements"]):
+        if isinstance(m, dict) and isinstance(m.get("measurement_id"), str) and m["measurement_id"]:
+            meas_idx_by_id[m["measurement_id"]] = idx
+    existing_measurement_ids = set(meas_idx_by_id.keys())
+    existing_meas_keys = {_meas_dedup_key(m) for m in doc["measurements"] if isinstance(m, dict)}
+
+    for raw_m in patch.get("upsert_measurements") or []:
+        if not isinstance(raw_m, dict):
+            continue
+        uid = raw_m.get("unit_id")
+        sid = raw_m.get("sample_id")
+        if not isinstance(uid, str) or uid not in unit_samples:
+            continue
+        if not isinstance(sid, str) or sid not in unit_samples[uid]:
+            continue
+        if not isinstance(raw_m.get("metric"), str) or not raw_m["metric"].strip():
+            continue
+        if not isinstance(raw_m.get("value_text"), str) or not raw_m["value_text"].strip():
+            continue
+        valid_lids = [
+            lid
+            for lid in (raw_m.get("locator_ids") or [])
+            if isinstance(lid, str) and lid in existing_locator_ids
+        ]
+        if not valid_lids:
+            continue
+        m = copy.deepcopy(raw_m)
+        m["locator_ids"] = valid_lids
+        if "data_origin" in m and m["data_origin"] not in DATA_ORIGIN_VALUES:
+            m["data_origin"] = "table_measured"
+        if "measurement_object" in m and m["measurement_object"] not in MEASUREMENT_OBJECT_VALUES:
+            m.pop("measurement_object", None)
+        if "metric_direction" in m and m["metric_direction"] not in METRIC_DIRECTION_VALUES:
+            m.pop("metric_direction", None)
+        ts_id = m.get("test_system_id")
+        if ts_id is not None and (
+            not isinstance(ts_id, str) or (ts_id.strip() and ts_id not in test_system_ids)
+        ):
+            m.pop("test_system_id", None)
+
+        mid = str(m.get("measurement_id") or "").strip()
+        if mid and mid in meas_idx_by_id:
+            doc["measurements"][meas_idx_by_id[mid]] = m
+        else:
+            key = _meas_dedup_key(m)
+            if key in existing_meas_keys:
+                continue
+            m["measurement_id"] = _alloc_patch_id(mid, "M_fix_", existing_measurement_ids)
+            meas_idx_by_id[m["measurement_id"]] = len(doc["measurements"])
+            doc["measurements"].append(m)
+            existing_meas_keys.add(key)
+
+    # 5) Upsert observations
+    obs_idx_by_id: dict[str, int] = {}
+    for idx, o in enumerate(doc["observations"]):
+        if isinstance(o, dict) and isinstance(o.get("observation_id"), str) and o["observation_id"]:
+            obs_idx_by_id[o["observation_id"]] = idx
+    existing_observation_ids = set(obs_idx_by_id.keys())
+
+    for raw_o in patch.get("upsert_observations") or []:
+        if not isinstance(raw_o, dict):
+            continue
+        uid = raw_o.get("unit_id")
+        if not isinstance(uid, str) or uid not in unit_samples:
+            continue
+        if not isinstance(raw_o.get("method"), str) or not raw_o["method"].strip():
+            continue
+        if not isinstance(raw_o.get("summary"), str) or not raw_o["summary"].strip():
+            continue
+        valid_lids = [
+            lid
+            for lid in (raw_o.get("locator_ids") or [])
+            if isinstance(lid, str) and lid in existing_locator_ids
+        ]
+        if not valid_lids:
+            continue
+        obs = {k: copy.deepcopy(v) for k, v in raw_o.items() if k in _OBSERVATION_KEYS}
+        obs["sample_ids"] = [
+            s
+            for s in (obs.get("sample_ids") or [])
+            if isinstance(s, str) and s in unit_samples[uid]
+        ]
+        obs["locator_ids"] = valid_lids
+        if (
+            "observation_object" in obs
+            and obs["observation_object"] not in MEASUREMENT_OBJECT_VALUES
+        ):
+            obs.pop("observation_object", None)
+        ts_id = obs.get("test_system_id")
+        if ts_id is not None and (
+            not isinstance(ts_id, str) or (ts_id.strip() and ts_id not in test_system_ids)
+        ):
+            obs.pop("test_system_id", None)
+
+        oid = str(obs.get("observation_id") or "").strip()
+        if oid and oid in obs_idx_by_id:
+            doc["observations"][obs_idx_by_id[oid]] = obs
+        else:
+            obs["observation_id"] = _alloc_patch_id(oid, "O_fix_", existing_observation_ids)
+            obs_idx_by_id[obs["observation_id"]] = len(doc["observations"])
+            doc["observations"].append(obs)
+
+    # 6) Prune dangling measurement/observation references on remaining findings
+    final_meas_ids = set(meas_idx_by_id.keys())
+    final_obs_ids = set(obs_idx_by_id.keys())
+    for f in doc["findings"]:
+        if not isinstance(f, dict):
+            continue
+        if isinstance(f.get("measurement_ids"), list):
+            f["measurement_ids"] = [
+                mid
+                for mid in f["measurement_ids"]
+                if isinstance(mid, str) and mid in final_meas_ids
+            ]
+        if isinstance(f.get("observation_ids"), list):
+            f["observation_ids"] = [
+                oid for oid in f["observation_ids"] if isinstance(oid, str) and oid in final_obs_ids
+            ]
+
+    # 7) Upsert findings
+    fnd_idx_by_id: dict[str, int] = {}
+    for idx, f in enumerate(doc["findings"]):
+        if isinstance(f, dict) and isinstance(f.get("finding_id"), str) and f["finding_id"]:
+            fnd_idx_by_id[f["finding_id"]] = idx
+    existing_finding_ids = set(fnd_idx_by_id.keys())
+
+    for raw_f in patch.get("upsert_findings") or []:
+        if not isinstance(raw_f, dict):
+            continue
+        uid = raw_f.get("unit_id")
+        if not isinstance(uid, str) or uid not in unit_samples:
+            continue
+        if raw_f.get("relation_to_l1") not in RELATION_LABELS:
+            continue
+        if raw_f.get("assessment") not in ASSESSMENT_VALUES:
+            continue
+        if not isinstance(raw_f.get("statement"), str) or not raw_f["statement"].strip():
+            continue
+        valid_lids = [
+            lid
+            for lid in (raw_f.get("locator_ids") or [])
+            if isinstance(lid, str) and lid in existing_locator_ids
+        ]
+        if not valid_lids:
+            continue
+
+        fnd = copy.deepcopy(raw_f)
+        fnd["locator_ids"] = valid_lids
+        fnd["measurement_ids"] = [
+            mid
+            for mid in (fnd.get("measurement_ids") or [])
+            if isinstance(mid, str) and mid in final_meas_ids
+        ]
+        if "observation_ids" in fnd:
+            if isinstance(fnd.get("observation_ids"), list):
+                fnd["observation_ids"] = [
+                    oid
+                    for oid in fnd["observation_ids"]
+                    if isinstance(oid, str) and oid in final_obs_ids
+                ]
+            else:
+                fnd.pop("observation_ids", None)
+        if "evidence_basis" in fnd and fnd["evidence_basis"] not in EVIDENCE_BASIS_VALUES:
+            fnd.pop("evidence_basis", None)
+        if "claim_type" in fnd and fnd["claim_type"] not in CLAIM_TYPE_VALUES:
+            fnd.pop("claim_type", None)
+        if "evidence_quality" in fnd:
+            eq = fnd.get("evidence_quality")
+            if isinstance(eq, dict):
+                fnd["evidence_quality"] = {k: str(eq.get(k) or "") for k in EVIDENCE_QUALITY_KEYS}
+            else:
+                fnd.pop("evidence_quality", None)
+
+        fid = str(fnd.get("finding_id") or "").strip()
+        if fid and fid in fnd_idx_by_id:
+            doc["findings"][fnd_idx_by_id[fid]] = fnd
+        else:
+            fnd["finding_id"] = _alloc_patch_id(fid, "F_fix_", existing_finding_ids)
+            fnd_idx_by_id[fnd["finding_id"]] = len(doc["findings"])
+            doc["findings"].append(fnd)
 
     return doc
