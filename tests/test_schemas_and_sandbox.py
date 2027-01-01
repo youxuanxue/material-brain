@@ -1230,10 +1230,28 @@ def test_fast_mode_render_images_decoupled_and_targeted_flag_repair(tmp_path: Pa
             {"stage": stage, "has_png": has_png, "has_flagged_file": has_flagged_file}
         )
         if stage == "material_extract":
-            d = sample_three_layer("修正后" if has_flagged_file else "初稿")
+            if has_flagged_file:
+                assert schema == schemas.FAST_REPAIR_PATCH_SCHEMA
+                assert settings["agent_profiles"]["material_extract"]["effort"] == "low"
+                base = sample_three_layer("修正后")
+                m0 = copy.deepcopy(base["measurements"][0])
+                m0["metric"] = "撕裂强度 (N/mm)"
+                m0["unit"] = ""
+                m0["value_text"] = "48.5"
+                return {
+                    "upsert_locators": [],
+                    "sample_updates": [],
+                    "upsert_measurements": [m0],
+                    "remove_measurement_ids": [],
+                    "upsert_observations": [],
+                    "remove_observation_ids": [],
+                    "upsert_findings": [],
+                    "remove_finding_ids": [],
+                }, {"stage": stage}
+            d = sample_three_layer("初稿")
             d["measurements"][0]["metric"] = "撕裂强度 (N/mm)"
             d["measurements"][0]["unit"] = ""
-            d["measurements"][0]["value_text"] = "48.5" if has_flagged_file else "99.9"
+            d["measurements"][0]["value_text"] = "99.9"
             return d, {"stage": stage}
         if stage == "material_audit":
             return {

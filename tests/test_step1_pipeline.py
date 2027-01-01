@@ -314,8 +314,40 @@ def test_run_material_pipeline_semantic_gate_and_fast_missed_repair(tmp_path: Pa
                     },
                 ],
             }, {"stage": stage}
-        # Fast-mode repair call
-        return copy.deepcopy(repaired_draft), {"stage": stage}
+        # Fast-mode incremental patch repair call
+        assert schema == schemas.FAST_REPAIR_PATCH_SCHEMA
+        assert settings["agent_profiles"]["material_extract"]["effort"] == "low"
+        return {
+            "upsert_locators": [
+                {
+                    "locator_id": "L_fig4",
+                    "page": 5,
+                    "section": "Fig. 4",
+                    "quote": "Fig. 4 shows 91% retention",
+                    "evidence_role": "supports",
+                }
+            ],
+            "sample_updates": [],
+            "upsert_measurements": [
+                {
+                    "measurement_id": "M_fig4",
+                    "unit_id": repaired_draft["study_units"][0]["unit_id"],
+                    "sample_id": repaired_draft["study_units"][0]["samples"][0]["sample_id"],
+                    "metric": "循环容量保持率",
+                    "value_text": "91",
+                    "unit": "%",
+                    "conditions": "100 cycles（图表读数估算，约值）",
+                    "baseline_delta": "",
+                    "data_origin": "plot_estimated",
+                    "locator_ids": ["L_fig4"],
+                }
+            ],
+            "remove_measurement_ids": [],
+            "upsert_observations": [],
+            "remove_observation_ids": [],
+            "upsert_findings": [],
+            "remove_finding_ids": [],
+        }, {"stage": stage}
 
     material = {
         "material_id": "mat-step1",
@@ -357,6 +389,9 @@ def test_run_material_pipeline_semantic_gate_and_fast_missed_repair(tmp_path: Pa
     assert "missed_candidates" in prompts_seen[3]
     assert audit_report["fast_flag_repaired"] is True
     assert draft["measurements"][0]["unit"] == "mS/cm"
+    assert any(
+        m["metric"] == "循环容量保持率" and m["value_text"] == "91" for m in draft["measurements"]
+    )
     assert audit_report["step_a_diagnostics"]["blocking"] == []
     assert "stats" in audit_report["step_a_diagnostics"]
 

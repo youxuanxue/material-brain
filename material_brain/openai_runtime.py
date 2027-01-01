@@ -58,9 +58,10 @@ MAX_READ_LIMIT = 2000
 MAX_IMAGE_BYTES = 10_000_000
 MAX_IMAGES_PER_RUN = 12
 TRANSPORT_MAX_RETRIES = 2
-SSE_TTFB_TIMEOUT_SECONDS = 90.0
+SSE_TTFB_TIMEOUT_SECONDS = 150.0
 SSE_CHUNK_IDLE_TIMEOUT_SECONDS = 60.0
 GEMINI_MAX_OUTPUT_TOKENS = 65536
+GEMINI_HELIUM_MAX_OUTPUT_TOKENS = 262144
 GEMINI_LEGACY_MAX_OUTPUT_TOKENS = 8192
 
 _IMAGE_MIME_BY_EXT = {
@@ -708,9 +709,11 @@ def _merge_gemini_sse_events(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _gemini_max_output_tokens(clean_model_lower: str) -> int:
-    """Return model-safe maxOutputTokens (8192 for Gemini 1.x/2.0, 65536 for Gemini 2.5+/3+/4+)."""
+    """Return model-safe maxOutputTokens (8192 for Gemini 1.x/2.0, 262144 for Gemini Helium, 65536 otherwise)."""
     if clean_model_lower.startswith(("gemini-1.", "gemini-2.0")):
         return GEMINI_LEGACY_MAX_OUTPUT_TOKENS
+    if "helium" in clean_model_lower:
+        return GEMINI_HELIUM_MAX_OUTPUT_TOKENS
     return GEMINI_MAX_OUTPUT_TOKENS
 
 
@@ -824,9 +827,14 @@ def _post_json(
     failed_provenance: dict | None,
     auth_mode: str = "bearer",
     accept_sse: bool = False,
+    on_retry_body: Callable[[dict[str, Any]], None] | None = None,
+    failed_provenance_fn: Callable[[], dict | None] | None = None,
 ) -> dict[str, Any]:
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     last_exc: Exception | None = None
+
+    def _current_failed_prov() -> dict | None:
+        return failed_provenance_fn() if failed_provenance_fn is not None else failed_provenance
 
     for attempt in range(TRANSPORT_MAX_RETRIES + 1):
         remaining = deadline - time.monotonic()
@@ -834,7 +842,7 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_TIMEOUT",
                 f"Agent 执行超时（>{timeout_total:g}s）",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             )
         headers = {
             "Content-Type": "application/json",
@@ -863,7 +871,7 @@ def _post_json(
                     resp,
                     deadline=deadline,
                     timeout_total=timeout_total,
-                    failed_provenance=failed_provenance,
+                    failed_provenance=_current_failed_prov(),
                     stream_lines=accept_sse,
                 )
         except urllib.error.HTTPError as exc:
@@ -876,7 +884,7 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_FAILED",
                 f"HTTP {code}{': ' + detail if detail else ''}",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
         except TimeoutError as exc:
             last_exc = exc
@@ -893,7 +901,7 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_TIMEOUT",
                 timeout_msg,
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
@@ -911,7 +919,7 @@ def _post_json(
                 raise _make_agent_error(
                     "AGENT_TIMEOUT",
                     timeout_msg,
-                    failed_provenance=failed_provenance,
+                    failed_provenance=_current_failed_prov(),
                 ) from None
             last_exc = exc
             if _is_transient_transport_error(exc) and attempt < TRANSPORT_MAX_RETRIES:
@@ -922,7 +930,7 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_FAILED",
                 f"网络请求失败: {_redact_secret(str(exc.reason or exc), api_key)[:320]}",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
         except Exception as exc:
             if exc.__class__.__name__ == "AgentExecutionError":
@@ -936,14 +944,14 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_FAILED",
                 f"网络传输异常: {_redact_secret(str(exc), api_key)[:320]}",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
 
         if len(raw) > MAX_OUTPUT_BYTES:
             raise _make_agent_error(
                 "AGENT_OUTPUT_LIMIT",
                 "Agent 响应超过 4 MB 安全限额",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             )
 
         stripped_prefix = raw.lstrip()[:16]
@@ -958,16 +966,18 @@ def _post_json(
                 raise _make_agent_error(
                     "AGENT_INVALID_JSON",
                     f"Gemini SSE 流返回非合法 JSON: {exc}",
-                    failed_provenance=failed_provenance,
+                    failed_provenance=_current_failed_prov(),
                 ) from None
             if not events:
                 raise _make_agent_error(
                     "AGENT_INVALID_JSON",
                     "Gemini SSE 流未返回任何数据事件",
-                    failed_provenance=failed_provenance,
+                    failed_provenance=_current_failed_prov(),
                 )
             merged = _merge_gemini_sse_events(events)
             if _is_truncated_gemini_sse(merged):
+                if on_retry_body is not None:
+                    on_retry_body(merged)
                 last_exc = RuntimeError("Gemini SSE 流提前中断（未收到 finishReason）")
                 if attempt < TRANSPORT_MAX_RETRIES:
                     backoff = min(1.5, 0.5 * (attempt + 1))
@@ -977,7 +987,7 @@ def _post_json(
                 raise _make_agent_error(
                     "AGENT_FAILED",
                     "Gemini SSE 流提前中断（未收到 finishReason）",
-                    failed_provenance=failed_provenance,
+                    failed_provenance=_current_failed_prov(),
                 )
             return merged
 
@@ -987,20 +997,20 @@ def _post_json(
             raise _make_agent_error(
                 "AGENT_INVALID_JSON",
                 f"模型接口返回非合法 JSON: {exc}",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             ) from None
         if not isinstance(parsed, dict):
             raise _make_agent_error(
                 "AGENT_INVALID_JSON",
                 "模型接口返回的 JSON 顶层不是对象",
-                failed_provenance=failed_provenance,
+                failed_provenance=_current_failed_prov(),
             )
         return parsed
 
     raise _make_agent_error(
         "AGENT_FAILED",
         f"网络请求失败: {_redact_secret(str(last_exc), api_key)[:320]}",
-        failed_provenance=failed_provenance,
+        failed_provenance=_current_failed_prov(),
     )
 
 
@@ -1080,6 +1090,9 @@ def _build_instructions(system_prompt: str, tools: list[str]) -> str:
             f"（{', '.join(tools)}）访问相对路径下的沙箱文件（如 `source/fulltext.md`、"
             "`source/metadata.json`）。完成必要检索后，直接输出严格符合 JSON Schema 的单一 JSON 对象。"
         )
+    parts.append(
+        "输出严格符合 JSON Schema 的紧凑单行 JSON（禁止多余缩进与换行），并省略未观测到的可选空字段以节省输出空间。"
+    )
     return "\n\n".join(parts)
 
 
@@ -1495,6 +1508,10 @@ def invoke_openai_sandbox_endpoint(
                 if tool_defs:
                     payload["tools"] = tool_defs
 
+                def _record_retry_body(partial_body: dict[str, Any]) -> None:
+                    _accumulate_gemini_usage(usage_acc, partial_body.get("usageMetadata"))
+                    _accumulate_usage_cost(cost_acc, partial_body)
+
                 body = _post_json(
                     opener,
                     url,
@@ -1505,6 +1522,8 @@ def invoke_openai_sandbox_endpoint(
                     failed_provenance=_failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                     auth_mode="x-goog-api-key",
                     accept_sse=True,
+                    on_retry_body=_record_retry_body,
+                    failed_provenance_fn=lambda: _failed_prov(usage_acc, _sum_usage_cost(cost_acc)),
                 )
                 _accumulate_gemini_usage(usage_acc, body.get("usageMetadata"))
                 _accumulate_usage_cost(cost_acc, body)

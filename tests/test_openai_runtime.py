@@ -2001,7 +2001,7 @@ def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage(m
     )
     assert out_nb == {"ok": True}
     assert len(nb_pf_opener.requests) == 2
-    # open_timeout must be clamped to SSE_TTFB_TIMEOUT_SECONDS (90s) when stage timeout=300s
+    # open_timeout must be clamped to SSE_TTFB_TIMEOUT_SECONDS (150s) when stage timeout=300s
     assert nb_pf_opener.requests[0]["timeout"] == openai_runtime.SSE_TTFB_TIMEOUT_SECONDS
 
     # WHATWG SSE line splitting: literal U+2028/U+2029 inside JSON, UTF-8 BOM, CRLF, and multi-line data:
@@ -2095,3 +2095,360 @@ def test_gemini_v1beta_sse_streaming_merge_parallel_tools_split_json_and_usage(m
         {"text": "t1t2", "thought": True},
         {"text": '{"a":1}'},
     ]
+
+
+def test_gemini_helium_max_output_tokens_and_ttfb_timeout():
+    assert openai_runtime.SSE_TTFB_TIMEOUT_SECONDS == 150.0
+    assert openai_runtime._gemini_max_output_tokens("gemini-helium") == 262144
+    assert openai_runtime._gemini_max_output_tokens("gemini-4-helium-medium") == 262144
+    assert openai_runtime._gemini_max_output_tokens("gemini-4-neon") == 65536
+    assert openai_runtime._gemini_max_output_tokens("gemini-2.0-flash") == 8192
+
+    def _setup(wd: Path) -> None:
+        (wd / "source").mkdir(exist_ok=True)
+        (wd / "source" / "fulltext.md").write_text("demo", encoding="utf-8")
+
+    sse_ok = (
+        b'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\\"ok\\":true}"}]}}],'
+        b'"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":10}}\n\n'
+    )
+    opener = _ScriptedOpener(
+        [_FakeHTTPResponse(sse_ok, headers={"Content-Type": "text/event-stream"})]
+    )
+    _env, out, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "extract",
+        {"type": "object", "properties": {"ok": {"type": "boolean"}}},
+        _setup,
+        protocol="gemini_v1beta",
+        model="models/gemini-helium",
+        endpoint="https://gemini.example.com",
+        api_key="sk-test",
+        proxy_url="",
+        timeout=300,
+        budget=1.0,
+        tools=["Read"],
+        effort="low",
+        system_prompt="",
+        opener_factory=lambda _p: opener,
+    )
+    assert out == {"ok": True}
+    req = opener.requests[0]
+    assert req["timeout"] == 150.0
+    assert req["body"]["generationConfig"]["maxOutputTokens"] == 262144
+    sys_text = req["body"]["systemInstruction"]["parts"][0]["text"]
+    assert "紧凑单行 JSON" in sys_text
+
+
+def test_gemini_truncated_sse_retry_accumulates_usage(monkeypatch):
+    monkeypatch.setattr(openai_runtime.time, "sleep", lambda _s: None)
+
+    def _setup(wd: Path) -> None:
+        (wd / "source").mkdir(exist_ok=True)
+        (wd / "source" / "fulltext.md").write_text("demo", encoding="utf-8")
+
+    # Attempt 1: truncated SSE (no finishReason) with usageMetadata
+    sse_trunc = (
+        b'data: {"candidates":[{"content":{"parts":[{"text":"{\\"ok\\":"}]}}],'
+        b'"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":250,"thoughtsTokenCount":50,"cachedContentTokenCount":200}}\n\n'
+    )
+    # Attempt 2: complete SSE with STOP
+    sse_ok = (
+        b'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\\"ok\\":true}"}]}}],'
+        b'"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":100,"thoughtsTokenCount":20,"cachedContentTokenCount":400}}\n\n'
+    )
+    opener = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(sse_trunc, headers={"Content-Type": "text/event-stream"}),
+            _FakeHTTPResponse(sse_ok, headers={"Content-Type": "text/event-stream"}),
+        ]
+    )
+    env, out, *_ = openai_runtime.invoke_openai_sandbox_endpoint(
+        lambda _wd: "extract",
+        {"type": "object", "properties": {"ok": {"type": "boolean"}}},
+        _setup,
+        protocol="gemini_v1beta",
+        model="gemini-4-neon",
+        endpoint="https://gemini.example.com",
+        api_key="sk-test",
+        proxy_url="",
+        timeout=300,
+        budget=1.0,
+        tools=["Read"],
+        effort="medium",
+        system_prompt="",
+        opener_factory=lambda _p: opener,
+    )
+    assert out == {"ok": True}
+    assert env["usage"]["input_tokens"] == 2000
+    assert env["usage"]["output_tokens"] == 420
+    assert env["usage"]["cache_read_input_tokens"] == 600
+
+    # Also verify failed_provenance carries accumulated retry usage when all retries truncate
+    opener_fail = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(sse_trunc, headers={"Content-Type": "text/event-stream"}),
+            _FakeHTTPResponse(sse_trunc, headers={"Content-Type": "text/event-stream"}),
+            _FakeHTTPResponse(sse_trunc, headers={"Content-Type": "text/event-stream"}),
+        ]
+    )
+    with pytest.raises(agent.AgentExecutionError) as exc_info:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "extract",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-test",
+            proxy_url="",
+            timeout=300,
+            budget=1.0,
+            tools=["Read"],
+            effort="medium",
+            system_prompt="",
+            opener_factory=lambda _p: opener_fail,
+        )
+    fp = exc_info.value.failed_provenance
+    assert isinstance(fp, dict)
+    assert fp["usage"]["input_tokens"] == 3000
+    assert fp["usage"]["output_tokens"] == 900
+
+    # Attempt 1 truncated SSE followed by Attempt 2 HTTPError(500) must still preserve Attempt 1 usage
+    http_500 = urllib.error.HTTPError(
+        "https://gemini.example.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+        500,
+        "Internal Server Error",
+        hdrs=None,
+        fp=io.BytesIO(b'{"error":{"message":"backend hiccup"}}'),
+    )
+    opener_mixed = _ScriptedOpener(
+        [
+            _FakeHTTPResponse(sse_trunc, headers={"Content-Type": "text/event-stream"}),
+            http_500,
+        ]
+    )
+    with pytest.raises(agent.AgentExecutionError, match="HTTP 500") as mixed_exc:
+        openai_runtime.invoke_openai_sandbox_endpoint(
+            lambda _wd: "extract",
+            {"type": "object"},
+            _setup,
+            protocol="gemini_v1beta",
+            model="gemini-4-neon",
+            endpoint="https://gemini.example.com",
+            api_key="sk-test",
+            proxy_url="",
+            timeout=300,
+            budget=1.0,
+            tools=["Read"],
+            effort="medium",
+            system_prompt="",
+            opener_factory=lambda _p: opener_mixed,
+        )
+    fp_mixed = mixed_exc.value.failed_provenance
+    assert isinstance(fp_mixed, dict)
+    assert fp_mixed["usage"]["input_tokens"] == 1000
+    assert fp_mixed["usage"]["output_tokens"] == 300
+
+
+def test_max_tokens_downgrades_effort_to_low_and_avoids_identical_retry(monkeypatch):
+    def _setup(wd: Path) -> None:
+        (wd / "source").mkdir(exist_ok=True)
+        (wd / "source" / "fulltext.md").write_text("demo", encoding="utf-8")
+
+    # Case 1: single endpoint at effort='medium' -> attempt 1 MAX_TOKENS -> attempt 2 downgrades to 'low' and succeeds
+    calls_1: list[dict] = []
+
+    def _fake_invoke_1(executable, prompt_builder, schema, sandbox_setup, **kwargs):
+        calls_1.append({"model": kwargs["model"], "effort": kwargs["effort"]})
+        if len(calls_1) == 1:
+            raise agent.AgentExecutionError(
+                "AGENT_INVALID_JSON",
+                "Agent 未返回合法 JSON 结构化结果: Unterminated string [finishReason=MAX_TOKENS]",
+                failed_provenance={"usage": {"input_tokens": 500, "output_tokens": 65536}},
+            )
+        return (
+            {
+                "subtype": "success",
+                "is_error": False,
+                "usage": {"input_tokens": 500, "output_tokens": 42000},
+                "_protocol": "gemini_v1beta",
+            },
+            {"ok": True},
+            "prompt",
+            "exec-2",
+            "2027-01-01T00:00:00+00:00",
+            100,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_invoke_1)
+    settings_1 = {
+        "max_attempts": 2,
+        "endpoints": [
+            {
+                "endpoint_id": "ep1",
+                "name": "primary",
+                "provider_base_url": "https://gemini.example.com",
+                "api_key": "sk-1",
+                "model": "gemini-4-neon",
+                "protocol": "gemini_v1beta",
+                "enabled": True,
+                "proxy_url": "",
+            }
+        ],
+        "agent_profiles": {
+            "material_extract": {
+                "effort": "medium",
+                "allowed_tools": ["Read"],
+            }
+        },
+    }
+    out_1, prov_1 = agent.invoke_claude_sandbox(
+        "extract",
+        {"type": "object"},
+        _setup,
+        settings_1,
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert out_1 == {"ok": True}
+    assert calls_1 == [
+        {"model": "gemini-4-neon", "effort": "medium"},
+        {"model": "gemini-4-neon", "effort": "low"},
+    ]
+    assert prov_1["effort"] == "low"
+    assert prov_1["attempt_trace"][0]["effort_downgraded_to"] == "low"
+
+    # Case 2: single endpoint ALREADY at effort='low' -> stops immediately after 1 attempt (no identical retry!)
+    calls_2: list[dict] = []
+
+    def _fake_invoke_2(executable, prompt_builder, schema, sandbox_setup, **kwargs):
+        calls_2.append({"model": kwargs["model"], "effort": kwargs["effort"]})
+        raise agent.AgentExecutionError(
+            "AGENT_INVALID_JSON",
+            "Agent 未返回合法 JSON 结构化结果: Unterminated string [finishReason=MAX_TOKENS]",
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_invoke_2)
+    settings_2 = {
+        **settings_1,
+        "agent_profiles": {
+            "material_extract": {
+                "effort": "low",
+                "allowed_tools": ["Read"],
+            }
+        },
+    }
+    with pytest.raises(agent.AgentExecutionError, match="MAX_TOKENS"):
+        agent.invoke_claude_sandbox(
+            "extract",
+            {"type": "object"},
+            _setup,
+            settings_2,
+            stage="material_extract",
+            sleep_fn=lambda _s: None,
+        )
+    assert len(calls_2) == 1
+
+    # Case 3: two endpoints (ep1 gemini-4-neon at low, ep2 gemini-helium) -> fails over to ep2 immediately
+    calls_3: list[dict] = []
+
+    def _fake_invoke_3(executable, prompt_builder, schema, sandbox_setup, **kwargs):
+        calls_3.append({"model": kwargs["model"], "effort": kwargs["effort"]})
+        if kwargs["model"] == "gemini-4-neon":
+            raise agent.AgentExecutionError(
+                "AGENT_INVALID_JSON",
+                "Agent 未返回合法 JSON 结构化结果: Unterminated string [finishReason=MAX_TOKENS]",
+            )
+        return (
+            {
+                "subtype": "success",
+                "is_error": False,
+                "usage": {"input_tokens": 500, "output_tokens": 80000},
+                "_protocol": "gemini_v1beta",
+            },
+            {"ok": True},
+            "prompt",
+            "exec-3",
+            "2027-01-01T00:00:00+00:00",
+            100,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_invoke_3)
+    settings_3 = {
+        **settings_2,
+        "endpoints": [
+            settings_1["endpoints"][0],
+            {
+                "endpoint_id": "ep2",
+                "name": "helium-backup",
+                "provider_base_url": "https://gemini.example.com",
+                "api_key": "sk-2",
+                "model": "gemini-helium",
+                "protocol": "gemini_v1beta",
+                "enabled": True,
+                "proxy_url": "",
+            },
+        ],
+    }
+    out_3, prov_3 = agent.invoke_claude_sandbox(
+        "extract",
+        {"type": "object"},
+        _setup,
+        settings_3,
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert out_3 == {"ok": True}
+    assert calls_3 == [
+        {"model": "gemini-4-neon", "effort": "low"},
+        {"model": "gemini-helium", "effort": "low"},
+    ]
+    assert prov_3["model"] == "gemini-helium"
+
+    # Case 4: two endpoints at effort='medium', max_attempts=3 -> ep1 downgrades medium->low then dead,
+    # ep2 receives fresh effort='medium' (per-endpoint downgrade does not leak across endpoints)
+    calls_4: list[dict] = []
+
+    def _fake_invoke_4(executable, prompt_builder, schema, sandbox_setup, **kwargs):
+        calls_4.append({"model": kwargs["model"], "effort": kwargs["effort"]})
+        if kwargs["model"] == "gemini-4-neon":
+            raise agent.AgentExecutionError(
+                "AGENT_INVALID_JSON",
+                "Agent 未返回合法 JSON 结构化结果: Unterminated string [finishReason=MAX_TOKENS]",
+            )
+        return (
+            {
+                "subtype": "success",
+                "is_error": False,
+                "usage": {"input_tokens": 500, "output_tokens": 80000},
+                "_protocol": "gemini_v1beta",
+            },
+            {"ok": True},
+            "prompt",
+            "exec-4",
+            "2027-01-01T00:00:00+00:00",
+            100,
+        )
+
+    monkeypatch.setattr(agent, "_invoke_single_endpoint", _fake_invoke_4)
+    settings_4 = {
+        **settings_1,
+        "max_attempts": 3,
+        "endpoints": settings_3["endpoints"],
+    }
+    out_4, prov_4 = agent.invoke_claude_sandbox(
+        "extract",
+        {"type": "object"},
+        _setup,
+        settings_4,
+        stage="material_extract",
+        sleep_fn=lambda _s: None,
+    )
+    assert out_4 == {"ok": True}
+    assert calls_4 == [
+        {"model": "gemini-4-neon", "effort": "medium"},
+        {"model": "gemini-4-neon", "effort": "low"},
+        {"model": "gemini-helium", "effort": "medium"},
+    ]
+    assert prov_4["model"] == "gemini-helium"
+    assert prov_4["effort"] == "medium"

@@ -414,7 +414,8 @@ def init_schema(conn) -> None:
             )
             VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (agent_key) DO UPDATE
-               SET prompt_template = EXCLUDED.prompt_template
+               SET prompt_template = EXCLUDED.prompt_template,
+                   effort = EXCLUDED.effort
              WHERE agent_profiles.is_customized = false
             """,
             (
