@@ -19,6 +19,38 @@ from . import agent, db, export, schemas
 
 _NON_ALNUM_RE = re.compile(r"[\s\-_/()（）\[\]【】,，.。:：;；·•]+")
 _TOKEN_SPLIT_RE = re.compile(r"[^0-9A-Za-z\u4e00-\u9fff]+")
+_SUBSCRIPT_TRANS = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻µ", "01234567890123456789+-μ")
+_NUM_UNIT_TOKEN_RE = re.compile(
+    r"(?<![0-9a-z])(\d+(?:\.\d+)?)\s*(nm|μm|um|mm|wt%|vol%|phr|ppm|°c)\b",
+    re.IGNORECASE,
+)
+_CHEM_TOKEN_RE = re.compile(r"[a-z]+(?:\([a-z0-9]+\)|[0-9a-z])*")
+_STOP_WORDS = frozenset(
+    {"the", "and", "for", "with", "of", "in", "on", "to", "by", "as", "nm", "um"}
+)
+_QUALIFIER_GROUPS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        "__bare__",
+        ("bare", "pristine", "blank", "control", "unmodified", "uncoated"),
+        ("裸", "空白", "原膜", "未涂", "未改性", "对照"),
+    ),
+    (
+        "__powder__",
+        ("powder", "powders", "particle", "particles", "nanoparticle", "nanoparticles"),
+        ("粉体", "粉末", "颗粒"),
+    ),
+    (
+        "__composite__",
+        ("composite", "coated", "coating", "modified"),
+        ("复合", "涂覆", "涂层", "改性"),
+    ),
+    (
+        "__sep__",
+        ("separator", "separators", "membrane", "membranes", "substrate", "film"),
+        ("隔膜", "基膜"),
+    ),
+)
+_QUALIFIER_EN_WORDS = frozenset(w for _, en_words, _ in _QUALIFIER_GROUPS for w in en_words)
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Za-z0-9]+\b", re.IGNORECASE)
 _DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
@@ -56,21 +88,39 @@ def _to_iso_ts(val: object) -> str:
     return str(val or "").strip()
 
 
+def _normalize_chem_text(text: str) -> str:
+    return (text or "").translate(_SUBSCRIPT_TRANS)
+
+
 def _norm_sample_name(name: str) -> str:
-    return _NON_ALNUM_RE.sub("", (name or "").strip().lower())
+    return _NON_ALNUM_RE.sub("", _normalize_chem_text(name or "").strip().lower())
 
 
 def _extract_sample_tokens(sample: dict) -> set[str]:
-    parts: list[str] = [str(sample.get("composition") or "")]
+    parts: list[str] = [
+        str(sample.get("name") or ""),
+        str(sample.get("composition") or ""),
+    ]
     for ing in sample.get("ingredients") or []:
         if isinstance(ing, dict):
             parts.append(str(ing.get("name") or ""))
             parts.append(str(ing.get("grade") or ""))
     tokens: set[str] = set()
-    for part in parts:
-        for tok in _TOKEN_SPLIT_RE.split(part.lower()):
-            if len(tok) >= 2:
+    for raw_part in parts:
+        norm_part = _normalize_chem_text(raw_part).lower()
+        if not norm_part.strip():
+            continue
+        for m in _NUM_UNIT_TOKEN_RE.finditer(norm_part):
+            unit_norm = "μm" if m.group(2) == "um" else m.group(2)
+            tokens.add(f"{m.group(1)}{unit_norm}")
+        for m in _CHEM_TOKEN_RE.finditer(norm_part):
+            tok = m.group(0)
+            if len(tok) >= 2 and tok not in _STOP_WORDS and tok not in _QUALIFIER_EN_WORDS:
                 tokens.add(tok)
+        word_set = set(_TOKEN_SPLIT_RE.split(norm_part))
+        for tag, en_words, zh_substrings in _QUALIFIER_GROUPS:
+            if any(w in word_set for w in en_words) or any(z in norm_part for z in zh_substrings):
+                tokens.add(tag)
     return tokens
 
 
@@ -384,10 +434,72 @@ def _prf(matched: int, cand_total: int, gold_total: int) -> tuple[float, float, 
     return precision, recall, f1
 
 
+def _measurement_values_match(
+    c_val: float | None,
+    c_unit: str,
+    c_raw_norm: str,
+    c_approx: bool,
+    g_val: float | None,
+    g_unit: str,
+    g_raw_norm: str,
+    g_approx: bool,
+) -> tuple[bool, float]:
+    if c_val is not None and g_val is not None:
+        if c_unit and g_unit and c_unit != g_unit:
+            return False, float("inf")
+        tol = 0.15 if (c_approx or g_approx) else 0.05
+        if g_val == 0.0 and c_val == 0.0:
+            return True, 0.0
+        if g_val == 0.0 or c_val == 0.0:
+            diff = abs(c_val - g_val)
+            return (diff <= 1e-6), diff
+        rel_err = abs(c_val - g_val) / abs(g_val)
+        return (rel_err <= tol + 1e-9), rel_err
+    if c_val is None and g_val is None:
+        if c_raw_norm and c_raw_norm == g_raw_norm:
+            return True, 0.0
+    return False, float("inf")
+
+
+def _sample_measurement_overlap(
+    c_items: list[tuple[str, float | None, str, str, bool]],
+    g_items: list[tuple[str, float | None, str, str, bool]],
+) -> tuple[int, float]:
+    """Count greedy 1-to-1 matching measurements between two samples regardless of sample name."""
+    if not c_items or not g_items:
+        return 0, 0.0
+    edges: list[tuple[float, int, int]] = []
+    for ci, (c_metric, c_val, c_unit, c_raw, c_approx) in enumerate(c_items):
+        for gi, (g_metric, g_val, g_unit, g_raw, g_approx) in enumerate(g_items):
+            if c_metric != g_metric:
+                continue
+            ok, err = _measurement_values_match(
+                c_val, c_unit, c_raw, c_approx, g_val, g_unit, g_raw, g_approx
+            )
+            if ok:
+                edges.append((err, ci, gi))
+    edges.sort(key=lambda x: (x[0], x[1], x[2]))
+    used_c: set[int] = set()
+    used_g: set[int] = set()
+    matched = 0
+    for _err, ci, gi in edges:
+        if ci in used_c or gi in used_g:
+            continue
+        used_c.add(ci)
+        used_g.add(gi)
+        matched += 1
+    denom = min(len(c_items), len(g_items))
+    return matched, (matched / denom if denom > 0 else 0.0)
+
+
 def _match_samples(
-    cand_samples: list[dict], gold_samples: list[dict]
+    cand_samples: list[dict],
+    gold_samples: list[dict],
+    *,
+    cand_measurements: list[dict] | None = None,
+    gold_measurements: list[dict] | None = None,
 ) -> tuple[dict[str, str], int]:
-    """Greedy 1-to-1 sample matching returning ({cand_sid: gold_sid}, matched_count)."""
+    """Greedy 1-to-1 sample matching with cross-lingual/subscript tokens and measurement fallback."""
     cand_info = [
         (
             str(s.get("sample_id") or "").strip(),
@@ -405,25 +517,70 @@ def _match_samples(
         for s in gold_samples
     ]
 
+    cand_meas_by_sid: dict[str, list[tuple[str, float | None, str, str, bool]]] = {}
+    gold_meas_by_sid: dict[str, list[tuple[str, float | None, str, str, bool]]] = {}
+    for m in cand_measurements or []:
+        if not isinstance(m, dict):
+            continue
+        sid = str(m.get("sample_id") or "").strip()
+        if not sid:
+            continue
+        metric_key, val, unit, raw_norm = _canonicalize_measurement_value(m)
+        is_relaxed = schemas.infer_data_origin(m) == "plot_estimated" or bool(m.get("is_approx"))
+        cand_meas_by_sid.setdefault(sid, []).append((metric_key, val, unit, raw_norm, is_relaxed))
+    for m in gold_measurements or []:
+        if not isinstance(m, dict):
+            continue
+        sid = str(m.get("sample_id") or "").strip()
+        if not sid:
+            continue
+        metric_key, val, unit, raw_norm = _canonicalize_measurement_value(m)
+        is_relaxed = schemas.infer_data_origin(m) == "plot_estimated" or bool(m.get("is_approx"))
+        gold_meas_by_sid.setdefault(sid, []).append((metric_key, val, unit, raw_norm, is_relaxed))
+
     pairs: list[tuple[float, str, str]] = []
     for c_sid, c_name, c_toks in cand_info:
         for g_sid, g_name, g_toks in gold_info:
-            sim = 0.0
+            # Guard against cross-matching pure powder/particle samples with separator membranes
+            c_powder_only = "__powder__" in c_toks and "__sep__" not in c_toks
+            g_powder_only = "__powder__" in g_toks and "__sep__" not in g_toks
+            c_sep_only = "__sep__" in c_toks and "__powder__" not in c_toks
+            g_sep_only = "__sep__" in g_toks and "__powder__" not in g_toks
+            role_conflict = (c_powder_only and g_sep_only) or (c_sep_only and g_powder_only)
+
+            name_sim = 0.0
             if c_name and g_name and c_name == g_name:
-                sim = 1.0
+                name_sim = 1.0
+            elif role_conflict:
+                continue
             elif (
                 c_name
                 and g_name
                 and min(len(c_name), len(g_name)) >= 3
                 and (c_name in g_name or g_name in c_name)
             ):
-                sim = 0.85
+                name_sim = 0.85
             elif c_toks and g_toks:
                 inter = len(c_toks & g_toks)
                 union = len(c_toks | g_toks)
                 jaccard = inter / union if union else 0.0
-                if jaccard >= 0.5:
-                    sim = 0.5 + 0.3 * jaccard
+                if jaccard >= 0.45:
+                    name_sim = 0.55 + 0.30 * jaccard
+
+            meas_sim = 0.0
+            if cand_meas_by_sid and gold_meas_by_sid:
+                c_m = cand_meas_by_sid.get(c_sid) or []
+                g_m = gold_meas_by_sid.get(g_sid) or []
+                matched_m, overlap_ratio = _sample_measurement_overlap(c_m, g_m)
+                if (
+                    matched_m >= 2 or (matched_m == 1 and len(c_m) == 1 and len(g_m) == 1)
+                ) and overlap_ratio >= 0.4:
+                    meas_sim = 0.45 + 0.35 * overlap_ratio
+
+            if name_sim > 0.0 and meas_sim > 0.0:
+                sim = min(0.99, max(name_sim, meas_sim) + 0.05)
+            else:
+                sim = max(name_sim, meas_sim)
             if sim > 0.0:
                 pairs.append((sim, c_sid, g_sid))
 
@@ -448,21 +605,9 @@ def _measurements_match(
     g_sample_key, g_metric, g_val, g_unit, g_raw_norm, g_approx = g_item
     if c_sample_key != g_sample_key or c_metric != g_metric:
         return False, float("inf")
-    if c_val is not None and g_val is not None:
-        if c_unit and g_unit and c_unit != g_unit:
-            return False, float("inf")
-        tol = 0.15 if (c_approx or g_approx) else 0.05
-        if g_val == 0.0 and c_val == 0.0:
-            return True, 0.0
-        if g_val == 0.0 or c_val == 0.0:
-            diff = abs(c_val - g_val)
-            return (diff <= 1e-6), diff
-        rel_err = abs(c_val - g_val) / abs(g_val)
-        return (rel_err <= tol + 1e-9), rel_err
-    if c_val is None and g_val is None:
-        if c_raw_norm and c_raw_norm == g_raw_norm:
-            return True, 0.0
-    return False, float("inf")
+    return _measurement_values_match(
+        c_val, c_unit, c_raw_norm, c_approx, g_val, g_unit, g_raw_norm, g_approx
+    )
 
 
 def _depth_metrics(doc: dict) -> dict[str, int]:
@@ -568,7 +713,14 @@ def score_extraction_against_gold(candidate: dict, gold: dict, *, material_type:
 
     cand_samples = _extract_samples_list(cand_doc)
     gold_samples = _extract_samples_list(gold_doc)
-    cand_to_gold_sid, matched_samples = _match_samples(cand_samples, gold_samples)
+    cand_meas_raw = [m for m in (cand_doc.get("measurements") or []) if isinstance(m, dict)]
+    gold_meas_raw = [m for m in (gold_doc.get("measurements") or []) if isinstance(m, dict)]
+    cand_to_gold_sid, matched_samples = _match_samples(
+        cand_samples,
+        gold_samples,
+        cand_measurements=cand_meas_raw,
+        gold_measurements=gold_meas_raw,
+    )
     sample_precision, sample_recall, sample_f1 = _prf(
         matched_samples, len(cand_samples), len(gold_samples)
     )
@@ -585,9 +737,6 @@ def score_extraction_against_gold(candidate: dict, gold: dict, *, material_type:
         )
         for s in gold_samples
     }
-
-    cand_meas_raw = [m for m in (cand_doc.get("measurements") or []) if isinstance(m, dict)]
-    gold_meas_raw = [m for m in (gold_doc.get("measurements") or []) if isinstance(m, dict)]
 
     cand_meas_norm: list[tuple[str, str, float | None, str, str, bool]] = []
     for m in cand_meas_raw:
@@ -708,6 +857,8 @@ def compare_paired_runs(candidate_run: dict, baseline_run: dict) -> dict:
             },
             "dimension_deltas": {},
             "cost_usd_delta": 0.0,
+            "input_tokens_delta": 0,
+            "output_tokens_delta": 0,
             "duration_ms_delta": 0,
             "paired_items": [],
         }
@@ -729,6 +880,10 @@ def compare_paired_runs(candidate_run: dict, baseline_run: dict) -> dict:
     base_dim_sums = {k: 0.0 for k in dim_keys}
     cand_cost = 0.0
     base_cost = 0.0
+    cand_in_tok = 0
+    base_in_tok = 0
+    cand_out_tok = 0
+    base_out_tok = 0
     cand_dur = 0
     base_dur = 0
 
@@ -746,6 +901,10 @@ def compare_paired_runs(candidate_run: dict, baseline_run: dict) -> dict:
             base_dim_sums[k] += float(b.get(k) or 0.0)
         cand_cost += float(c.get("cost_usd") or 0.0)
         base_cost += float(b.get("cost_usd") or 0.0)
+        cand_in_tok += int(c.get("input_tokens") or 0)
+        base_in_tok += int(b.get("input_tokens") or 0)
+        cand_out_tok += int(c.get("output_tokens") or 0)
+        base_out_tok += int(b.get("output_tokens") or 0)
         cand_dur += int(c.get("duration_ms") or 0)
         base_dur += int(b.get("duration_ms") or 0)
         paired_items.append(
@@ -804,6 +963,8 @@ def compare_paired_runs(candidate_run: dict, baseline_run: dict) -> dict:
         },
         "dimension_deltas": dimension_deltas,
         "cost_usd_delta": round(cand_cost - base_cost, 6),
+        "input_tokens_delta": cand_in_tok - base_in_tok,
+        "output_tokens_delta": cand_out_tok - base_out_tok,
         "duration_ms_delta": cand_dur - base_dur,
         "paired_items": paired_items,
     }
@@ -937,6 +1098,9 @@ def run_eval_replay(
 
     run_items: list[dict] = []
     total_cost_usd = 0.0
+    total_input_tokens = 0
+    total_output_tokens = 0
+    total_cache_read_tokens = 0
     total_duration_ms = 0
     total_auto_refined_rounds = 0
 
@@ -948,6 +1112,9 @@ def run_eval_replay(
 
         error_msg = ""
         cost_usd = 0.0
+        input_tokens = 0
+        output_tokens = 0
+        cache_read_tokens = 0
         duration_ms = 0
         auto_refined_rounds = 0
 
@@ -960,35 +1127,46 @@ def run_eval_replay(
             run_opts: dict[str, object] = {"refine_mode": refine_mode}
             if extract_mode:
                 run_opts["extract_mode"] = extract_mode
+            item_provenances: list[dict] = []
             t0 = time.monotonic()
             try:
-                candidate_draft, audit_rep, provenances = agent.run_material_pipeline(
+                candidate_draft, audit_rep, _provs = agent.run_material_pipeline(
                     material,
                     domain_info,
                     copy.deepcopy(base_settings),
                     run_options=run_opts,
                     runner=runner or agent.invoke_claude_sandbox,
+                    provenance_sink=item_provenances,
                 )
                 auto_refined_rounds = int((audit_rep or {}).get("auto_refined_rounds") or 0)
-                cost_usd = 0.0
-                for p in provenances or []:
-                    if not isinstance(p, dict):
-                        continue
-                    raw_cost = (
-                        p.get("total_cost_usd")
-                        if p.get("total_cost_usd") is not None
-                        else p.get("cost_usd")
-                    )
-                    if (
-                        isinstance(raw_cost, (int, float))
-                        and not isinstance(raw_cost, bool)
-                        and math.isfinite(float(raw_cost))
-                    ):
-                        cost_usd += float(raw_cost)
             except Exception as exc:
                 candidate_draft = {}
                 error_msg = str(exc)
             duration_ms = int((time.monotonic() - t0) * 1000)
+            for p in item_provenances:
+                if not isinstance(p, dict):
+                    continue
+                raw_cost = (
+                    p.get("total_cost_usd")
+                    if p.get("total_cost_usd") is not None
+                    else p.get("cost_usd")
+                )
+                if (
+                    isinstance(raw_cost, (int, float))
+                    and not isinstance(raw_cost, bool)
+                    and math.isfinite(float(raw_cost))
+                ):
+                    cost_usd += float(raw_cost)
+                usage = p.get("usage") if isinstance(p.get("usage"), dict) else {}
+                raw_in = usage.get("input_tokens")
+                raw_out = usage.get("output_tokens")
+                raw_cache = usage.get("cache_read_input_tokens")
+                if isinstance(raw_in, int) and not isinstance(raw_in, bool):
+                    input_tokens += raw_in
+                if isinstance(raw_out, int) and not isinstance(raw_out, bool):
+                    output_tokens += raw_out
+                if isinstance(raw_cache, int) and not isinstance(raw_cache, bool):
+                    cache_read_tokens += raw_cache
 
         scored = score_extraction_against_gold(
             candidate_draft, gold, material_type=mat_type or material.get("material_type", "")
@@ -998,6 +1176,9 @@ def run_eval_replay(
                 "material_id": mid,
                 "title": item.get("title") or material.get("title") or "",
                 "cost_usd": round(cost_usd, 6),
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cache_read_tokens": cache_read_tokens,
                 "duration_ms": duration_ms,
                 "auto_refined_rounds": auto_refined_rounds,
                 **({"error": error_msg} if error_msg else {}),
@@ -1005,6 +1186,9 @@ def run_eval_replay(
         )
         run_items.append(scored)
         total_cost_usd += cost_usd
+        total_input_tokens += input_tokens
+        total_output_tokens += output_tokens
+        total_cache_read_tokens += cache_read_tokens
         total_duration_ms += duration_ms
         total_auto_refined_rounds += auto_refined_rounds
 
@@ -1028,6 +1212,9 @@ def run_eval_replay(
             round(sum(it["evidence_score"] for it in run_items) / n, 6) if n else 0.0
         ),
         "total_cost_usd": round(total_cost_usd, 6),
+        "total_input_tokens": total_input_tokens,
+        "total_output_tokens": total_output_tokens,
+        "total_cache_read_tokens": total_cache_read_tokens,
         "total_duration_ms": total_duration_ms,
         "total_auto_refined_rounds": total_auto_refined_rounds,
     }
