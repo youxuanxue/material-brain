@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 _CHILD_ENV_ALLOWLIST = (
     "PATH",
@@ -72,6 +73,28 @@ def normalize_openai_v1_base_url(endpoint: str) -> str:
     return f"{base}/v1"
 
 
+def normalize_gemini_base_url(endpoint: str) -> str:
+    """Normalize Gemini base_url by stripping trailing ``/``, ``/v1beta``, or ``/v1``."""
+    base = (endpoint or "").strip().rstrip("/")
+    while base:
+        low = base.lower()
+        if low.endswith("/v1beta"):
+            base = base[:-7].rstrip("/")
+        elif low.endswith("/v1"):
+            base = base[:-3].rstrip("/")
+        else:
+            break
+    return base
+
+
+def _gemini_api_model_uri(endpoint: str, clean_model: str) -> str:
+    norm_base = normalize_gemini_base_url(endpoint)
+    parsed = urlsplit(norm_base)
+    host_path = f"{parsed.netloc}{parsed.path}".rstrip("/")
+    target = host_path or norm_base
+    return f"gemini-api://{target}/models/{clean_model}"
+
+
 def prepend_system_prompt(prompt: str, system_prompt: str) -> str:
     """Prepend optional system instructions when a CLI lacks a dedicated system-prompt flag."""
     sys_text = (system_prompt or "").strip()
@@ -112,11 +135,25 @@ def _redact_secret(text: str, api_key: str) -> str:
     return text
 
 
+_STRICT_CONSTRAINT_KEYS = (
+    "enum",
+    "properties",
+    "items",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "minItems",
+    "maxItems",
+)
+_STRICT_UNSUPPORTED_STRING_KEYS = frozenset({"minLength", "maxLength"})
+
+
 def _make_nullable(subschema: dict[str, Any]) -> dict[str, Any]:
     if _schema_allows_null(subschema):
         return subschema
-    # Keep enum / object / array / length constraints strictly scoped to the non-null branch
-    if any(k in subschema for k in ("enum", "properties", "items", "minLength", "minItems")):
+    # Keep enum / object / array / numeric / length constraints scoped to the non-null branch
+    if any(k in subschema for k in _STRICT_CONSTRAINT_KEYS):
         return {"anyOf": [subschema, {"type": "null"}]}
     t = subschema.get("type")
     if isinstance(t, str):
@@ -136,6 +173,8 @@ def to_openai_strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
             return copy.deepcopy(node)
         out: dict[str, Any] = {}
         for k, v in node.items():
+            if k in _STRICT_UNSUPPORTED_STRING_KEYS:
+                continue
             if k == "properties" and isinstance(v, dict):
                 continue
             if k == "items":
@@ -157,6 +196,22 @@ def to_openai_strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
             out["properties"] = new_props
             out["required"] = list(new_props.keys())
             out["additionalProperties"] = False
+
+        # OpenAI strict mode forbids multi-type arrays containing "null" alongside type-specific
+        # constraints (e.g. type=["object", "null"] with "properties"); split into anyOf instead.
+        out_type = out.get("type")
+        if (
+            isinstance(out_type, list)
+            and "null" in out_type
+            and any(k in out for k in _STRICT_CONSTRAINT_KEYS)
+        ):
+            non_null = [t for t in out_type if t != "null"]
+            if non_null:
+                non_null_branch = {
+                    **out,
+                    "type": non_null[0] if len(non_null) == 1 else non_null,
+                }
+                return {"anyOf": [non_null_branch, {"type": "null"}]}
         return out
 
     return _convert(schema)
@@ -211,7 +266,6 @@ def strip_optional_nulls(data: Any, orig_schema: Any) -> Any:
 def build_agy_settings(endpoint: str, model: str, work_dir: Path) -> dict[str, Any]:
     """Build session-scoped read-only & gateway BYOK settings for ``agy --settings``."""
     clean_model = strip_gemini_model_prefix(model)
-    base = (endpoint or "").strip().rstrip("/")
     return {
         "modelProvider": "gemini",
         "agentMode": "",
@@ -222,7 +276,7 @@ def build_agy_settings(endpoint: str, model: str, work_dir: Path) -> dict[str, A
         "customModelsConfig": {
             "customModels": {
                 clean_model: {
-                    "modelName": f"gemini-api://{base}/models/{clean_model}",
+                    "modelName": _gemini_api_model_uri(endpoint, clean_model),
                     "label": clean_model,
                 }
             }
@@ -241,13 +295,19 @@ def build_agy_settings(endpoint: str, model: str, work_dir: Path) -> dict[str, A
     }
 
 
-def build_agy_env(api_key: str, endpoint: str, *, proxy_url: str = "") -> dict[str, str]:
-    """Strict allowlist environment for isolated ``agy`` CLI execution."""
+def build_agy_env(
+    api_key: str, endpoint: str, agy_home: Path, *, proxy_url: str = ""
+) -> dict[str, str]:
+    """Strict allowlist environment with isolated ``HOME``/XDG dirs for ``agy`` CLI execution."""
     env = _base_child_env(proxy_url)
     env.update(
         {
+            "HOME": str(agy_home),
+            "XDG_CONFIG_HOME": str(agy_home / ".config"),
+            "XDG_DATA_HOME": str(agy_home / ".local" / "share"),
+            "XDG_STATE_HOME": str(agy_home / ".local" / "state"),
             "GEMINI_API_KEY": api_key,
-            "GOOGLE_GEMINI_BASE_URL": (endpoint or "").strip().rstrip("/"),
+            "GOOGLE_GEMINI_BASE_URL": normalize_gemini_base_url(endpoint),
             "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
         }
     )
@@ -268,6 +328,7 @@ def build_agy_command(
     cmd = [
         executable,
         "--no-server",
+        "--sandbox",
         "-p",
         prompt_arg,
         "--model",

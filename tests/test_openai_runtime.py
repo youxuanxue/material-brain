@@ -480,6 +480,8 @@ def test_openai_chat_tool_loop_with_grep_png_and_usage():
 
 def test_openai_runtime_guardrails_proxy_filter_and_secret_redaction(monkeypatch):
     # 1. Proxy builder filters out socks5 env vars when proxy_url is empty
+    for var in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HTTPS_PROXY", "socks5://127.0.0.1:1171")
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
     opener = openai_runtime._build_proxy_opener("")

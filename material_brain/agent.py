@@ -96,6 +96,7 @@ class AgentExecutionError(RuntimeError):
 _USAGE_TOKEN_KEYS = (
     "input_tokens",
     "output_tokens",
+    "thinking_tokens",
     "cache_read_input_tokens",
     "cache_creation_input_tokens",
 )
@@ -105,7 +106,11 @@ def _extract_usage_and_cost(envelope: object) -> tuple[dict[str, int], float | N
     if not isinstance(envelope, dict):
         return {}, None
     raw_usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
-    usage = {k: v for k, v in raw_usage.items() if k in _USAGE_TOKEN_KEYS and isinstance(v, int)}
+    usage = {
+        k: v
+        for k, v in raw_usage.items()
+        if k in _USAGE_TOKEN_KEYS and isinstance(v, int) and not isinstance(v, bool)
+    }
     raw_cost = envelope.get("total_cost_usd")
     cost = (
         float(raw_cost)
@@ -820,6 +825,8 @@ def _invoke_single_endpoint(
         with tempfile.TemporaryDirectory(prefix="mb-agent-sandbox-") as tmp:
             root = Path(tmp)
             os.chmod(root, 0o700)
+            agy_home = root / ".agy-home"
+            agy_home.mkdir(mode=0o700)
             work_dir = root / "workspace"
             work_dir.mkdir(mode=0o755)
             sandbox_setup(work_dir)
@@ -858,7 +865,7 @@ def _invoke_single_endpoint(
                 timeout=timeout,
                 effort=effort,
             )
-            child_env = cli_runners.build_agy_env(api_key, endpoint, proxy_url=proxy_url)
+            child_env = cli_runners.build_agy_env(api_key, endpoint, agy_home, proxy_url=proxy_url)
             rc, raw_out, raw_err = _run_cli_process(
                 command,
                 cwd=work_dir,
@@ -971,7 +978,9 @@ def _invoke_single_endpoint(
             cli_label="claude",
         )
         if rc != 0:
-            err_tail = _extract_cli_failure_detail(raw[:8192], raw_err[:2048])
+            err_tail = cli_runners._redact_secret(
+                _extract_cli_failure_detail(raw[:8192], raw_err[:2048]), api_key
+            )
             raise AgentExecutionError(
                 "AGENT_FAILED",
                 f"claude CLI 退出失败（exit {rc}）{': ' + err_tail if err_tail else ''}",
@@ -1001,7 +1010,7 @@ def _invoke_single_endpoint(
         )
         raise AgentExecutionError(
             "AGENT_INVALID_JSON",
-            f"Agent 未返回合法 JSON 结构化结果: {exc}",
+            f"Agent 未返回合法 JSON 结构化结果: {cli_runners._redact_secret(str(exc), api_key)}",
             failed_provenance=failed_prov,
         ) from None
 
@@ -1021,7 +1030,7 @@ def invoke_claude_sandbox(
     progress_cb: Callable[[str], None] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[dict, dict]:
-    """Run sandboxed multi-protocol Agent (OpenAI Responses/Chat, Gemini v1beta, or claude -p) with ordered failover."""
+    """Run sandboxed multi-protocol Agent (claude -p, agy -p, codex exec, or OpenAI/Gemini HTTP) with ordered failover."""
     executable = shutil.which(os.environ.get("MB_AGENT_EXECUTABLE", "claude")) or ""
 
     candidates = _candidate_endpoints(settings)

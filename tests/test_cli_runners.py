@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,11 +15,23 @@ from material_brain import agent, cli_runners, openai_runtime, schemas
 def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
     work_dir = tmp_path / "ws"
     work_dir.mkdir()
+    agy_home = tmp_path / ".agy-home"
+    agy_home.mkdir()
     schema_path = tmp_path / "schema.json"
     settings_path = tmp_path / "settings.json"
 
+    assert cli_runners.normalize_gemini_base_url("https://tk.example.com/v1/") == (
+        "https://tk.example.com"
+    )
+    assert cli_runners.normalize_gemini_base_url("https://tk.example.com/v1beta") == (
+        "https://tk.example.com"
+    )
+    assert cli_runners.normalize_gemini_base_url("https://tk.example.com/proxy/v1beta/") == (
+        "https://tk.example.com/proxy"
+    )
+
     settings_obj = cli_runners.build_agy_settings(
-        "https://tk.example.com/", "models/gemini-4-neon", work_dir
+        "https://tk.example.com/v1beta/", "models/gemini-4-neon", work_dir
     )
     assert settings_obj["modelProvider"] == "gemini"
     assert settings_obj["agentMode"] == ""
@@ -28,7 +41,7 @@ def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
     assert settings_obj["sharedServer"] == "off"
     assert settings_obj["customModelsConfig"]["customModels"] == {
         "gemini-4-neon": {
-            "modelName": "gemini-api://https://tk.example.com/models/gemini-4-neon",
+            "modelName": "gemini-api://tk.example.com/models/gemini-4-neon",
             "label": "gemini-4-neon",
         }
     }
@@ -43,9 +56,17 @@ def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
     ):
         assert denied in settings_obj["permissions"]["deny"]
 
+    for var in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HTTP_PROXY", "socks5://127.0.0.1:1080")
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8080")
-    env = cli_runners.build_agy_env("sk-gem-secret", "https://tk.example.com/", proxy_url="")
+    env = cli_runners.build_agy_env(
+        "sk-gem-secret", "https://tk.example.com/v1/", agy_home, proxy_url=""
+    )
+    assert env["HOME"] == str(agy_home)
+    assert env["XDG_CONFIG_HOME"] == str(agy_home / ".config")
+    assert env["XDG_DATA_HOME"] == str(agy_home / ".local" / "share")
+    assert env["XDG_STATE_HOME"] == str(agy_home / ".local" / "state")
     assert env["GEMINI_API_KEY"] == "sk-gem-secret"
     assert env["GOOGLE_GEMINI_BASE_URL"] == "https://tk.example.com"
     assert env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
@@ -61,7 +82,7 @@ def test_agy_cli_command_settings_env_and_parse(tmp_path: Path, monkeypatch):
         timeout=300,
         effort="low",
     )
-    assert cmd[:4] == ["/opt/homebrew/bin/agy", "--no-server", "-p", "extract paper"]
+    assert cmd[:5] == ["/opt/homebrew/bin/agy", "--no-server", "--sandbox", "-p", "extract paper"]
     assert cmd[cmd.index("--model") + 1] == "gemini-helium"
     assert cmd[cmd.index("--output-format") + 1] == "json"
     assert cmd[cmd.index("--json-schema") + 1] == str(schema_path)
@@ -137,6 +158,8 @@ def test_codex_cli_command_config_strict_schema_and_parse(tmp_path: Path, monkey
         "https://tk.example.com/v1"
     )
 
+    for var in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HTTP_PROXY", "socks5h://127.0.0.1:1080")
     env = cli_runners.build_codex_env(
         "sk-codex-secret", codex_home, proxy_url="http://127.0.0.1:7890"
@@ -160,13 +183,19 @@ def test_codex_cli_command_config_strict_schema_and_parse(tmp_path: Path, monkey
     assert cmd[cmd.index("-o") + 1] == str(output_path)
     assert cmd[-1] == "-"
 
-    # Strict schema adaptation on real THREE_LAYER_SCHEMA and FAST_REPAIR_PATCH_SCHEMA
+    # Strict schema adaptation across ALL 7 MB schemas
     def _assert_strict(node):
         if isinstance(node, dict):
-            # Never emit nullable type alongside enum missing None
+            # OpenAI strict mode forbids minLength/maxLength
+            assert "minLength" not in node
+            assert "maxLength" not in node
+            # Never emit multi-type nullable alongside type-specific constraints
             t = node.get("type")
-            if isinstance(t, list) and "null" in t and "enum" in node:
-                assert None in node["enum"]
+            if isinstance(t, list) and "null" in t:
+                assert "properties" not in node
+                assert "items" not in node
+                if "enum" in node:
+                    assert None in node["enum"]
             if "properties" in node:
                 assert node.get("additionalProperties") is False
                 assert set(node.get("required") or []) == set(node["properties"].keys())
@@ -178,20 +207,31 @@ def test_codex_cli_command_config_strict_schema_and_parse(tmp_path: Path, monkey
                 for b in node.get(bkey) or []:
                     _assert_strict(b)
 
+    for schema_name in (
+        "THREE_LAYER_SCHEMA",
+        "FAST_REPAIR_PATCH_SCHEMA",
+        "CHART_EXTRACT_PATCH_SCHEMA",
+        "INSIGHT_SYNTH_PATCH_SCHEMA",
+        "AUDIT_REPORT_SCHEMA",
+        "RD_PLAN_SCHEMA",
+        "RD_FEEDBACK_EVAL_SCHEMA",
+    ):
+        strict_s = cli_runners.to_openai_strict_schema(getattr(schemas, schema_name))
+        _assert_strict(strict_s)
+
     strict = cli_runners.to_openai_strict_schema(schemas.THREE_LAYER_SCHEMA)
-    _assert_strict(strict)
+    assert "anyOf" in strict["properties"]["source_meta"]
+    assert {"type": "null"} in strict["properties"]["source_meta"]["anyOf"]
+    assert "anyOf" in strict["properties"]["study_units"]["items"]["properties"]["figure"]
     meas_props = strict["properties"]["measurements"]["items"]["properties"]
     assert "anyOf" in meas_props["data_origin"]
     assert {"type": "null"} in meas_props["data_origin"]["anyOf"]
 
-    strict_patch = cli_runners.to_openai_strict_schema(schemas.FAST_REPAIR_PATCH_SCHEMA)
-    _assert_strict(strict_patch)
-
-    # strip_optional_nulls drops strict-injected optional nulls while keeping explicitly nullable value_num/figure
+    # strip_optional_nulls drops strict-injected optional nulls while keeping explicitly nullable source_meta/value_num/figure
     sample_out = {
         "title": "Test Paper",
         "abstract_zh": "摘要",
-        "source_meta": None,  # optional in THREE_LAYER_SCHEMA -> stripped
+        "source_meta": None,  # explicitly nullable in THREE_LAYER_SCHEMA -> preserved
         "test_systems": None,  # optional -> stripped
         "study_units": [
             {
@@ -281,6 +321,38 @@ def test_codex_cli_command_config_strict_schema_and_parse(tmp_path: Path, monkey
     assert "data_origin" not in cleaned["measurements"][0]
     assert schemas.validate_three_layer(cleaned) == []
 
+    # Populated source_meta + test_systems strips optional nulls (cathode/anode) and passes validate_three_layer
+    populated = cli_runners.strip_optional_nulls(
+        {
+            **sample_out,
+            "source_meta": {
+                "original_title": "Paper Title",
+                "doi": "10.1000/test",
+                "year": "2026",
+                "venue": "J. Power Sources",
+            },
+            "test_systems": [
+                {
+                    "system_id": "ts1",
+                    "name": "Half cell",
+                    "system_type": "half_cell",
+                    "cathode": None,
+                    "anode": None,
+                    "electrolyte": None,
+                    "test_conditions": None,
+                    "missing_info": None,
+                }
+            ],
+        },
+        schemas.THREE_LAYER_SCHEMA,
+    )
+    assert populated["source_meta"]["original_title"] == "Paper Title"
+    assert populated["test_systems"] == [
+        {"system_id": "ts1", "name": "Half cell", "system_type": "half_cell"}
+    ]
+    assert "observations" not in populated
+    assert schemas.validate_three_layer(populated) == []
+
     # parse_codex_output redacts api_key on error
     with pytest.raises(agent.AgentExecutionError) as codex_err:
         cli_runners.parse_codex_output(
@@ -314,10 +386,16 @@ def test_auto_routing_end_to_end_cli_dispatch_and_missing_cli_failover(monkeypat
             settings_data = json.loads(settings_path.read_text(encoding="utf-8"))
             assert settings_data["modelProvider"] == "gemini"
             assert "command(*)" in settings_data["permissions"]["deny"]
+            assert kwargs["env"]["HOME"] != os.environ.get("HOME")
             payload = {
                 "status": "SUCCESS",
                 "structured_output": {"via": "agy"},
-                "usage": {"input_tokens": 111, "output_tokens": 22, "cache_read_tokens": 33},
+                "usage": {
+                    "input_tokens": 111,
+                    "output_tokens": 22,
+                    "thinking_tokens": 15,
+                    "cache_read_tokens": 33,
+                },
             }
             stdout_f.write(json.dumps(payload).encode("utf-8"))
             stdout_f.flush()
@@ -391,6 +469,21 @@ def test_auto_routing_end_to_end_cli_dispatch_and_missing_cli_failover(monkeypat
         assert out == {"via": expected_via}
         assert prov["protocol"] == expected_proto
         assert prov["agent"] == expected_agent
+        if expected_agent == "agy":
+            assert prov["usage"] == {
+                "input_tokens": 111,
+                "output_tokens": 22,
+                "thinking_tokens": 15,
+                "cache_read_input_tokens": 33,
+            }
+        elif expected_agent == "codex":
+            assert prov["usage"] == {
+                "input_tokens": 200,
+                "output_tokens": 40,
+                "cache_read_input_tokens": 50,
+            }
+        else:
+            assert prov["usage"] == {"input_tokens": 300, "output_tokens": 60}
 
     # Strict pairing: missing agy CLI raises AGENT_CLI_MISSING and fails over to backup endpoint
     monkeypatch.setattr(
@@ -432,3 +525,87 @@ def test_auto_routing_end_to_end_cli_dispatch_and_missing_cli_failover(monkeypat
     assert prov_fb["attempt_trace"][0]["error_code"] == "AGENT_CLI_MISSING"
     assert prov_fb["attempt_trace"][0]["protocol"] == "agy_cli"
     assert openai_runtime.resolve_endpoint_protocol("auto", "deepseek-chat") == "openai_responses"
+
+
+def test_agy_large_prompt_spill_and_claude_cli_secret_redaction(monkeypatch):
+    # 1) agy_cli spills >64KB prompt to read-only source/_task_prompt.md to avoid ARG_MAX
+    spilled_prompt: list[str] = []
+
+    def _fake_agy_popen(cmd, **kwargs):
+        cwd = Path(kwargs["cwd"])
+        prompt_file = cwd / "source" / "_task_prompt.md"
+        assert prompt_file.is_file()
+        assert len(prompt_file.read_text(encoding="utf-8")) > 65536
+        spilled_prompt.append(cmd[cmd.index("-p") + 1])
+        stdout_f = kwargs["stdout"]
+        stdout_f.write(
+            json.dumps(
+                {
+                    "status": "SUCCESS",
+                    "structured_output": {"ok": True},
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                }
+            ).encode("utf-8")
+        )
+        stdout_f.flush()
+        return SimpleNamespace(pid=42425, returncode=0, poll=lambda: 0, wait=lambda: 0)
+
+    monkeypatch.setattr(agent.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(agent.subprocess, "Popen", _fake_agy_popen)
+    monkeypatch.setattr(agent, "_stop_process", lambda *_a, **_kw: None)
+
+    huge_prompt = "材料科学论文全文内容" * 10000
+    out, _prov = agent.invoke_claude_sandbox(
+        huge_prompt,
+        {"type": "object", "properties": {"ok": {"type": "boolean"}}},
+        lambda wd: (wd / "source").mkdir(parents=True, exist_ok=True),
+        {
+            "max_attempts": 1,
+            "endpoints": [
+                {
+                    "endpoint_id": "ep-agy",
+                    "name": "AGY",
+                    "provider_base_url": "https://tk.example.com",
+                    "api_key": "sk-agy-secret",
+                    "model": "gemini-4-neon",
+                    "protocol": "agy_cli",
+                    "enabled": True,
+                }
+            ],
+        },
+        sleep_fn=lambda _s: None,
+    )
+    assert out == {"ok": True}
+    assert spilled_prompt and "source/_task_prompt.md" in spilled_prompt[0]
+
+    # 2) anthropic_cli redacts api_key on non-zero exit error
+    def _fake_claude_fail(cmd, **kwargs):
+        stderr_f = kwargs["stderr"]
+        stderr_f.write(b"auth rejected for key sk-claude-secret-999")
+        stderr_f.flush()
+        return SimpleNamespace(pid=42426, returncode=1, poll=lambda: 1, wait=lambda: 1)
+
+    monkeypatch.setattr(agent.subprocess, "Popen", _fake_claude_fail)
+    with pytest.raises(agent.AgentExecutionError) as exc_info:
+        agent.invoke_claude_sandbox(
+            "demo",
+            {"type": "object"},
+            lambda wd: (wd / "source").mkdir(parents=True, exist_ok=True),
+            {
+                "max_attempts": 1,
+                "endpoints": [
+                    {
+                        "endpoint_id": "ep-cl",
+                        "name": "Claude",
+                        "provider_base_url": "https://tk.example.com",
+                        "api_key": "sk-claude-secret-999",
+                        "model": "claude-sonnet-4-6",
+                        "protocol": "anthropic_cli",
+                        "enabled": True,
+                    }
+                ],
+            },
+            sleep_fn=lambda _s: None,
+        )
+    assert "sk-claude-secret-999" not in str(exc_info.value)
+    assert "[REDACTED]" in str(exc_info.value)
