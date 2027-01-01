@@ -76,21 +76,23 @@ def test_protocol_normalization_and_auto_routing():
     assert openai_runtime.normalize_protocol("") == "auto"
     assert openai_runtime.normalize_protocol("  OPENAI_RESPONSES ") == "openai_responses"
     assert openai_runtime.normalize_protocol("  GEMINI_V1BETA ") == "gemini_v1beta"
+    assert openai_runtime.normalize_protocol("  AGY_CLI ") == "agy_cli"
+    assert openai_runtime.normalize_protocol("  CODEX_CLI ") == "codex_cli"
 
     with pytest.raises(ValueError, match="不支持的请求协议"):
         openai_runtime.normalize_protocol("gemini_native")
 
-    # Auto routing: claude* -> anthropic_cli; gemini* -> gemini_v1beta; others -> openai_responses
+    # Auto routing: claude* -> anthropic_cli; gemini* -> agy_cli; gpt*/o1/o3/o4/codex* -> codex_cli; others -> openai_responses
     assert openai_runtime.resolve_endpoint_protocol("auto", "claude-sonnet-4-6") == "anthropic_cli"
     assert openai_runtime.resolve_endpoint_protocol("auto", "Claude-Opus-4") == "anthropic_cli"
-    assert openai_runtime.resolve_endpoint_protocol("auto", "gemini-4-neon") == "gemini_v1beta"
-    assert openai_runtime.resolve_endpoint_protocol("auto", "Gemini-3-Pro") == "gemini_v1beta"
-    assert (
-        openai_runtime.resolve_endpoint_protocol("auto", "models/gemini-4-neon") == "gemini_v1beta"
-    )
-    assert openai_runtime.resolve_endpoint_protocol("auto", "gpt-6.3-astra") == "openai_responses"
-    assert openai_runtime.resolve_endpoint_protocol("auto", "gpt-5.4") == "openai_responses"
-    assert openai_runtime.resolve_endpoint_protocol("auto", "o3-mini") == "openai_responses"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "gemini-4-neon") == "agy_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "Gemini-3-Pro") == "agy_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "models/gemini-4-neon") == "agy_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "gpt-6.3-astra") == "codex_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "gpt-5.4") == "codex_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "o3-mini") == "codex_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "codex-mini-latest") == "codex_cli"
+    assert openai_runtime.resolve_endpoint_protocol("auto", "deepseek-chat") == "openai_responses"
 
     # Explicit protocols override auto
     assert (
@@ -105,6 +107,8 @@ def test_protocol_normalization_and_auto_routing():
         openai_runtime.resolve_endpoint_protocol("anthropic_cli", "gpt-6.3-astra")
         == "anthropic_cli"
     )
+    assert openai_runtime.resolve_endpoint_protocol("agy_cli", "gpt-6.3-astra") == "agy_cli"
+    assert openai_runtime.resolve_endpoint_protocol("codex_cli", "gemini-4-neon") == "codex_cli"
     assert (
         openai_runtime.resolve_endpoint_protocol("openai_responses", "claude-opus")
         == "openai_responses"
@@ -668,7 +672,7 @@ def test_heterogeneous_protocol_failover_openai_to_claude_and_back(monkeypatch):
                     "provider_base_url": "https://api.tokenkey.dev",
                     "api_key": "sk-oai",
                     "model": "gpt-6.3-astra",
-                    "protocol": "auto",
+                    "protocol": "openai_responses",
                     "enabled": True,
                 },
                 {
@@ -837,7 +841,9 @@ def test_db_and_web_endpoint_protocol_roundtrip(tmp_path: Path, monkeypatch):
             )
 
             rt_html = client.get("/settings?tab=runtime").get_data(as_text=True)
-            assert "OpenAI Responses (/v1/responses)" in rt_html
+            assert openai_runtime.PROTOCOL_LABELS["openai_responses"] in rt_html
+            assert openai_runtime.PROTOCOL_LABELS["agy_cli"] in rt_html
+            assert openai_runtime.PROTOCOL_LABELS["codex_cli"] in rt_html
             csrf2 = re.search(r'name="_csrf" value="([^"]+)"', rt_html).group(1)
             res = client.post(
                 "/settings/endpoints",
@@ -856,7 +862,7 @@ def test_db_and_web_endpoint_protocol_roundtrip(tmp_path: Path, monkeypatch):
             body = res.get_data(as_text=True)
             assert res.status_code == 200
             assert "Chat 备用节点" in body
-            assert "OpenAI Chat (/v1/chat/completions)" in body
+            assert openai_runtime.PROTOCOL_LABELS["openai_chat"] in body
         finally:
             subprocess.run(
                 [pg_ctl, "-D", str(pg_dir), "-m", "immediate", "stop"], capture_output=True
@@ -1481,7 +1487,7 @@ def test_agent_sandbox_gemini_v1beta_auto_dispatch_and_failover(monkeypatch):
                     "provider_base_url": "https://gemini.example.com",
                     "api_key": "sk-gem",
                     "model": "gemini-4-neon",
-                    "protocol": "auto",
+                    "protocol": "gemini_v1beta",
                     "enabled": True,
                 }
             ],
@@ -1534,7 +1540,7 @@ def test_agent_sandbox_gemini_v1beta_auto_dispatch_and_failover(monkeypatch):
                     "provider_base_url": "https://gemini.example.com",
                     "api_key": "sk-gem",
                     "model": "models/gemini-4-neon",
-                    "protocol": "auto",
+                    "protocol": "gemini_v1beta",
                     "enabled": True,
                 },
                 {
@@ -1543,7 +1549,7 @@ def test_agent_sandbox_gemini_v1beta_auto_dispatch_and_failover(monkeypatch):
                     "provider_base_url": "https://api.example.com",
                     "api_key": "sk-oai",
                     "model": "gpt-6.3-astra",
-                    "protocol": "auto",
+                    "protocol": "openai_responses",
                     "enabled": True,
                 },
             ],

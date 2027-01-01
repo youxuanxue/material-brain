@@ -40,7 +40,7 @@
 - **结论**：日常素材录入优先通过产品页面（`/sources` 支持多文件批量上传、`<stem>-SI.pdf` 自动归并、SHA256 去重与解析精度档位选择）；若未来有外部离线批量导入，须由外部按 MB 标准格式整理，主仓不再维护一次性历史异构宽表或旧库迁移脚本。
 
 ## 11. 多协议运行时、全局多域关联、结构化配方与专家机理笔记
-- **结论**：模型节点支持 `protocol` 路由（`auto` / `openai_responses` / `openai_chat` / `gemini_v1beta` / `anthropic_cli`），`auto` 下 `claude*` 走 CLI、`gemini*` 走 Google 原生 `/v1beta/models/<model>:streamGenerateContent?alt=sse`、其余（如 `gpt-6.3-astra`）走 `/v1/responses` 只读沙箱工具循环，支持异构多节点 Failover。
+- **结论**：模型节点支持 `protocol` 路由（`auto` / `anthropic_cli` / `agy_cli` / `codex_cli` / `openai_responses` / `openai_chat` / `gemini_v1beta`），支持异构多节点 Failover；详见第 15 条三模型家族原生 CLI 配对决策。
 - **结论**：`file_sha256` 升级为非删除态全局唯一（`idx_materials_active_sha256`），引入 `material_domains` 支持单素材 1 主域 + N 关联域（跨域同 SHA 零费用自动挂接），`rd_tasks.reference_domains` 支持跨领域检索参考（验收标准严格对齐主领域）。
 - **结论**：`samples[]` 扩展领域无关的可选 `ingredients[]` + `process_params[]` + `sample_type`，`measurements[]` 增加 `data_origin` 与去单位括号清洗，`export.py` 升级为 `X（配方+工艺）+ Y（性能）` 建模宽表；解耦 PDF `render_images` 与 `fast` 模式，并在 `fast` 模式检出有效 `flagged_items` 时触发 1 轮定点轻修。
 - **结论**：新增 `expert_note` 素材类型与 `findings[].evidence_basis`（`experimental` / `mechanistic_prior` / `literature_review`），DOCX 解析保留 `word/styles.xml` 标题与列表层级，统一走素材库三层抽取与 HITL 确认闭环。
@@ -56,3 +56,7 @@
 
 ## 14. 只读安全版后端确定性定量建模与 RAS 置换审计
 - **结论**：定量建模不开放 Agent 代码执行权限（保持 `ALLOWED_SANDBOX_TOOLS = ("Read", "Grep", "Glob")` 只读红线），统一由 `material_brain/modeling.py` 在后端确定性运行（剔除 `model_predicted` 目标值、论文级 `GroupKFold`、`Pipeline` 内插补缩放、4 次 RAS 标签置换审计与 8 次 Bootstrap 不确定性），将精简结果 `source/model_insights.md` 注入 `rd_plan` 只读沙箱（未通过审计显式扣留预测），并通过 `model-audit` CLI 提供存量可建模性诊断与审计报告。
+
+## 15. 三模型家族原生 CLI 严格配对与隔离沙箱边界
+- **结论**：`auto` 协议按模型家族严格配对原生 CLI——`claude*` → `claude` CLI（`anthropic_cli`）、`gemini*` → `agy` CLI（`agy_cli`）、`gpt*`/`o1*`/`o3*`/`o4*`/`codex*` → `codex` CLI（`codex_cli`），其余模型默认走 `openai_responses` HTTP；同时保留显式 `openai_responses` / `openai_chat` / `gemini_v1beta` 协议供手动指定。宿主机缺失配对 CLI 时直接返回 `AGENT_CLI_MISSING`（不静默降级为 HTTP，多节点场景下正常触发 Failover）。
+- **结论**：三套 CLI 统一严格消费 MB 系统配置中的节点 `endpoint + api_key`（隔离临时 `--settings` / `CODEX_HOME` / `CLAUDE_CONFIG_DIR`，不读取也不污染本机 `~/.gemini` / `~/.codex` / `~/.claude` 登录态）；认可 `codex exec -s read-only --ephemeral --skip-git-repo-check --ignore-rules` 的 OS 级只读沙箱与 `agy` 会话级 `permissions.deny`（禁写、禁命令、禁网、禁 MCP）满足 MB 只读安全边界。

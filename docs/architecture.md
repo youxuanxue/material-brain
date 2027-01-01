@@ -31,7 +31,7 @@
 ## 4. 只读沙箱、Agent 热配置中心与凭证安全边界
 
 - **全产品 Agent 集中热编排（`agent_profiles`）**：核心专家（5 位：`material_extract` 文本/表格结构抽取、`material_chart_extract` 图表视觉与表征观察补抽、`material_insight_synth` 证据裁决与洞察提炼、`rd_plan` 研发方案与标题设计、`rd_feedback` 回流评估与新素材生成）与核对修正专家（3 位：`material_audit` 独立回源核验、`rd_feedback_audit` 回流素材核验、`material_closure_repair` 闭合自修复）共 8 个 Agent 角色，全部在系统配置（`/settings?tab=agents`）统一管理 Prompt 模板、追加系统提示词、只读工具白名单、推理强度（`--effort`）及阶段专属模型/超时/预算覆盖，保存后无需重启立即热生效。系统配置支持在 `staged`（多阶段专职拆解，默认）与 `single`（单阶段直出）间切换 `extract_mode`。
-- **只读沙箱与多协议工具白名单**：支持 OpenAI 原生接口（`/v1/responses` 与 `/v1/chat/completions`）、Google Gemini 原生接口（`/v1beta/models/<model>:streamGenerateContent?alt=sse`，见 `material_brain/openai_runtime.py`）与受限 `claude -p`（`/v1/messages`）按 `model_endpoints.protocol`（`auto` 时 `claude*` 走 `anthropic_cli`、`gemini*` 走 `gemini_v1beta`、其余走 `openai_responses`）路由与异构 Failover。所有执行均在 `0700` 临时目录下运行；工具白名单严格限定为 `Read`（含 PNG 视觉读图）、`Grep`、`Glob`（均强制 `work_dir` 内路径与 symlink 越狱拦截），后端硬性拒绝 `Bash`/`Write`/`Edit` 等越权工具。
+- **只读沙箱与多协议工具白名单**：支持三套原生配对只读 CLI——受限 `claude -p`（`anthropic_cli`）、隔离 `agy -p`（`agy_cli`，会话级 `--settings` 显式拒绝写/命令/联网/MCP 并绑定 `GEMINI_API_KEY` + `GOOGLE_GEMINI_BASE_URL`）与 OS 级只读 `codex exec -s read-only`（`codex_cli`，隔离 `CODEX_HOME/config.toml` + `OPENAI_API_KEY` + strict JSON Schema 适配，见 `material_brain/cli_runners.py`），以及显式可选的纯 HTTP 运行时（`openai_responses` / `openai_chat` / `gemini_v1beta`，见 `material_brain/openai_runtime.py`）。`auto` 模式下严格配对路由：`claude*` → `anthropic_cli`、`gemini*` → `agy_cli`、`gpt*`/`o1*`/`o3*`/`o4*`/`codex*` → `codex_cli`、其余 → `openai_responses`，支持异构多节点 Failover。所有执行均在 `0700` 临时目录下运行，严守只读与凭证隔离红线。
 - **凭证安全**：模型 API Key 使用 PostgreSQL 单例 `instance_config.fernet_key` 经 Fernet 加密保存，仅在子进程允许环境变量白名单中解密注入，永不回显至页面或日志。
 
 ## 5. 异步多 Worker 动态并发调度

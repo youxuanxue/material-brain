@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from . import cli_runners
 from .openai_runtime import (
     ALLOWED_PROTOCOLS as ALLOWED_PROTOCOLS,
 )
@@ -682,6 +683,79 @@ def _candidate_endpoints(settings: dict) -> list[dict]:
     return candidates
 
 
+def _resolve_cli_executable(protocol: str) -> str:
+    if protocol == "anthropic_cli":
+        return shutil.which(os.environ.get("MB_AGENT_EXECUTABLE", "claude")) or ""
+    if protocol == "agy_cli":
+        return shutil.which(os.environ.get("MB_AGY_EXECUTABLE", "agy")) or ""
+    if protocol == "codex_cli":
+        return shutil.which(os.environ.get("MB_CODEX_EXECUTABLE", "codex")) or ""
+    return ""
+
+
+def _protocol_agent_label(protocol: str) -> str:
+    return {
+        "anthropic_cli": "claude",
+        "agy_cli": "agy",
+        "codex_cli": "codex",
+    }.get(protocol, protocol)
+
+
+def _run_cli_process(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    root: Path,
+    timeout: float,
+    started: float,
+    stdin_bytes: bytes = b"",
+    cli_label: str = "claude",
+) -> tuple[int, bytes, bytes]:
+    with (
+        tempfile.TemporaryFile(dir=root) as input_file,
+        tempfile.TemporaryFile(dir=root) as output_file,
+        tempfile.TemporaryFile(dir=root) as error_file,
+    ):
+        if stdin_bytes:
+            input_file.write(stdin_bytes)
+            input_file.seek(0)
+        try:
+            proc = subprocess.Popen(
+                command,
+                cwd=cwd,
+                env=env,
+                stdin=input_file,
+                stdout=output_file,
+                stderr=error_file,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise AgentExecutionError("AGENT_START", f"无法启动 {cli_label} CLI: {exc}") from None
+
+        try:
+            while proc.poll() is None:
+                if time.monotonic() - started > timeout:
+                    raise AgentExecutionError("AGENT_TIMEOUT", f"Agent 执行超时（>{timeout:g}s）")
+                total_bytes = (
+                    os.fstat(output_file.fileno()).st_size + os.fstat(error_file.fileno()).st_size
+                )
+                if total_bytes > MAX_OUTPUT_BYTES:
+                    raise AgentExecutionError("AGENT_OUTPUT_LIMIT", "Agent 输出超过 4 MB 安全限额")
+                time.sleep(0.05)
+        finally:
+            if proc.poll() is None:
+                _stop_process(proc)
+
+        output_file.seek(0)
+        error_file.seek(0)
+        raw_out = output_file.read(MAX_OUTPUT_BYTES + 1)
+        if len(raw_out) > MAX_OUTPUT_BYTES:
+            raise AgentExecutionError("AGENT_OUTPUT_LIMIT", "Agent 响应超过 4 MB 安全限额")
+        raw_err = error_file.read(MAX_OUTPUT_BYTES + 1)
+        return int(proc.returncode or 0), raw_out, raw_err
+
+
 def _invoke_single_endpoint(
     executable: str,
     final_prompt_builder: Callable[[Path], str],
@@ -717,11 +791,132 @@ def _invoke_single_endpoint(
             system_prompt=system_prompt,
         )
 
-    if not executable:
+    execution_id = str(uuid4())
+    started_at = datetime.now(UTC).isoformat()
+    started = time.monotonic()
+
+    if effective_protocol == "agy_cli":
+        agy_bin = _resolve_cli_executable("agy_cli")
+        if not agy_bin:
+            raise AgentExecutionError("AGENT_CLI_MISSING", "未找到 agy CLI 可执行文件")
+        with tempfile.TemporaryDirectory(prefix="mb-agent-sandbox-") as tmp:
+            root = Path(tmp)
+            os.chmod(root, 0o700)
+            work_dir = root / "workspace"
+            work_dir.mkdir(mode=0o755)
+            sandbox_setup(work_dir)
+            img_dir = work_dir / "source" / "page_images"
+            page_image_count = len(list(img_dir.glob("*.png"))) if img_dir.is_dir() else 0
+            final_prompt = final_prompt_builder(work_dir)
+            full_prompt = cli_runners.prepend_system_prompt(final_prompt, system_prompt)
+            if len(full_prompt.encode("utf-8")) > 65536:
+                src_dir = work_dir / "source"
+                src_dir.mkdir(parents=True, exist_ok=True)
+                prompt_file = src_dir / "_task_prompt.md"
+                prompt_file.write_text(full_prompt, encoding="utf-8")
+                os.chmod(prompt_file, 0o444)
+                prompt_arg = "请先读取并严格执行 source/_task_prompt.md 中的全部指令，输出符合 JSON Schema 的单一 JSON 对象。"
+            else:
+                prompt_arg = full_prompt
+
+            schema_path = root / "agy_schema.json"
+            schema_path.write_text(_canonical(schema), encoding="utf-8")
+            settings_path = root / "agy_settings.json"
+            settings_path.write_text(
+                json.dumps(
+                    cli_runners.build_agy_settings(endpoint, model, work_dir),
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            os.chmod(settings_path, 0o600)
+
+            command = cli_runners.build_agy_command(
+                agy_bin,
+                model,
+                prompt_arg,
+                schema_path,
+                settings_path,
+                timeout=timeout,
+                effort=effort,
+            )
+            child_env = cli_runners.build_agy_env(api_key, endpoint, proxy_url=proxy_url)
+            rc, raw_out, raw_err = _run_cli_process(
+                command,
+                cwd=work_dir,
+                env=child_env,
+                root=root,
+                timeout=timeout,
+                started=started,
+                cli_label="agy",
+            )
+            envelope, output = cli_runners.parse_agy_output(raw_out, raw_err, rc)
+
+        duration_ms = round((time.monotonic() - started) * 1000)
+        envelope["_page_image_count"] = page_image_count
+        return envelope, output, final_prompt, execution_id, started_at, duration_ms
+
+    if effective_protocol == "codex_cli":
+        codex_bin = _resolve_cli_executable("codex_cli")
+        if not codex_bin:
+            raise AgentExecutionError("AGENT_CLI_MISSING", "未找到 codex CLI 可执行文件")
+        with tempfile.TemporaryDirectory(prefix="mb-agent-sandbox-") as tmp:
+            root = Path(tmp)
+            os.chmod(root, 0o700)
+            codex_home = root / ".codex-home"
+            codex_home.mkdir(mode=0o700)
+            cfg_path = codex_home / "config.toml"
+            cfg_path.write_text(
+                cli_runners.render_codex_config_toml(endpoint, model, effort=effort),
+                encoding="utf-8",
+            )
+            os.chmod(cfg_path, 0o600)
+
+            work_dir = root / "workspace"
+            work_dir.mkdir(mode=0o755)
+            sandbox_setup(work_dir)
+            img_dir = work_dir / "source" / "page_images"
+            page_image_count = len(list(img_dir.glob("*.png"))) if img_dir.is_dir() else 0
+            final_prompt = final_prompt_builder(work_dir)
+            full_prompt = cli_runners.prepend_system_prompt(final_prompt, system_prompt)
+
+            schema_path = root / "codex_schema.json"
+            strict_schema = cli_runners.to_openai_strict_schema(schema)
+            schema_path.write_text(_canonical(strict_schema), encoding="utf-8")
+            output_path = root / "codex_last_message.json"
+
+            command = cli_runners.build_codex_command(
+                codex_bin,
+                model,
+                work_dir,
+                schema_path,
+                output_path,
+            )
+            child_env = cli_runners.build_codex_env(api_key, codex_home, proxy_url=proxy_url)
+            rc, raw_out, raw_err = _run_cli_process(
+                command,
+                cwd=work_dir,
+                env=child_env,
+                root=root,
+                timeout=timeout,
+                started=started,
+                stdin_bytes=full_prompt.encode("utf-8"),
+                cli_label="codex",
+            )
+            envelope, output = cli_runners.parse_codex_output(
+                raw_out, raw_err, output_path, rc, schema
+            )
+
+        duration_ms = round((time.monotonic() - started) * 1000)
+        envelope["_page_image_count"] = page_image_count
+        return envelope, output, final_prompt, execution_id, started_at, duration_ms
+
+    claude_bin = executable or _resolve_cli_executable("anthropic_cli")
+    if not claude_bin:
         raise AgentExecutionError("AGENT_CLI_MISSING", "未找到 claude CLI 可执行文件")
 
     command = build_claude_command(
-        executable,
+        claude_bin,
         model,
         budget,
         schema,
@@ -729,9 +924,6 @@ def _invoke_single_endpoint(
         system_prompt=system_prompt,
         effort=effort,
     )
-    execution_id = str(uuid4())
-    started_at = datetime.now(UTC).isoformat()
-    started = time.monotonic()
 
     with tempfile.TemporaryDirectory(prefix="mb-agent-sandbox-") as tmp:
         root = Path(tmp)
@@ -750,61 +942,22 @@ def _invoke_single_endpoint(
             config_dir,
             proxy_url=proxy_url,
         )
-
-        with (
-            tempfile.TemporaryFile(dir=root) as input_file,
-            tempfile.TemporaryFile(dir=root) as output_file,
-            tempfile.TemporaryFile(dir=root) as error_file,
-        ):
-            input_file.write(final_prompt.encode("utf-8"))
-            input_file.seek(0)
-            try:
-                proc = subprocess.Popen(
-                    command,
-                    cwd=work_dir,
-                    env=child_env,
-                    stdin=input_file,
-                    stdout=output_file,
-                    stderr=error_file,
-                    start_new_session=True,
-                )
-            except OSError as exc:
-                raise AgentExecutionError("AGENT_START", f"无法启动 claude CLI: {exc}") from None
-
-            try:
-                while proc.poll() is None:
-                    if time.monotonic() - started > timeout:
-                        raise AgentExecutionError(
-                            "AGENT_TIMEOUT", f"Agent 执行超时（>{timeout:g}s）"
-                        )
-                    total_bytes = (
-                        os.fstat(output_file.fileno()).st_size
-                        + os.fstat(error_file.fileno()).st_size
-                    )
-                    if total_bytes > MAX_OUTPUT_BYTES:
-                        raise AgentExecutionError(
-                            "AGENT_OUTPUT_LIMIT", "Agent 输出超过 4 MB 安全限额"
-                        )
-                    time.sleep(0.05)
-            finally:
-                if proc.poll() is None:
-                    _stop_process(proc)
-
-            if proc.returncode != 0:
-                output_file.seek(0)
-                error_file.seek(0)
-                err_tail = _extract_cli_failure_detail(
-                    output_file.read(8192), error_file.read(2048)
-                )
-                raise AgentExecutionError(
-                    "AGENT_FAILED",
-                    f"claude CLI 退出失败（exit {proc.returncode}）{': ' + err_tail if err_tail else ''}",
-                )
-
-            output_file.seek(0)
-            raw = output_file.read(MAX_OUTPUT_BYTES + 1)
-            if len(raw) > MAX_OUTPUT_BYTES:
-                raise AgentExecutionError("AGENT_OUTPUT_LIMIT", "Agent 响应超过 4 MB 安全限额")
+        rc, raw, raw_err = _run_cli_process(
+            command,
+            cwd=work_dir,
+            env=child_env,
+            root=root,
+            timeout=timeout,
+            started=started,
+            stdin_bytes=final_prompt.encode("utf-8"),
+            cli_label="claude",
+        )
+        if rc != 0:
+            err_tail = _extract_cli_failure_detail(raw[:8192], raw_err[:2048])
+            raise AgentExecutionError(
+                "AGENT_FAILED",
+                f"claude CLI 退出失败（exit {rc}）{': ' + err_tail if err_tail else ''}",
+            )
 
     failed_usage: dict[str, int] = {}
     failed_cost: float | None = None
@@ -979,7 +1132,7 @@ def invoke_claude_sandbox(
                 total_cost = None
             provenance = {
                 "stage": stage,
-                "agent": "claude" if actual_protocol == "anthropic_cli" else actual_protocol,
+                "agent": _protocol_agent_label(actual_protocol),
                 "protocol": actual_protocol,
                 "model": chosen_model,
                 "endpoint_id": ep["endpoint_id"],
@@ -1052,7 +1205,7 @@ def invoke_claude_sandbox(
             failed_summary = {
                 "stage": stage,
                 "status": "failed",
-                "agent": "claude" if last_protocol == "anthropic_cli" else last_protocol,
+                "agent": _protocol_agent_label(last_protocol),
                 "protocol": last_protocol,
                 "model": last_model,
                 "endpoint_id": last_ep["endpoint_id"],
