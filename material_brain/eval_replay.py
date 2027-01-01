@@ -21,10 +21,12 @@ _NON_ALNUM_RE = re.compile(r"[\s\-_/()（）\[\]【】,，.。:：;；·•]+")
 _TOKEN_SPLIT_RE = re.compile(r"[^0-9A-Za-z\u4e00-\u9fff]+")
 _SUBSCRIPT_TRANS = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻µ", "01234567890123456789+-μ")
 _NUM_UNIT_TOKEN_RE = re.compile(
-    r"(?<![0-9a-z])(\d+(?:\.\d+)?)\s*(nm|μm|um|mm|wt%|vol%|phr|ppm|°c)\b",
+    r"(?<![0-9a-z])(\d+(?:\.\d+)?)\s*(nm|μm|um|mm|wt%|vol%|phr|ppm|°c)(?![0-9a-z])",
     re.IGNORECASE,
 )
+_NUM_UNIT_EXACT_RE = re.compile(r"^\d+(?:\.\d+)?(?:nm|μm|mm|wt%|vol%|phr|ppm|°c)$")
 _CHEM_TOKEN_RE = re.compile(r"[a-z]+(?:\([a-z0-9]+\)|[0-9a-z])*")
+_ZH_SUBSTANCE_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 _STOP_WORDS = frozenset(
     {"the", "and", "for", "with", "of", "in", "on", "to", "by", "as", "nm", "um"}
 )
@@ -51,6 +53,14 @@ _QUALIFIER_GROUPS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ),
 )
 _QUALIFIER_EN_WORDS = frozenset(w for _, en_words, _ in _QUALIFIER_GROUPS for w in en_words)
+_ZH_QUALIFIER_WORDS: tuple[str, ...] = tuple(
+    sorted(
+        {z for _, _, zh_words in _QUALIFIER_GROUPS for z in zh_words}
+        | {"纯", "无", "型", "的", "与", "和"},
+        key=len,
+        reverse=True,
+    )
+)
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Za-z0-9]+\b", re.IGNORECASE)
 _DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
@@ -121,7 +131,17 @@ def _extract_sample_tokens(sample: dict) -> set[str]:
         for tag, en_words, zh_substrings in _QUALIFIER_GROUPS:
             if any(w in word_set for w in en_words) or any(z in norm_part for z in zh_substrings):
                 tokens.add(tag)
+        cleaned_zh = norm_part
+        for zh_q in _ZH_QUALIFIER_WORDS:
+            if zh_q in cleaned_zh:
+                cleaned_zh = cleaned_zh.replace(zh_q, " ")
+        for zh_tok in _ZH_SUBSTANCE_RE.findall(cleaned_zh):
+            tokens.add(zh_tok)
     return tokens
+
+
+def _is_num_unit_token(tok: str) -> bool:
+    return bool(_NUM_UNIT_EXACT_RE.match(tok))
 
 
 def _extract_samples_list(doc: dict) -> list[dict]:
@@ -561,11 +581,18 @@ def _match_samples(
             ):
                 name_sim = 0.85
             elif c_toks and g_toks:
-                inter = len(c_toks & g_toks)
-                union = len(c_toks | g_toks)
-                jaccard = inter / union if union else 0.0
-                if jaccard >= 0.45:
-                    name_sim = 0.55 + 0.30 * jaccard
+                c_sub = {t for t in c_toks if not t.startswith("__")}
+                g_sub = {t for t in g_toks if not t.startswith("__")}
+                c_num = {t for t in c_sub if _is_num_unit_token(t)}
+                g_num = {t for t in g_sub if _is_num_unit_token(t)}
+                substance_conflict = bool(c_sub and g_sub and not (c_sub & g_sub))
+                num_unit_conflict = bool(c_num and g_num and not (c_num & g_num))
+                if not substance_conflict and not num_unit_conflict:
+                    inter = len(c_toks & g_toks)
+                    union = len(c_toks | g_toks)
+                    jaccard = inter / union if union else 0.0
+                    if jaccard >= 0.45:
+                        name_sim = 0.55 + 0.30 * jaccard
 
             meas_sim = 0.0
             if cand_meas_by_sid and gold_meas_by_sid:

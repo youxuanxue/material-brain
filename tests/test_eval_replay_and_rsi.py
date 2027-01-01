@@ -984,6 +984,41 @@ def test_cross_lingual_subscript_and_measurement_fingerprint_sample_matching():
     assert cnt_conflict == 0
     assert m_conflict == {}
 
+    # Distinct substances sharing boilerplate qualifiers must NOT match
+    _, cnt_en_diff = eval_replay._match_samples(
+        [{"sample_id": "C1", "name": "Al2O3 composite separator", "composition": ""}],
+        [{"sample_id": "G1", "name": "SiO2 composite separator", "composition": ""}],
+    )
+    assert cnt_en_diff == 0
+
+    # Pure Chinese substance tokens are preserved and prevent false cross-matches
+    _, cnt_zh_diff = eval_replay._match_samples(
+        [{"sample_id": "C1", "name": "二氧化硅复合隔膜", "composition": ""}],
+        [{"sample_id": "G1", "name": "氧化铝复合隔膜", "composition": ""}],
+    )
+    assert cnt_zh_diff == 0
+
+    _, cnt_zh_same = eval_replay._match_samples(
+        [{"sample_id": "C1", "name": "二氧化硅复合隔膜", "composition": ""}],
+        [{"sample_id": "G1", "name": "二氧化硅涂覆隔膜", "composition": ""}],
+    )
+    assert cnt_zh_same == 1
+
+    # Percent-terminated units (wt%, vol%) must be extracted and matched cross-lingually
+    wt_sample_zh = {"sample_id": "C1", "name": "5 wt% Al2O3 涂覆隔膜", "composition": ""}
+    wt_sample_en = {"sample_id": "G1", "name": "5 wt% Al2O3 coated separator", "composition": ""}
+    assert "5wt%" in eval_replay._extract_sample_tokens(wt_sample_zh)
+    assert "5wt%" in eval_replay._extract_sample_tokens(wt_sample_en)
+    _, cnt_wt = eval_replay._match_samples([wt_sample_zh], [wt_sample_en])
+    assert cnt_wt == 1
+
+    # Distinct numeric-unit variants (40 nm vs 530 nm) must NOT cross-match even alone
+    _, cnt_size_diff = eval_replay._match_samples(
+        [{"sample_id": "C1", "name": "40 nm SiO2复合隔膜", "composition": ""}],
+        [{"sample_id": "G1", "name": "Composite separator (530 nm SiO₂)", "composition": ""}],
+    )
+    assert cnt_size_diff == 0
+
     # 2) Size-distinguished SiO2 composite separators (paper-106 pattern)
     gold_samples_106 = [
         {"sample_id": "G1", "name": "Pristine PE separator (Tonen)", "composition": "PE"},
