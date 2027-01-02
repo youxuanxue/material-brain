@@ -440,6 +440,7 @@ def test_load_agent_profiles_code_ssot_when_not_customized(pg_dsn):
             chart_meta["default_tools"]
         )
         assert profiles["material_chart_extract"]["effort"] == chart_meta["default_effort"]
+        assert profiles["material_chart_extract"]["default_effort"] == chart_meta["default_effort"]
 
         # Customized row must preserve DB values
         assert profiles["material_insight_synth"]["is_customized"] is True
@@ -447,3 +448,49 @@ def test_load_agent_profiles_code_ssot_when_not_customized(pg_dsn):
         assert profiles["material_insight_synth"]["prompt_template"] == "custom-template"
         assert profiles["material_insight_synth"]["allowed_tools"] == ["Read", "Grep"]
         assert profiles["material_insight_synth"]["effort"] == "medium"
+        assert (
+            profiles["material_insight_synth"]["default_effort"]
+            == DEFAULT_AGENT_PROFILES["material_insight_synth"]["default_effort"]
+        )
+
+
+def test_settings_fold_compares_effort_against_default_effort(pg_dsn):
+    from material_brain.agent import DEFAULT_AGENT_PROFILES
+
+    app = web.create_app()
+    client = _login_client(app)
+
+    # material_chart_extract has non-empty default_effort='low'; fold must stay closed by default
+    resp_default = client.get("/settings?tab=agents&agent=material_chart_extract")
+    assert resp_default.status_code == 200
+    assert '<details class="settings-fold" open>' not in resp_default.get_data(as_text=True)
+
+    # Overriding effort away from default_effort opens the advanced fold
+    meta = DEFAULT_AGENT_PROFILES["material_chart_extract"]
+    with db.connect() as conn:
+        db.save_agent_profile(
+            conn,
+            "material_chart_extract",
+            system_prompt=meta["default_system_prompt"],
+            prompt_template=meta["default_prompt_template"],
+            allowed_tools=list(meta["default_tools"]),
+            effort="high",
+            model_override="",
+            timeout_override=None,
+            max_budget_override=None,
+            actor="researcher",
+        )
+        conn.commit()
+
+    resp_override = client.get("/settings?tab=agents&agent=material_chart_extract")
+    assert resp_override.status_code == 200
+    assert '<details class="settings-fold" open>' in resp_override.get_data(as_text=True)
+
+    # Resetting restores default_effort='low' and closes the fold again
+    with db.connect() as conn:
+        db.reset_agent_profile(conn, "material_chart_extract", actor="researcher")
+        conn.commit()
+
+    resp_reset = client.get("/settings?tab=agents&agent=material_chart_extract")
+    assert resp_reset.status_code == 200
+    assert '<details class="settings-fold" open>' not in resp_reset.get_data(as_text=True)

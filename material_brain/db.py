@@ -643,6 +643,7 @@ def load_agent_profiles(conn) -> dict[str, dict]:
                 if is_customized
                 else meta["default_effort"]
             ),
+            "default_effort": meta["default_effort"],
             "model_override": row.get("model_override", ""),
             "timeout_override": row.get("timeout_override"),
             "max_budget_override": float(row["max_budget_override"])
