@@ -1267,6 +1267,7 @@ RD_FEEDBACK_EVAL_SCHEMA: dict = {
     },
 }
 
+_TEST_SYSTEM_ITEM_SCHEMA = THREE_LAYER_SCHEMA["properties"]["test_systems"]["items"]
 _MEASUREMENT_ITEM_SCHEMA = THREE_LAYER_SCHEMA["properties"]["measurements"]["items"]
 _OBSERVATION_ITEM_SCHEMA = THREE_LAYER_SCHEMA["properties"]["observations"]["items"]
 _FINDING_ITEM_SCHEMA = THREE_LAYER_SCHEMA["properties"]["findings"]["items"]
@@ -1317,6 +1318,7 @@ INSIGHT_SYNTH_PATCH_SCHEMA: dict = {
                 "properties": {
                     "unit_id": {"type": "string", "minLength": 1},
                     "evidence_profile": _EVIDENCE_PROFILE_SCHEMA,
+                    "limit_text": {"type": "string"},
                     "confounders": {"type": "string"},
                     "missing_params": {"type": "array", "items": {"type": "string"}},
                 },
@@ -1352,6 +1354,24 @@ FAST_REPAIR_PATCH_SCHEMA: dict = {
             "type": "array",
             "minItems": 0,
             "items": _LOCATOR_ITEM_SCHEMA,
+        },
+        "upsert_test_systems": {
+            "type": "array",
+            "items": _TEST_SYSTEM_ITEM_SCHEMA,
+        },
+        "study_unit_updates": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["unit_id"],
+                "properties": {
+                    "unit_id": {"type": "string", "minLength": 1},
+                    "limit_text": {"type": "string"},
+                    "confounders": {"type": "string"},
+                    "missing_params": {"type": "array", "items": {"type": "string"}},
+                },
+            },
         },
         "sample_updates": {
             "type": "array",
@@ -1937,13 +1957,15 @@ def diagnose_step_a_quality(doc: object, *, material_type: str = "") -> dict:
     for u in units:
         if not isinstance(u, dict) or not isinstance(u.get("samples"), list):
             continue
-        samples_count += len(u["samples"])
         for s in u["samples"]:
             if not isinstance(s, dict):
                 continue
             sid = str(s.get("sample_id") or "").strip()
-            if sid and sid not in sample_by_id:
+            if sid:
+                if sid in sample_by_id:
+                    continue
                 sample_by_id[sid] = s
+            samples_count += 1
             if not isinstance(s.get("ingredients"), list):
                 continue
             for ing in s["ingredients"]:
@@ -1962,11 +1984,13 @@ def diagnose_step_a_quality(doc: object, *, material_type: str = "") -> dict:
     speculation_overrated_count = 0
     warnings: list[str] = []
     blocking: list[str] = []
+    sample_meas_objects: dict[str, set[str]] = {}
 
     for idx, meas in enumerate(measurements):
         if not isinstance(meas, dict):
             continue
         mid = str(meas.get("measurement_id") or f"measurements[{idx}]")
+        m_sid = str(meas.get("sample_id") or "").strip()
         metric = str(meas.get("metric") or "").strip()
         metric_zh = humanize_metric(metric)
         unit_clean = re.sub(r"\s+", "", str(meas.get("unit") or "")).replace("µ", "μ")
@@ -1978,6 +2002,8 @@ def diagnose_step_a_quality(doc: object, *, material_type: str = "") -> dict:
 
         if m_obj in MEASUREMENT_OBJECT_VALUES:
             m_obj_cnt += 1
+            if m_sid:
+                sample_meas_objects.setdefault(m_sid, set()).add(m_obj)
         if m_basis:
             m_basis_cnt += 1
         if m_dir in METRIC_DIRECTION_VALUES:
@@ -2015,10 +2041,23 @@ def diagnose_step_a_quality(doc: object, *, material_type: str = "") -> dict:
     for idx, obs in enumerate(observations):
         if not isinstance(obs, dict):
             continue
-        if str(obs.get("observation_object") or "").strip() != "coating_layer":
-            continue
+        obs_obj = str(obs.get("observation_object") or "").strip()
         oid = str(obs.get("observation_id") or f"observations[{idx}]")
         sids = obs.get("sample_ids") if isinstance(obs.get("sample_ids"), list) else []
+        if obs_obj in ("coating_layer", "composite_separator"):
+            for sid in sids:
+                sid_clean = str(sid or "").strip()
+                if not sid_clean:
+                    continue
+                if sample_meas_objects.get(sid_clean) == {"substrate"}:
+                    sample_info = sample_by_id.get(sid_clean) or {}
+                    sname = sample_info.get("name") or sid_clean
+                    warnings.append(
+                        f"{oid} observation_object 为 {obs_obj}，但 sample_ids 包含在 measurements "
+                        f"中仅标注 substrate 的样品 {sid_clean} ({sname})，疑似对象混用"
+                    )
+        if obs_obj != "coating_layer":
+            continue
         for sid in sids:
             sample = sample_by_id.get(str(sid or "").strip())
             if not sample:
@@ -2697,6 +2736,9 @@ def merge_insight_patch(base_doc: dict, patch: dict) -> dict:
                     **(unit.get("evidence_profile") or {}),
                     **cleaned_ep,
                 }
+        limit_text = upd.get("limit_text")
+        if isinstance(limit_text, str) and limit_text.strip():
+            unit["limit_text"] = limit_text.strip()
         confounders = upd.get("confounders")
         if isinstance(confounders, str) and confounders.strip():
             unit["confounders"] = confounders.strip()
@@ -2802,6 +2844,47 @@ def validate_fast_repair_patch(patch: object) -> list[str]:
     if isinstance(patch.get("upsert_locators"), list):
         errors.extend(_validate_patch_locators(patch.get("upsert_locators"), "定点修复补丁"))
 
+    if "upsert_test_systems" in patch and patch.get("upsert_test_systems") is not None:
+        if not isinstance(patch.get("upsert_test_systems"), list):
+            errors.append("定点修复补丁 upsert_test_systems 必须是数组")
+        else:
+            for idx, ts in enumerate(patch["upsert_test_systems"]):
+                if not isinstance(ts, dict):
+                    errors.append(f"定点修复补丁 upsert_test_systems[{idx}] 必须是对象")
+                    continue
+                for req in ("system_id", "name"):
+                    if not isinstance(ts.get(req), str) or not ts[req].strip():
+                        errors.append(f"定点修复补丁 upsert_test_systems[{idx}] 缺少 {req}")
+                if ts.get("system_type") not in TEST_SYSTEM_TYPES:
+                    errors.append(f"定点修复补丁 upsert_test_systems[{idx}] system_type 无效")
+
+    if "study_unit_updates" in patch and patch.get("study_unit_updates") is not None:
+        if not isinstance(patch.get("study_unit_updates"), list):
+            errors.append("定点修复补丁 study_unit_updates 必须是数组")
+        else:
+            for idx, upd in enumerate(patch["study_unit_updates"]):
+                if not isinstance(upd, dict):
+                    errors.append(f"定点修复补丁 study_unit_updates[{idx}] 必须是对象")
+                    continue
+                if not isinstance(upd.get("unit_id"), str) or not upd["unit_id"].strip():
+                    errors.append(f"定点修复补丁 study_unit_updates[{idx}] 缺少 unit_id")
+                for str_field in ("limit_text", "confounders"):
+                    if (
+                        str_field in upd
+                        and upd.get(str_field) is not None
+                        and not isinstance(upd.get(str_field), str)
+                    ):
+                        errors.append(
+                            f"定点修复补丁 study_unit_updates[{idx}].{str_field} 必须是字符串"
+                        )
+                if "missing_params" in upd and upd.get("missing_params") is not None:
+                    if not isinstance(upd.get("missing_params"), list) or not all(
+                        isinstance(x, str) for x in upd["missing_params"]
+                    ):
+                        errors.append(
+                            f"定点修复补丁 study_unit_updates[{idx}].missing_params 必须是字符串数组"
+                        )
+
     if isinstance(patch.get("sample_updates"), list):
         for idx, upd in enumerate(patch["sample_updates"]):
             if not isinstance(upd, dict):
@@ -2857,12 +2940,14 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
     if not isinstance(patch, dict):
         return doc
 
+    unit_by_id: dict[str, dict] = {}
     unit_samples: dict[str, set[str]] = {}
     sample_by_key: dict[tuple[str, str], dict] = {}
     for u in doc.get("study_units") or []:
         if not isinstance(u, dict) or not isinstance(u.get("unit_id"), str) or not u["unit_id"]:
             continue
         uid = u["unit_id"]
+        unit_by_id[uid] = u
         sids: set[str] = set()
         for s in u.get("samples") or []:
             if isinstance(s, dict) and isinstance(s.get("sample_id"), str) and s["sample_id"]:
@@ -2871,11 +2956,53 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
                 sample_by_key[(uid, sid)] = s
         unit_samples[uid] = sids
 
-    test_system_ids = {
-        ts["system_id"]
-        for ts in (doc.get("test_systems") or [])
-        if isinstance(ts, dict) and isinstance(ts.get("system_id"), str) and ts["system_id"]
-    }
+    # 0) Upsert test_systems and apply study_unit_updates
+    if not isinstance(doc.get("test_systems"), list):
+        doc["test_systems"] = []
+    ts_idx_by_id: dict[str, int] = {}
+    for idx, ts in enumerate(doc["test_systems"]):
+        if isinstance(ts, dict) and isinstance(ts.get("system_id"), str) and ts["system_id"]:
+            ts_idx_by_id[ts["system_id"]] = idx
+    ts_allowed_keys = set(_TEST_SYSTEM_ITEM_SCHEMA["properties"].keys())
+    for raw_ts in patch.get("upsert_test_systems") or []:
+        if not isinstance(raw_ts, dict):
+            continue
+        ts_id = str(raw_ts.get("system_id") or "").strip()
+        ts_name = str(raw_ts.get("name") or "").strip()
+        ts_type = str(raw_ts.get("system_type") or "").strip()
+        if not ts_id or not ts_name or ts_type not in TEST_SYSTEM_TYPES:
+            continue
+        ts_copy = {
+            k: v.strip() for k, v in raw_ts.items() if k in ts_allowed_keys and isinstance(v, str)
+        }
+        ts_copy["system_id"] = ts_id
+        ts_copy["name"] = ts_name
+        ts_copy["system_type"] = ts_type
+        if ts_id in ts_idx_by_id:
+            doc["test_systems"][ts_idx_by_id[ts_id]] = ts_copy
+        else:
+            ts_idx_by_id[ts_id] = len(doc["test_systems"])
+            doc["test_systems"].append(ts_copy)
+    test_system_ids = set(ts_idx_by_id.keys())
+
+    for upd in patch.get("study_unit_updates") or []:
+        if not isinstance(upd, dict):
+            continue
+        uid = str(upd.get("unit_id") or "").strip()
+        unit = unit_by_id.get(uid)
+        if unit is None:
+            continue
+        lt = upd.get("limit_text")
+        if isinstance(lt, str) and lt.strip():
+            unit["limit_text"] = lt.strip()
+        cf = upd.get("confounders")
+        if isinstance(cf, str) and cf.strip():
+            unit["confounders"] = cf.strip()
+        mp = upd.get("missing_params")
+        if isinstance(mp, list):
+            cleaned_mp = [x.strip() for x in mp if isinstance(x, str) and x.strip()]
+            if cleaned_mp:
+                unit["missing_params"] = cleaned_mp
 
     # 1) Upsert locators (in-place update by locator_id, or append if new)
     if not isinstance(doc.get("locators"), list):
@@ -2910,7 +3037,7 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
             doc["locators"].append(loc_copy)
     existing_locator_ids = set(loc_idx_by_id.keys())
 
-    # 2) Patch sample fields in-place (guard against empty/malformed values)
+    # 2) Patch sample fields in-place or insert missing contrast sample when unit_id exists and name is non-empty
     for upd in patch.get("sample_updates") or []:
         if not isinstance(upd, dict):
             continue
@@ -2918,11 +3045,28 @@ def merge_fast_repair_patch(base_doc: dict, patch: dict) -> dict:
         sid = str(upd.get("sample_id") or "").strip()
         target = sample_by_key.get((uid, sid))
         if target is None:
-            continue
-        for field in ("name", "role", "composition"):
-            val = upd.get(field)
-            if isinstance(val, str) and val.strip():
-                target[field] = val.strip()
+            unit_obj = unit_by_id.get(uid)
+            raw_name = upd.get("name")
+            if unit_obj is None or not sid or not isinstance(raw_name, str) or not raw_name.strip():
+                continue
+            target = {
+                "sample_id": sid,
+                "name": raw_name.strip(),
+                "role": upd["role"].strip() if isinstance(upd.get("role"), str) else "",
+                "composition": (
+                    upd["composition"].strip() if isinstance(upd.get("composition"), str) else ""
+                ),
+            }
+            if not isinstance(unit_obj.get("samples"), list):
+                unit_obj["samples"] = []
+            unit_obj["samples"].append(target)
+            sample_by_key[(uid, sid)] = target
+            unit_samples.setdefault(uid, set()).add(sid)
+        else:
+            for field in ("name", "role", "composition"):
+                val = upd.get(field)
+                if isinstance(val, str) and val.strip():
+                    target[field] = val.strip()
         ings = upd.get("ingredients")
         if (
             isinstance(ings, list)

@@ -973,3 +973,189 @@ def test_fast_repair_patch_validate_and_merge():
     assert "m1" in edge_meas and edge_meas["m1"]["value_text"] == "43"
     assert "value_num" not in edge_meas["m1"]
     assert "m_oldval" in edge_meas and edge_meas["m_oldval"]["value_text"] == "44"
+
+
+def test_staged_stage1_addendum_and_insight_limit_text(tmp_path: Path):
+    base = _base_doc()
+    patch = {
+        "study_unit_updates": [
+            {
+                "unit_id": "u1",
+                "limit_text": "Fig. 4 曲线已由 Stage 2 补读，仅缺电芯循环寿命数据。",
+                "confounders": "涂覆厚度未控",
+                "missing_params": ["浆料固含量"],
+            }
+        ],
+        "findings": [],
+        "locators": [],
+    }
+    assert schemas.validate_insight_patch(patch) == []
+    merged = schemas.merge_insight_patch(base, patch)
+    assert (
+        merged["study_units"][0]["limit_text"]
+        == "Fig. 4 曲线已由 Stage 2 补读，仅缺电芯循环寿命数据。"
+    )
+    assert merged["study_units"][0]["confounders"] == "涂覆厚度未控"
+
+    # Verify use_staged=True appends Stage 1 boundary addendum while use_staged=False does not
+    captured_prompts: dict[str, str] = {}
+
+    def _run_with_mode(mode: str):
+        def _runner(prompt, schema, sandbox_setup, settings, *, stage="agent"):
+            sb = tmp_path / f"mode_{mode}_{stage}"
+            sb.mkdir(parents=True, exist_ok=True)
+            sandbox_setup(sb)
+            if stage == "material_extract" and mode not in captured_prompts:
+                captured_prompts[mode] = prompt
+                return _base_doc(), {"stage": stage}
+            if stage == "material_insight_synth":
+                return patch, {"stage": stage}
+            if stage == "material_audit":
+                return {
+                    "precision_rate": 0.99,
+                    "recall_rate": 0.99,
+                    "summary": "ok",
+                    "flagged_items": [],
+                    "missed_candidates": [],
+                }, {"stage": stage}
+            raise AssertionError(stage)
+
+        material = {
+            "material_id": f"mat-{mode}",
+            "domain_code": "battery-separator",
+            "title": "Al2O3 隔膜",
+            "material_type": "paper",
+            "source_pages": [{"page": 1, "text": "Al2O3 separator"}],
+            "fulltext_md": "## Page 1\nAl2O3 separator\n",
+        }
+        domain_info = {
+            "domain_code": "battery-separator",
+            "name": "锂电隔膜",
+            "description": "隔膜",
+            "focus_hints": "热收缩率",
+            "standard_metrics": "热收缩率 (%)",
+            "formulation_slots": "基膜",
+        }
+        agent.run_material_pipeline(
+            material,
+            domain_info,
+            {"extract_mode": mode, "agent_profiles": {}},
+            run_options={"refine_mode": "fast", "extract_mode": mode, "render_images": False},
+            runner=_runner,
+        )
+
+    _run_with_mode("staged")
+    _run_with_mode("single")
+    assert "【多阶段 Stage 1 边界约定】" in captured_prompts["staged"]
+    assert "严禁" in captured_prompts["staged"]
+    assert "【多阶段 Stage 1 边界约定】" not in captured_prompts["single"]
+
+
+def test_fast_repair_patch_extended_test_systems_units_and_new_sample():
+    base = _base_doc()
+    patch = {
+        "upsert_locators": [
+            {
+                "locator_id": "loc_ts",
+                "page": 4,
+                "section": "Experimental",
+                "quote": "CR2032 coin cells with NCM811/Li and 1M LiPF6.",
+                "evidence_role": "supports",
+            }
+        ],
+        "upsert_test_systems": [
+            {
+                "system_id": "ts_coin",
+                "name": "NCM811||Li 半电池",
+                "system_type": "half_cell",
+                "cathode": "NCM811",
+                "anode": "Li metal",
+                "electrolyte": "1M LiPF6 in EC/DMC",
+                "test_conditions": "3.0-4.3 V, 25°C",
+            }
+        ],
+        "study_unit_updates": [
+            {
+                "unit_id": "u1",
+                "limit_text": "缺少大倍率长循环数据",
+                "confounders": "面载量略有波动",
+                "missing_params": ["电解液注液量"],
+            }
+        ],
+        "sample_updates": [
+            {
+                "unit_id": "u1",
+                "sample_id": "s3_ctrl",
+                "name": "Commercial Celgard 2400",
+                "role": "商用对照",
+                "composition": "25 μm PP",
+            },
+            {
+                # Missing name -> must NOT insert
+                "unit_id": "u1",
+                "sample_id": "s_noname",
+                "role": "对照",
+            },
+            {
+                # Unknown unit -> must NOT insert
+                "unit_id": "u_missing",
+                "sample_id": "s_orphan",
+                "name": "Orphan Sample",
+            },
+        ],
+        "upsert_measurements": [
+            {
+                "measurement_id": "m_s3",
+                "unit_id": "u1",
+                "sample_id": "s3_ctrl",
+                "metric": "循环容量保持率",
+                "value_text": "82",
+                "value_num": 82.0,
+                "unit": "%",
+                "conditions": "1C, 200 cycles",
+                "baseline_delta": "",
+                "data_origin": "table_measured",
+                "test_system_id": "ts_coin",
+                "locator_ids": ["loc_ts"],
+            }
+        ],
+        "remove_measurement_ids": [],
+        "upsert_observations": [],
+        "remove_observation_ids": [],
+        "upsert_findings": [],
+        "remove_finding_ids": [],
+    }
+
+    assert schemas.validate_fast_repair_patch(patch) == []
+    merged = schemas.merge_fast_repair_patch(base, patch)
+    assert schemas.validate_three_layer(merged) == []
+
+    # test_systems upserted and linked by new measurement
+    ts_map = {ts["system_id"]: ts for ts in merged["test_systems"]}
+    assert "ts_coin" in ts_map
+    assert ts_map["ts_coin"]["cathode"] == "NCM811"
+
+    # study_unit_updates applied
+    u1 = merged["study_units"][0]
+    assert u1["limit_text"] == "缺少大倍率长循环数据"
+    assert u1["confounders"] == "面载量略有波动"
+    assert u1["missing_params"] == ["电解液注液量"]
+
+    # Missing contrast sample inserted; invalid inserts ignored
+    sample_ids = {s["sample_id"] for s in u1["samples"]}
+    assert "s3_ctrl" in sample_ids
+    assert "s_noname" not in sample_ids
+    assert "s_orphan" not in sample_ids
+
+    # Measurement referencing newly inserted sample & test_system succeeded
+    m_s3 = next(m for m in merged["measurements"] if m["measurement_id"] == "m_s3")
+    assert m_s3["sample_id"] == "s3_ctrl"
+    assert m_s3["test_system_id"] == "ts_coin"
+
+    # Validation catches invalid upsert_test_systems / study_unit_updates
+    bad_patch = copy.deepcopy(patch)
+    bad_patch["upsert_test_systems"] = [{"system_id": "ts1", "name": "x", "system_type": "invalid"}]
+    bad_patch["study_unit_updates"] = [{"unit_id": "u1", "missing_params": [123]}]
+    errs = schemas.validate_fast_repair_patch(bad_patch)
+    assert any("system_type" in e for e in errs)
+    assert any("missing_params" in e for e in errs)

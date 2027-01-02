@@ -253,6 +253,140 @@ def test_diagnose_step_a_quality_blocking_rules():
     assert r4["blocking"][0] in r4["warnings"]
 
 
+def test_diagnose_step_a_quality_sample_dedup_and_substrate_graph_warning():
+    doc = _base_doc()
+    # Add ingredient properties to s1 and duplicate s1 into a second study_unit
+    doc["study_units"][0]["samples"][0]["ingredients"] = [
+        {
+            "name": "PE",
+            "role": "基膜",
+            "grade": "",
+            "amount_text": "16",
+            "unit": "μm",
+            "is_variable": False,
+            "properties": [{"prop": "thickness", "value_text": "16", "unit": "μm"}],
+        }
+    ]
+    unit2 = copy.deepcopy(doc["study_units"][0])
+    unit2["unit_id"] = "u2"
+    unit2["ordinal"] = 2
+    doc["study_units"].append(unit2)
+
+    diag = schemas.diagnose_step_a_quality(doc)
+    # s1 and s2 appear in both u1 and u2 -> deduplicated count is 2, not 4
+    assert diag["stats"]["samples_count"] == 2
+    assert diag["stats"]["ingredient_properties_count"] == 1
+
+    # Purely structural graph check (no bare/control keywords in sample name/role)
+    doc_graph = _base_doc()
+    doc_graph["study_units"][0]["samples"][0]["name"] = "Sample-Alpha"
+    doc_graph["study_units"][0]["samples"][0]["role"] = "实验组A"
+    doc_graph["measurements"].append(
+        {
+            "measurement_id": "m_sub",
+            "unit_id": "u1",
+            "sample_id": "s1",
+            "metric": "厚度",
+            "value_text": "16",
+            "value_num": 16.0,
+            "unit": "μm",
+            "conditions": "",
+            "baseline_delta": "",
+            "data_origin": "table_measured",
+            "measurement_object": "substrate",
+            "locator_ids": ["loc1"],
+        }
+    )
+    doc_graph["observations"][0]["observation_object"] = "composite_separator"
+    doc_graph["observations"][0]["sample_ids"] = ["s1", "s2"]
+    diag_warn = schemas.diagnose_step_a_quality(doc_graph)
+    assert diag_warn["blocking"] == []
+    assert any(
+        "substrate" in w and "s1" in w and "composite_separator" in w for w in diag_warn["warnings"]
+    )
+
+    # Once s1 also has a composite_separator measurement, the structural warning clears
+    doc_graph["measurements"].append(
+        {
+            "measurement_id": "m_comp",
+            "unit_id": "u1",
+            "sample_id": "s1",
+            "metric": "厚度",
+            "value_text": "20",
+            "value_num": 20.0,
+            "unit": "μm",
+            "conditions": "",
+            "baseline_delta": "",
+            "data_origin": "table_measured",
+            "measurement_object": "composite_separator",
+            "locator_ids": ["loc1"],
+        }
+    )
+    diag_clean = schemas.diagnose_step_a_quality(doc_graph)
+    assert not any("substrate" in w and "s1" in w for w in diag_clean["warnings"])
+
+
+def test_effective_audit_flags_skips_p2_minor_and_skips_fast_repair(tmp_path: Path):
+    audit_raw = {
+        "flagged_items": [
+            {"item_id": "m1", "issue": "轻微措辞差异", "severity": "P2_minor"},
+            {"item_id": "m2", "issue": "数值错误", "severity": "P0_fact_error"},
+            {"item_id": "m3", "issue": "遗漏关键条件", "severity": "P1_key_omission"},
+            {"item_id": "m4", "issue": "未分级旧问题"},
+        ]
+    }
+    eff = agent._effective_audit_flags(audit_raw, material_type="paper")
+    assert [x["item_id"] for x in eff] == ["m2", "m3", "m4"]
+
+    # Fast mode must NOT trigger fast repair when only P2_minor flags exist
+    stages_seen: list[str] = []
+
+    def _p2_only_runner(prompt, schema, sandbox_setup, settings, *, stage="agent"):
+        sb = tmp_path / f"p2_sb_{len(stages_seen)}"
+        sb.mkdir(parents=True, exist_ok=True)
+        sandbox_setup(sb)
+        stages_seen.append(stage)
+        if stage == "material_extract":
+            return _base_doc(), {"stage": stage}
+        if stage == "material_audit":
+            return {
+                "precision_rate": 0.98,
+                "recall_rate": 0.95,
+                "summary": "仅有轻微格式建议",
+                "flagged_items": [
+                    {"item_id": "m1", "issue": "轻微格式差异", "severity": "P2_minor"}
+                ],
+                "missed_candidates": [],
+            }, {"stage": stage}
+        raise AssertionError(f"Unexpected stage {stage}")
+
+    material = {
+        "material_id": "mat-p2",
+        "domain_code": "battery-separator",
+        "title": "Al2O3 涂覆隔膜",
+        "material_type": "paper",
+        "source_pages": [{"page": 1, "text": "Al2O3 separator"}],
+        "fulltext_md": "## Page 1\nAl2O3 separator\n",
+    }
+    domain_info = {
+        "domain_code": "battery-separator",
+        "name": "锂电隔膜",
+        "description": "隔膜",
+        "focus_hints": "离子电导率",
+        "standard_metrics": "离子电导率 (mS/cm)",
+        "formulation_slots": "基膜、功能填料",
+    }
+    _, audit_report, _ = agent.run_material_pipeline(
+        material,
+        domain_info,
+        {"agent_profiles": {}},
+        run_options={"refine_mode": "fast", "render_images": False},
+        runner=_p2_only_runner,
+    )
+    assert stages_seen == ["material_extract", "material_audit"]
+    assert not audit_report.get("fast_flag_repaired")
+
+
 def test_shared_prompt_core_rules_and_noise_reduction():
     ext = agent.DEFAULT_AGENT_PROFILES["material_extract"]["default_prompt_template"]
     fb = agent.DEFAULT_AGENT_PROFILES["rd_feedback"]["default_prompt_template"]

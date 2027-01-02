@@ -392,3 +392,58 @@ def test_seed_defaults_syncs_default_effort_for_uncustomized_profiles_only(pg_ds
         profiles = db.load_agent_profiles(conn)
         assert profiles["material_chart_extract"]["effort"] == "low"
         assert profiles["material_closure_repair"]["effort"] == "high"
+
+
+def test_load_agent_profiles_code_ssot_when_not_customized(pg_dsn):
+    from material_brain.agent import DEFAULT_AGENT_PROFILES
+
+    with db.connect() as conn:
+        # Simulate stale DB row with is_customized=false (e.g., read-only eval-replay against older DB)
+        conn.execute(
+            """
+            UPDATE agent_profiles
+               SET system_prompt = 'stale-system',
+                   prompt_template = 'stale-template',
+                   allowed_tools = '["Read"]'::jsonb,
+                   effort = 'high',
+                   is_customized = false
+             WHERE agent_key = 'material_chart_extract'
+            """
+        )
+        # Simulate user-customized row with is_customized=true
+        conn.execute(
+            """
+            UPDATE agent_profiles
+               SET system_prompt = 'custom-system',
+                   prompt_template = 'custom-template',
+                   allowed_tools = '["Read","Grep"]'::jsonb,
+                   effort = 'medium',
+                   is_customized = true
+             WHERE agent_key = 'material_insight_synth'
+            """
+        )
+        conn.commit()
+
+        # Without calling init_schema(), load_agent_profiles must read code SSOT for uncustomized rows
+        profiles = db.load_agent_profiles(conn)
+        chart_meta = DEFAULT_AGENT_PROFILES["material_chart_extract"]
+        assert profiles["material_chart_extract"]["is_customized"] is False
+        assert (
+            profiles["material_chart_extract"]["system_prompt"]
+            == chart_meta["default_system_prompt"]
+        )
+        assert (
+            profiles["material_chart_extract"]["prompt_template"]
+            == chart_meta["default_prompt_template"]
+        )
+        assert profiles["material_chart_extract"]["allowed_tools"] == list(
+            chart_meta["default_tools"]
+        )
+        assert profiles["material_chart_extract"]["effort"] == chart_meta["default_effort"]
+
+        # Customized row must preserve DB values
+        assert profiles["material_insight_synth"]["is_customized"] is True
+        assert profiles["material_insight_synth"]["system_prompt"] == "custom-system"
+        assert profiles["material_insight_synth"]["prompt_template"] == "custom-template"
+        assert profiles["material_insight_synth"]["allowed_tools"] == ["Read", "Grep"]
+        assert profiles["material_insight_synth"]["effort"] == "medium"
