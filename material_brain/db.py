@@ -612,6 +612,7 @@ def load_agent_profiles(conn) -> dict[str, dict]:
     profiles: dict[str, dict] = {}
     for key, meta in DEFAULT_AGENT_PROFILES.items():
         row = rows.get(key) or {}
+        is_customized = bool(row.get("is_customized", False))
         profiles[key] = {
             "agent_key": key,
             "name": meta["name"],
@@ -622,20 +623,33 @@ def load_agent_profiles(conn) -> dict[str, dict]:
             "schema_name": meta["schema_name"],
             "schema_label": meta["schema_label"],
             "schema_preview": meta["schema_preview"],
-            "system_prompt": row.get("system_prompt", meta["default_system_prompt"]),
-            "prompt_template": row.get("prompt_template", meta["default_prompt_template"]),
+            "system_prompt": (
+                row.get("system_prompt", meta["default_system_prompt"])
+                if is_customized
+                else meta["default_system_prompt"]
+            ),
+            "prompt_template": (
+                row.get("prompt_template", meta["default_prompt_template"])
+                if is_customized
+                else meta["default_prompt_template"]
+            ),
             "allowed_tools": list(
                 row.get("allowed_tools")
-                if row.get("allowed_tools") is not None
+                if is_customized and row.get("allowed_tools") is not None
                 else meta["default_tools"]
             ),
-            "effort": row.get("effort", meta["default_effort"]),
+            "effort": (
+                row.get("effort", meta["default_effort"])
+                if is_customized
+                else meta["default_effort"]
+            ),
+            "default_effort": meta["default_effort"],
             "model_override": row.get("model_override", ""),
             "timeout_override": row.get("timeout_override"),
             "max_budget_override": float(row["max_budget_override"])
             if row.get("max_budget_override") is not None
             else None,
-            "is_customized": bool(row.get("is_customized", False)),
+            "is_customized": is_customized,
             "version": int(row.get("version") or 1),
             "updated_by": row.get("updated_by") or "system",
             "updated_at": row.get("updated_at"),

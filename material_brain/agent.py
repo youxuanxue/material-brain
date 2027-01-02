@@ -224,8 +224,10 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "请先读取 `source/base_draft.json` 与 `source/metadata.json`（确认 `page_images` 清单），再结合 `source/fulltext.md` 定位含有关键性能对比曲线或定性表征（SEM/TEM/AFM/XRD/FTIR/XPS/接触角等）的页码。\n"
             "1. **按需精准读图（严禁逐页全读 PNG）**：仅对关键图表页调用 `Read` 查看 `source/page_images/page-001.png` 等图像，严禁打开封面、纯文字或参考文献页 PNG；\n"
             "2. **严格复用既有 ID**：新抽取的 `measurements[]` 与 `observations[]` 必须绑定 `source/base_draft.json` 中已存在的 `unit_id`、`sample_id`（以及适用的 `test_system_id`），严禁自造不存在的 `unit_id` 或 `sample_id`；\n"
-            '3. **图表读数标注规范**：从坐标轴估算的数值标记 `data_origin="plot_estimated"`、`is_approx=true`，并在 `conditions` 中注明 `（图表读数估算，约值）`，同时在 `locators[]` 中提供对应图表页定位；\n'
-            "4. 若某图表因坐标轴过于模糊无法分辨曲线归属，请将其说明写入 `skipped_figures[]`，输出合法 `CHART_EXTRACT_PATCH_SCHEMA` JSON。"
+            "3. **测量/观察对象严格隔离**：未改性裸基膜（`substrate`）与涂层/复合体（`coating_layer`/`composite_separator`）在 `observations[]`（`observation_object`）与 `measurements[]`（`measurement_object`）中必须严格拆分，严禁将裸基膜混入涂层/复合体观察的 `sample_ids`；\n"
+            '4. **系统补齐关键曲线与派生标准指标**：对照 `{standard_metrics}` 系统遍历全部关键性能图（热收缩、电化学循环/倍率、阻抗/电导率、力学曲线等），将可读数值抽为结构化 `measurements[]`（补齐 `measurement_object`/`measurement_basis`/`test_system_id`/`metric_direction`），**严禁把可读定量数值仅埋在 `observations[].summary` 文本中**；对 `{standard_metrics}` 中可由已报道或读图数值直接换算的比例/保持率类标准指标，按 `data_origin="derived"` 同步补抽；\n'
+            '5. **图表读数标注规范**：从坐标轴估算的数值标记 `data_origin="plot_estimated"`、`is_approx=true`，并在 `conditions` 中注明 `（图表读数估算，约值）`，同时在 `locators[]` 中提供对应图表页定位；\n'
+            "6. 若某图表因坐标轴过于模糊无法分辨曲线归属，请将其说明写入 `skipped_figures[]`，输出合法 `CHART_EXTRACT_PATCH_SCHEMA` JSON。"
         ),
     },
     "material_insight_synth": {
@@ -253,8 +255,8 @@ DEFAULT_AGENT_PROFILES: dict[str, dict] = {
             "领域样品配方与体系要素：{formulation_slots}\n"
             "领域专属约束：{domain_rules}\n"
             "请读取 `source/merged_draft.json` 与 `source/fulltext.md`，完成 L2-B 证据画像与科学洞察裁决：\n"
-            "1. 在 `study_unit_updates[]` 中为每个既有 `unit_id` 补全或修正 `evidence_profile`（`control_adequacy`/`repeatability`/`variable_control`）、`confounders` 与 `missing_params`；\n"
-            "2. 在 `findings[]` 中为每个研究单元精选 **3–8 条**高价值科学洞察（只写规律、机制、边界与权衡，禁止纯数字复述）；\n"
+            "1. 在 `study_unit_updates[]` 中为每个既有 `unit_id` 补全或修正 `evidence_profile`（`control_adequacy`/`repeatability`/`variable_control`）、`confounders`、`missing_params`，并可填写可选 `limit_text` 以结合 Stage 2 读图结果与 `skipped_figures[]` 校准局限说明；\n"
+            "2. 在 `findings[]` 中为每个研究单元严控精选 **3–8 条**高价值科学洞察（只写规律、机制、边界与权衡，禁止纯数字复述）；`findings[].confounder_note` 与 `evidence_quality` 仅填写本条相对单元 `evidence_profile` 的独有差异；\n"
             '3. **硬性一致性约束**：`evidence_basis=="experimental"` 须绑定 `merged_draft.json` 中真实存在的 `measurement_ids` 或 `observation_ids`；`claim_type=="author_speculation"` 严禁评为 `supported` 或 `supported_limited`（须评为 `insufficient_evidence` 或 `refuted`/`mixed_evidence`）；每条 finding 至少绑定 1 个有效 `locator_id`（可引用既有定位或在 `locators[]` 新增定位），输出合法 `INSIGHT_SYNTH_PATCH_SCHEMA` JSON。'
         ),
     },
@@ -1376,12 +1378,23 @@ _EXPERT_NOTE_NO_DATA_HINTS = (
 )
 
 
+_STAGED_EXTRACT_STAGE1_ADDENDUM = (
+    "\n\n【多阶段 Stage 1 边界约定】\n"
+    "1. 同套物理样品的系列表征与性能研究在共享对照与变量设计时优先归入同一 `study_unit`，"
+    "避免跨单元重复建档或为中间表征/纯原料新造伪样品，并覆盖正文与图注提及的全部对比样品；\n"
+    "2. 本阶段仅提供全文文本而不提供页面图像，后续由 Stage 2 读图补全；"
+    "**严禁**在 `limit_text` 或 `abstract_zh` 中声称「无页面图像/未附原图/无法读图」。"
+)
+
+
 def _effective_audit_flags(audit_raw: dict, *, material_type: str = "") -> list[dict]:
-    """Filter out known schema-noise flags so targeted repair only acts on real defects."""
+    """Filter out known schema-noise and P2_minor flags so targeted repair only acts on real defects."""
     raw_flagged = audit_raw.get("flagged_items") or []
     effective: list[dict] = []
     for item in raw_flagged:
         if not isinstance(item, dict):
+            continue
+        if str(item.get("severity") or "").strip() == "P2_minor":
             continue
         issue = str(item.get("issue") or "")
         if "source_meta" in issue and "file_name" in issue:
@@ -1623,8 +1636,9 @@ def run_material_pipeline(
 
     mat_type = str(material.get("material_type") or "")
     if use_staged:
+        stage1_prompt = extract_prompt + _STAGED_EXTRACT_STAGE1_ADDENDUM
         draft, prov1 = runner(
-            extract_prompt,
+            stage1_prompt,
             THREE_LAYER_SCHEMA,
             _mk_setup(extra, include_images=False),
             settings,
@@ -1843,8 +1857,8 @@ def run_material_pipeline(
                 f"领域样品配方与体系要素：{form_slots}\n"
                 f"领域专属约束：{domain_rules}\n"
                 "【核对存疑与关键遗漏低成本增量补丁修复（Fast Mode）】请先读取 `source/current_draft.json`、`source/flagged_items.json` 与 `source/missed_candidates.json`，**仅输出最小化的增量补丁 JSON（`FAST_REPAIR_PATCH_SCHEMA`），严禁重写整篇草稿**：\n"
-                "1. 针对 `source/flagged_items.json` 列出的存疑/错位/幻觉项：需更新既有记录时，在 `upsert_measurements` / `upsert_observations` / `upsert_findings` / `upsert_locators` 中使用原 ID 覆盖，或在 `sample_updates` 中按 `(unit_id, sample_id)` 局部更新样品字段；需删除错误幻觉项时，将其 ID 写入 `remove_measurement_ids` / `remove_observation_ids` / `remove_finding_ids`（若删除了某条实验结论的全部支撑实测，请同步在 `upsert_findings` 或 `remove_finding_ids` 中更新或删除该结论，避免悬空）；\n"
-                "2. 针对 `source/missed_candidates.json` 列出的关键遗漏项：在 `source/fulltext.md` 定位对应 `page` 页码后，按需读取 `missed_candidates` 指向页码的关键图表 PNG（`source/page_images/page-00X.png`，严禁打开封面或纯文字页 PNG），仅将新增的测量/观察/结论/定位写入对应 `upsert_*` 数组，并严格绑定 `current_draft.json` 中已存在的 `unit_id` 与 `sample_id`；\n"
+                "1. 针对 `source/flagged_items.json` 列出的存疑/错位/幻觉项：需更新既有记录时，在 `upsert_measurements` / `upsert_observations` / `upsert_findings` / `upsert_locators` / `upsert_test_systems` 中使用原 ID 覆盖，或在 `sample_updates` 中按 `(unit_id, sample_id)` 局部更新样品字段（若目标 `unit_id` 缺失对比样品，可在 `sample_updates` 中提供非空 `name` 新增），或在 `study_unit_updates` 中修正 `limit_text`/`confounders`/`missing_params`；需删除错误幻觉项时，将其 ID 写入 `remove_measurement_ids` / `remove_observation_ids` / `remove_finding_ids`（若删除了某条实验结论的全部支撑实测，请同步在 `upsert_findings` 或 `remove_finding_ids` 中更新或删除该结论，避免悬空）；\n"
+                "2. 针对 `source/missed_candidates.json` 列出的关键遗漏项：在 `source/fulltext.md` 定位对应 `page` 页码后，按需读取 `missed_candidates` 指向页码的关键图表 PNG（`source/page_images/page-00X.png`，严禁打开封面或纯文字页 PNG），仅将新增的测试体系/测量/观察/结论/定位写入对应 `upsert_*` 数组，并严格绑定 `current_draft.json` 中已存在（或本次 `sample_updates` 新增）的 `unit_id` 与 `sample_id`；\n"
                 "3. 未被提及的样品、测量、结论与定位会自动完整保留，不需要重复输出；未使用的数组输出 `[]`；\n"
                 "4. 确保 `metric` 不带单位括号、所有 `locator_ids` 均存在于 `current_draft.json` 或本次 `upsert_locators` 中，输出合法紧凑的 `FAST_REPAIR_PATCH_SCHEMA` JSON。"
             )
